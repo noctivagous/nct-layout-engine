@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCTG GUI Builder</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#121214;color:#c2c3c4;font:13px/1.4 system-ui,sans-serif;overflow:hidden}
+  #bar{height:44px;display:flex;gap:8px;align-items:center;padding:0 12px;background:#1e1f22;border-bottom:1px solid #000}
+  #bar h1{font-size:13px;margin:0;letter-spacing:.12em}
+  #bar button{background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:5px 10px;cursor:pointer;font-size:12px}
+  #bar button.on{background:#4a8af4;color:#fff}
+  #status{margin-left:auto;font:11px ui-monospace,monospace;color:#8a8d90}
+  #main{display:flex;height:calc(100% - 44px)}
+  #pal{width:196px;background:#1a1b1d;border-right:1px solid #000;overflow-y:auto;padding:8px}
+  #pal h2{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:8px 4px 6px}
+  .card{background:linear-gradient(180deg,#323335,#1f2022);border:1px solid #000;border-radius:6px;padding:8px;margin:0 0 8px;cursor:grab;user-select:none}
+  .card:hover{border-color:#4a8af4}.card b{display:block;font-size:12px}.card span{font-size:10px;color:#5a5c5e;font-family:ui-monospace,monospace}
+  #wrap{flex:1;position:relative;overflow:hidden}
+  #stage{position:absolute;inset:0;touch-action:none}
+  #ghost{position:fixed;pointer-events:none;background:rgba(74,138,244,.25);border:1px solid #4a8af4;border-radius:4px;display:none;z-index:50}
+  #insp{width:216px;background:#1a1b1d;border-left:1px solid #000;overflow-y:auto;padding:10px}
+  #insp h2{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:0 0 8px}
+  #insp label{display:flex;gap:6px;align-items:center;font-size:11px;margin:6px 0}
+  #insp input[type=number]{width:52px;height:20px;background:#0f0f10;border:1px solid #000;border-radius:3px;color:#9ec6ff;font-family:ui-monospace,monospace;font-size:11px;text-align:center;box-shadow:inset 0 1px 3px #000}
+  .nct-slider{position:relative;flex:1;height:18px;background:#0c0c0d;border:1px solid #000;border-radius:9px;cursor:ew-resize;outline:none;box-shadow:inset 0 1px 3px #000;touch-action:none}
+  .nct-slider:focus{border-color:#4a8af4}
+  .nct-fill{position:absolute;left:2px;top:2px;bottom:2px;border-radius:6px;background:linear-gradient(180deg,#6ba2ff,#2a5cb5);box-shadow:0 0 6px rgba(74,138,244,.45)}
+  .nct-thumb{position:absolute;top:-2px;width:14px;height:20px;border-radius:3px;background:linear-gradient(180deg,#42464b 0%,#2c2e31 50%,#232528 100%);border:1px solid #55595e;border-top-color:#8a8e93;box-shadow:0 1px 3px #000,inset 0 1px 0 rgba(255,255,255,.25)}
+  .nct-thumb::after{content:"";position:absolute;left:3px;right:3px;top:9px;height:2px;background:#111;border-radius:1px}
+  #insp button{width:100%;margin:4px 0;background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:6px;cursor:pointer}
+  .hint{font-size:11px;color:#8a8d90;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="bar">
+  <h1>NCTG GUI BUILDER</h1>
+  <button id="mArrange" class="on">Arrange</button>
+  <button id="mPlay">Play</button>
+  <button id="bReset">Reset</button>
+  <button id="bClear">Clear</button>
+  <button id="bExport">Export</button>
+  <button id="bImport">Import</button>
+  <input type="file" id="fImport" accept=".json" hidden>
+  <span id="status"></span>
+</div>
+<div id="main">
+  <div id="pal"></div>
+  <div id="wrap"><canvas id="stage"></canvas><div id="ghost"></div></div>
+  <div id="insp"></div>
+</div>
+<script src="../web/nct-engine.js"></script>
+<script src="studio.js"></script>
+<script src="builder.js"></script>
+</body>
+</html>

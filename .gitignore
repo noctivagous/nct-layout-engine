@@ -8,6 +8,7 @@ Thumbs.db
 # Godot editor cache — regenerated whenever a project folder is opened.
 # (The godot/ demo project runs fine without it; the editor recreates it.)
 .godot/
+*.uid
 
 # TypeScript incremental build info (the compiled nct-engine.js IS tracked
 # on purpose so the web demos work straight out of the box — see web/README)
