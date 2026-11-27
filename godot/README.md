@@ -29,6 +29,7 @@ scaffolds, every classic layout expressed as attachments to named lines.
 * `masonry_scaffold.gd` — variable-height columns, shortest-column
   placement, same per-child guideline output.
 * `staggered_scaffold.gd` — grid with per-child column spans.
+* `layout_template.gd` — reusable guideline-bound slots, flow repetition and trees.
 * The optional `scaffold_painter.gd` Control lives in `../../nct-controls/`.
 
 ## Use

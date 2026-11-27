@@ -6,6 +6,8 @@ var children: Array = []
 var placement: Callable
 var overflow := "clip"
 var max_passes := 3
+## Optional Callable(available, measurements, placement) -> next proposals.
+var shrink_callback: Callable
 var dirty := true
 var _parent: WeakRef = null
 var _cached = null
@@ -91,7 +93,14 @@ func layout(available: Dictionary) -> Dictionary:
 		result = placement.call(available.duplicate(true), measurements)
 		if not (result is Dictionary) or not result.has("size") or not result.has("content_bounds"):
 			return {"ok": false, "error": "Placement must return size and content_bounds"}
-		var next: Dictionary = result.get("next_available", {})
+		var next: Dictionary = result.get("next_available", {}).duplicate(true)
+		var current_view: Rect2 = result.get("viewport", Rect2(Vector2.ZERO, result.size))
+		var current_content: Rect2 = result.content_bounds
+		var exceeds := current_content.position.x < current_view.position.x or current_content.position.y < current_view.position.y or current_content.end.x > current_view.end.x or current_content.end.y > current_view.end.y
+		if overflow == "shrink" and exceeds and shrink_callback.is_valid():
+			var shrink_next: Dictionary = shrink_callback.call(available.duplicate(true), measurements, result)
+			for id in shrink_next:
+				next[id] = shrink_next[id]
 		var changed := false
 		for child in children:
 			if next.has(child.id) and next[child.id] != proposals[child.id]:
@@ -103,12 +112,17 @@ func layout(available: Dictionary) -> Dictionary:
 	if not converged:
 		diagnostics.append("Measurement did not converge within %d passes" % max_passes)
 	var policy := overflow
-	if policy not in ["clip", "scroll"]:
+	if policy not in ["clip", "scroll", "shrink", "expand"]:
 		diagnostics.append("Unsupported overflow policy '%s'; using clip" % policy)
 		policy = "clip"
 	var viewport: Rect2 = result.get("viewport", Rect2(Vector2.ZERO, result.size))
 	var content: Rect2 = result.content_bounds
+	if policy == "expand":
+		viewport = viewport.merge(content)
+		result["size"] = viewport.size
 	var outside := content.position.x < viewport.position.x or content.position.y < viewport.position.y or content.end.x > viewport.end.x or content.end.y > viewport.end.y
+	if policy == "shrink" and outside:
+		diagnostics.append("Shrink could not fit content; clipping remaining overflow" if shrink_callback.is_valid() else "Shrink requires a measurement policy; clipping remaining overflow")
 	result["nested"] = nested_results
 	result["ok"] = true
 	result["diagnostics"] = diagnostics

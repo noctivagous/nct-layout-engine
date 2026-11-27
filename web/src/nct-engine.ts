@@ -280,6 +280,7 @@ namespace NCT {
     private dirty = true;
     private cached: HostResult | null = null;
     private cachedAvailable = "";
+    shrink_callback: ((available:AvailableSize, measured:Record<string,HostMeasurement>, placement:HostPlacement) => Record<string,AvailableSize>) | null = null;
     constructor(public placement:(available:AvailableSize, measured:Record<string,HostMeasurement>)=>HostPlacement,
       public overflow = "clip", public max_passes = 3) {}
     mark_dirty(): void { this.dirty = true; if (this.parent && !this.parent.dirty) this.parent.mark_dirty(); }
@@ -321,8 +322,12 @@ namespace NCT {
         result = this.placement({...available}, measured);
         if (!result?.size || !result.content_bounds) return {ok:false,error:"Placement must return size and content_bounds"};
         let changed = false;
+        const vp = result.viewport ?? {x:0,y:0,w:result.size.x,h:result.size.y};
+        const bounds = result.content_bounds;
+        const exceeds = bounds.x < vp.x || bounds.y < vp.y || bounds.x+bounds.w > vp.x+vp.w || bounds.y+bounds.h > vp.y+vp.h;
+        const shrinkNext = this.overflow === "shrink" && exceeds && this.shrink_callback ? this.shrink_callback({...available}, measured, result) : {};
         for (const child of this.children) {
-          const next = result.next_available?.[child.id];
+          const next = shrinkNext[child.id] ?? result.next_available?.[child.id];
           if (next && (next.width !== proposals[child.id].width || next.height !== proposals[child.id].height)) {
             proposals[child.id] = {...next}; changed = true;
           }
@@ -332,14 +337,95 @@ namespace NCT {
       if (!result) return {ok:false,error:"Invalid pass limit"};
       if (!converged) diagnostics.push(`Measurement did not converge within ${limit} passes`);
       let policy = this.overflow;
-      if (!["clip","scroll"].includes(policy)) { diagnostics.push(`Unsupported overflow policy '${policy}'; using clip`); policy = "clip"; }
-      const viewport = result.viewport ?? {x:0,y:0,w:result.size.x,h:result.size.y}, content = result.content_bounds;
+      if (!["clip","scroll","shrink","expand"].includes(policy)) { diagnostics.push(`Unsupported overflow policy '${policy}'; using clip`); policy = "clip"; }
+      let viewport = result.viewport ?? {x:0,y:0,w:result.size.x,h:result.size.y};
+      const content = result.content_bounds;
+      if (policy === "expand") {
+        const x=Math.min(viewport.x,content.x), y=Math.min(viewport.y,content.y);
+        viewport={x,y,w:Math.max(viewport.x+viewport.w,content.x+content.w)-x,h:Math.max(viewport.y+viewport.h,content.y+content.h)-y};
+        result.size={x:viewport.w,y:viewport.h};
+      }
       const overflows = content.x < viewport.x || content.y < viewport.y || content.x + content.w > viewport.x + viewport.w || content.y + content.h > viewport.y + viewport.h;
+      if (policy === "shrink" && overflows) diagnostics.push(this.shrink_callback ? "Shrink could not fit content; clipping remaining overflow" : "Shrink requires a measurement policy; clipping remaining overflow");
       const x = Math.min(viewport.x,content.x), y = Math.min(viewport.y,content.y);
       const scroll_bounds = policy === "scroll" ? {x,y,w:Math.max(viewport.x+viewport.w,content.x+content.w)-x,
         h:Math.max(viewport.y+viewport.h,content.y+content.h)-y} : null;
       const output:HostResult = {...result,ok:true,diagnostics,converged,overflow:policy,overflows,clip_rect:{...viewport},scroll_bounds,nested};
       this.cached = structuredClone(output); this.cachedAvailable = key; this.dirty = false; return output;
+    }
+  }
+
+  export interface TemplateSlot { id:string; left:string; right:string; top:string; bottom:string;
+    tag?:string; binding?:string; data?:unknown; template?:LayoutTemplate }
+  export interface TemplateRecord { id:string; rect:Rect; tag:string; binding:string; data:unknown }
+  export interface TemplateInstance { id:string; rect:Rect; slots:TemplateRecord[]; depth?:number }
+  export interface TemplateTreeNode { id:string; data?:unknown; children?:TemplateTreeNode[]; expanded?:boolean }
+  export class LayoutTemplate {
+    constructor(public measure_callback:(data:unknown, available:AvailableSize)=>HostMeasurement,
+      public build_callback:(bounds:Rect, data:unknown)=>{scaffold:Scaffold; slots:TemplateSlot[]}) {}
+    measure(data:unknown, available:AvailableSize):HostMeasurement {
+      const m = this.measure_callback(data,{...available});
+      if (!m?.size || !Number.isFinite(m.size.x) || !Number.isFinite(m.size.y) || m.size.x < 0 || m.size.y < 0)
+        throw new Error("Invalid template measurement");
+      return m;
+    }
+    instantiate(id:string, data:unknown, bounds:Rect, depth=0):TemplateInstance {
+      if (!id || id.includes("/")) throw new Error("Template IDs must be nonempty and contain no slash");
+      if (depth >= 32) throw new Error("Template nesting limit exceeded");
+      const built = this.build_callback({...bounds},data);
+      if (!built?.scaffold || !Array.isArray(built.slots)) throw new Error("Template build requires scaffold and slots");
+      const records:TemplateRecord[] = [], used = new Set<string>();
+      for (const slot of built.slots) {
+        if (!slot.id || slot.id.includes("/") || used.has(slot.id)) throw new Error(`Invalid or duplicate slot ID: ${slot.id}`);
+        used.add(slot.id);
+        const rect = NBox.make(built.scaffold, slot.left,slot.right,slot.top,slot.bottom).layout(bounds);
+        const childData = Object.prototype.hasOwnProperty.call(slot,"data") ? slot.data : data;
+        records.push({id:`${id}/${slot.id}`,rect,tag:slot.tag ?? "",binding:slot.binding ?? "",data:childData});
+        if (slot.template) {
+          const nested = slot.template.instantiate(slot.id,childData,rect,depth+1);
+          for (const child of nested.slots) records.push({...child,id:`${id}/${child.id}`});
+        }
+      }
+      return {id,rect:{...bounds},slots:records};
+    }
+    repeat_flow(parent:Rect, items:Array<{id:string;data?:unknown}>, item_width:number, gutter=0,row_gap=0):
+      {instances:TemplateInstance[];content_height:number} {
+      if (!Number.isFinite(item_width) || item_width < 0) throw new Error("Invalid item width");
+      const seen = new Set<string>(), sizes = items.map(item => {
+        if (!item.id || item.id.includes("/") || seen.has(item.id)) throw new Error(`Invalid or duplicate instance ID: ${item.id}`);
+        seen.add(item.id); return this.measure(item.data,{width:item_width,height:null}).size;
+      });
+      const flow = FlowScaffold.make_flow("TemplateRepeat",gutter,row_gap), boxes=flow.layout_children(parent,sizes);
+      return {instances:items.map((item,i)=>this.instantiate(item.id,item.data,boxes[i].layout(parent))),content_height:flow.content_height};
+    }
+    repeat_tree(parent:Rect,nodes:TemplateTreeNode[],indent=20,gap=0):{instances:TemplateInstance[];scaffold:Scaffold;content_height:number} {
+      if (!Number.isFinite(indent) || indent < 0 || !Number.isFinite(gap) || gap < 0) throw new Error("Invalid tree spacing");
+      const instances:TemplateInstance[]=[], slotIds = new Set<string>(), scaffold=Scaffold.create("TemplateTree"); let y=parent.y;
+      const visit=(siblings:TemplateTreeNode[],prefix:string,depth:number):void => {
+        if (!siblings.length) return;
+        if (depth >= 32) throw new Error("Tree nesting limit exceeded");
+        const seen=new Set<string>();
+        for (const node of siblings) {
+          if (!node.id || node.id.includes("/") || seen.has(node.id)) throw new Error(`Invalid or duplicate sibling ID: ${node.id}`);
+          seen.add(node.id); const path=prefix ? `${prefix}/${node.id}` : node.id;
+          const width=Math.max(0,parent.w-indent*depth), m=this.measure(node.data,{width,height:null});
+          const line=`item${instances.length}`;
+          scaffold.add_v(`${line}.left`,{by_pt:indent*depth}).add_v(`${line}.right`,{by_pt:indent*depth+width})
+            .add_h(`${line}.top`,{by_pt:y-parent.y}).add_h(`${line}.bottom`,{by_pt:y-parent.y+m.size.y});
+          const rect=NBox.make(scaffold,`${line}.left`,`${line}.right`,`${line}.top`,`${line}.bottom`).layout(parent);
+          const inst=this.instantiate(node.id,node.data,rect);
+          inst.id=path; inst.depth=depth;
+          if (prefix) inst.slots=inst.slots.map(slot=>({...slot,id:`${prefix}/${slot.id}`}));
+          for (const slot of inst.slots) {
+            if (slotIds.has(slot.id)) throw new Error(`Duplicate tree slot path: ${slot.id}`);
+            slotIds.add(slot.id);
+          }
+          instances.push(inst); y+=m.size.y+gap;
+          if (node.expanded !== false) visit(node.children ?? [],path,depth+1);
+        }
+      };
+      visit(nodes,"",0);
+      return {instances,scaffold,content_height:Math.max(0,y-parent.y-(instances.length ? gap : 0))};
     }
   }
 
@@ -535,6 +621,19 @@ namespace NCT {
     }
   }
 
+  export class BaselineGrid {
+    static make(parent:Rect, interval:number, origin=0, prefix="baseline"):Scaffold {
+      if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(origin)) throw new Error("Invalid baseline grid interval or origin");
+      const grid=Scaffold.create("BaselineGrid"), first=Math.ceil(-origin/interval), last=Math.floor((parent.h-origin)/interval);
+      for (let i=first;i<=last;i++) grid.add_h(`${prefix}${i}`,{by_pt:origin+i*interval});
+      return grid;
+    }
+    static snap(position:number, parent_min:number, interval:number, origin=0):number {
+      if (![position,parent_min,interval,origin].every(Number.isFinite) || interval <= 0) throw new Error("Invalid baseline snap input");
+      return parent_min+origin+Math.floor((position-parent_min-origin)/interval+0.5)*interval;
+    }
+  }
+
   /** Greedy flow/wrap pre-pass. Child sizes come from the text/font engine. */
   export class FlowScaffold extends Scaffold {
     gutter = 0;
@@ -549,44 +648,73 @@ namespace NCT {
       return s;
     }
 
-    layout_children(parent: Rect, child_sizes: Array<{ x: number; y: number }>): NBox[] {
+    layout_children(parent: Rect, child_sizes: Array<{ x: number; y: number }>, baselines: Array<number | null> = [], cross_align: "top" | "baseline" = "top"): NBox[] {
       this.content_height = 0;
-      for (const k of Object.keys(this.v)) if (/^(item|col)\d+\./.test(k)) delete this.v[k];
+      for (const k of Object.keys(this.v)) if (/^(item|col|row)\d+\./.test(k)) delete this.v[k];
       for (const k of Object.keys(this.h)) if (/^(item|row)\d+\./.test(k)) delete this.h[k];
       const boxes: NBox[] = [];
       if (!child_sizes.length) return boxes;
+      if (cross_align !== "top" && cross_align !== "baseline") throw new Error("cross_align must be top or baseline");
+      baselines.forEach((b,i) => { if (i < child_sizes.length && b != null && (!Number.isFinite(b) || b < 0 || b > child_sizes[i].y)) throw new Error("baseline must be between zero and child height"); });
       const avail = parent.w;
-      const rows: Array<Array<{ x: number; y: number }>> = [];
-      let row: Array<{ x: number; y: number }> = [];
+      const rows: Array<Array<{size:{ x: number; y: number };index:number}>> = [];
+      let row: Array<{size:{ x: number; y: number };index:number}> = [];
       let row_w = 0;
-      for (const s of child_sizes) {
+      for (const [index,s] of child_sizes.entries()) {
         if (row.length && row_w + this.gutter + s.x > avail) { rows.push(row); row = []; row_w = 0; }
-        row.push(s);
+        row.push({size:s,index});
         row_w += (row.length > 1 ? this.gutter : 0) + s.x;
       }
       if (row.length) rows.push(row);
       let y = parent.y;
       rows.forEach((members, i) => {
-        let row_h = 0, total_w = 0;
-        for (const m of members) { row_h = Math.max(row_h, m.y); total_w += m.x; }
+        let row_h = 0, total_w = 0, ascent = 0, descent = 0;
+        for (const m of members) { const b=baselines[m.index] ?? m.size.y/2; ascent=Math.max(ascent,b); descent=Math.max(descent,m.size.y-b); row_h = Math.max(row_h, m.size.y); total_w += m.size.x; }
+        if (cross_align === "baseline") row_h = ascent + descent;
         total_w += this.gutter * Math.max(members.length - 1, 0);
         let x = parent.x;
         if (this.align === "center") x += (avail - total_w) / 2;
         else if (this.align === "right") x += avail - total_w;
+        this.add_v(`row${i}.left`, {by_pt:x-parent.x});
+        this.add_v(`row${i}.right`, {by_pt:x-parent.x+total_w});
         this.add_h(`row${i}.top`, { by_pt: y - parent.y });
         this.add_h(`row${i}.bottom`, { by_pt: y - parent.y + row_h });
-        for (const m of members) {
+        if (cross_align === "baseline") this.add_h(`row${i}.baseline`, {by_pt:y-parent.y+ascent});
+        for (const member of members) {
+          const m=member.size, base=baselines[member.index] ?? m.y/2;
+          const item_y=cross_align === "baseline" ? y+ascent-base : y;
           const k = boxes.length;
           this.add_v(`item${k}.left`, { by_pt: x - parent.x });
           this.add_v(`item${k}.right`, { by_pt: x - parent.x + m.x });
-          this.add_h(`item${k}.top`, { by_pt: y - parent.y });
-          this.add_h(`item${k}.bottom`, { by_pt: y - parent.y + m.y });
+          this.add_h(`item${k}.top`, { by_pt: item_y - parent.y });
+          this.add_h(`item${k}.bottom`, { by_pt: item_y - parent.y + m.y });
           boxes.push(NBox.make(this, `item${k}.left`, `item${k}.right`, `item${k}.top`, `item${k}.bottom`));
           x += m.x + this.gutter;
         }
         y += row_h + this.row_gap;
       });
       this.content_height = y - parent.y - this.row_gap;
+      return boxes;
+    }
+  }
+
+  /** Greedy lines of caller-shaped fragments; caller chooses legal break boundaries. */
+  export class TextLineScaffold extends FlowScaffold {
+    static make_text_lines(name:string, gap=0, line_gap=0):TextLineScaffold {
+      const s=new TextLineScaffold(name); s.gutter=gap; s.row_gap=line_gap; return s;
+    }
+    layout_fragments(parent:Rect, fragments:Array<{size:{x:number;y:number};baseline?:number | null}>):NBox[] {
+      for (const key of Object.keys(this.h)) if (/^line\d+\./.test(key)) delete this.h[key];
+      for (const key of Object.keys(this.v)) if (/^line\d+\./.test(key)) delete this.v[key];
+      const boxes=this.layout_children(parent,fragments.map(f=>f.size),fragments.map(f=>f.baseline ?? null),"baseline");
+      for (const key of Object.keys(this.h)) {
+        const match=/^row(\d+)\.(top|bottom|baseline)$/.exec(key);
+        if (match) this.h[`line${match[1]}.${match[2]}`]=this.h[key];
+      }
+      for (const key of Object.keys(this.v)) {
+        const match=/^row(\d+)\.(left|right)$/.exec(key);
+        if (match) this.v[`line${match[1]}.${match[2]}`]=this.v[key];
+      }
       return boxes;
     }
   }

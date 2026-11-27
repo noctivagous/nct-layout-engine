@@ -266,7 +266,117 @@ negative origins. The optional adapters apply those instructions: Godot uses
 `boxes` map keyed by registered child ID. Registering children moves them into
 the adapter's content layer. The Godot view positions its viewport from
 `clip_rect`; the web adapter sizes an existing viewport whose placement is owned
-by the surrounding document. Each application resets scrolling to the original
-viewport position; users can scroll toward negative content origins. Nested
+by the surrounding document. Views preserve their scroll position across layout applications in host
+coordinates. `save_position()` returns that position and `restore_position()`
+restores it, subject to the platform's scroll-range clamping. On the first
+application the original viewport position is used. Nested
 hosts require a separate view for each viewport. Text measurement remains the
 caller's responsibility. The browser demo is `web/demo-host-view.html`.
+
+## Reusable layout templates
+
+`godot/layout_template.gd` and `NCT.LayoutTemplate` define renderer-independent
+layout templates. A definition takes two caller-provided callbacks: `measure`
+receives instance data and `{width, height}` (null means unconstrained) and
+returns a size and optional baseline; `build` receives the allocated rectangle
+and data and returns a scaffold plus slot definitions. Each slot names four
+scaffold guidelines and may include a `tag`, `binding`, data override, and a
+nested template. Instances return concrete rectangles and slot records; tags
+and bindings are metadata for a renderer, which owns text, images, controls,
+accessibility and interaction.
+
+```js
+const card = new NCT.LayoutTemplate(
+  (data, available) => ({size: {x: available.width, y: data.height}}),
+  () => ({
+    scaffold: NCT.Scaffold.inset_frame('Card', 8),
+    slots: [{id:'title', left:'left', right:'right', top:'top', bottom:'bottom',
+             tag:'text', binding:'title'}]
+  })
+);
+const result = card.repeat_flow({x:0, y:0, w:320, h:600}, [
+  {id:'article-1', data:{title:'Hello', height:80}}
+], 150, 10, 10);
+// result.instances[0].slots[0] has id "article-1/title" and a concrete rect.
+```
+
+`repeat_flow` measures instances at the supplied proposed item width and uses
+the returned sizes in a flow scaffold. `repeat_tree` accepts nodes containing
+`id`, `data`, optional `children`, and optional `expanded` (default true). It
+measures each visible node with the available width after indentation; output
+includes scoped paths and depth. Collapsed descendants are not measured or
+placed. IDs must be nonempty and cannot contain `/`; duplicate sibling IDs and
+colliding tree slot paths are errors. Godot reports `{ok:false, error}`; the web
+port throws. Reordering preserves paths when IDs and ancestry stay the same.
+Both nesting and tree depth are limited to 32.
+
+These functions generate geometry; they do not retain or automatically reuse
+instance controls, bind content, virtualize trees, or remeasure themselves when
+content changes. The host must invoke them again when inputs change, use their
+stable paths to reconcile rendered children, and schedule any bounded
+remeasurement required by content. Template and tree callbacks should be pure
+for identical inputs.
+
+## Baselines and measured text lines
+
+`BaselineGrid.make(parent, interval, origin, prefix)` in the web port and
+`baseline_grid.gd` in Godot generate horizontal guidelines at
+`parent.y + origin + n * interval`, limited to the parent height. `snap` is an
+optional unbounded nearest-line calculation; half intervals round toward positive
+infinity. Snapping does not reserve space or prevent clipping.
+
+`FlowScaffold.layout_children(parent, sizes, baselines, "baseline")` aligns
+items by caller-supplied baseline offsets measured from each box's top. A null
+or missing baseline uses half the box height. Offsets must be within the box.
+Rows expose `rowN.baseline`; their height includes the greatest ascent and
+descent, so mixed sizes do not overlap. The default cross-axis mode remains
+`top`, preserving existing callers.
+
+`TextLineScaffold` (`text_line_scaffold.gd` in Godot) builds greedy lines from
+caller-shaped, measured fragments `{size, baseline}`. Its `layout_fragments`
+returns boxes bound to ordinary item guidelines and exposes `lineN.left`,
+`right`, `top`, `bottom`, and `baseline`. Each fragment boundary is treated as
+a legal break; combine unbreakable material into one fragment. A fragment wider
+than the available line is placed without shrinking. `gap` applies between
+fragments and `line_gap` between lines. Callers provide shaping, legal break
+opportunities, font fallback, bidirectional ordering and text measurement;
+this scaffold is not a Unicode line-breaking or text-shaping engine. It must be
+rerun when measurements or available width change.
+
+### Host shrink and expand
+
+In addition to `clip` and `scroll`, `LayoutHost` accepts `shrink` and `expand`.
+For `expand`, the host returns the union of the viewport and content as its
+viewport and preferred size, including a negative origin. A parent must honor
+that preferred size for the expansion to be visible; a platform view alone
+cannot force its parent to allocate space.
+
+For `shrink`, set `shrink_callback` to a callback taking `(available,
+measurements, placement)` and returning a map of child IDs to new available
+sizes. The host calls it when content overflows and remeasures under those
+proposals, subject to the pass limit. The callback and measurement functions
+must enforce the application's minimum sizes and choose which children may
+shrink. If no policy is provided or content still does not fit, the result
+reports a diagnostic and the view clips the remaining overflow. This is not a
+general constraint solver. Changes to callbacks or policies require
+`mark_dirty()`. `LayoutContainer` is a separate geometry-only API and still
+treats shrink and expand as unsupported.
+
+## View transforms and wireframes
+
+Viewport adapter results may include `container_transform` and `transforms`
+(the latter maps element IDs to transforms). Godot uses `Transform2D`; web
+uses CSS-style affine arrays `[a,b,c,d,tx,ty]`. Matrices are expressed in the
+host layout coordinate space and compose as container × element. Layout and
+scroll extents remain axis-aligned and unchanged; scroll save/restore remains
+in the untransformed host coordinate space. Provide already-composed ancestor
+matrices when using nested adapters. The transform origin helpers in
+`visual_transform.gd` and `NCTVisualTransform` generate matrices around a local
+point with scale, shear, then rotation.
+
+Provide `guidelines` as `{from,to}` endpoint pairs in host coordinates. Set
+`show_wireframe` on the Godot view before applying a layout, or call
+`set_wireframe(true)` on the browser view. The preview uses transformed box
+corners and guideline endpoints; it does not draw visual AABBs. Adapter
+`hit_test(id, host_point)` returns a hit and diagnostic for singular matrices.
+This is an explicit host-coordinate query; callers still own event dispatch.
