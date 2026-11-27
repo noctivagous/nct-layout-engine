@@ -130,3 +130,67 @@ System properties
 Result
 ------
 A single, coherent mental model and API for every layout task—from centering a button, to responsive multi-column pages, to chat-bubble wrapping, masonry galleries, and text-driven layouts—while remaining lighter, more precise, and faster to author than conventional multi-mode systems.
+Engine Contract and Proposed Host Policies
+------------------------------------------
+Status: The following separates the geometry kernel implemented today from
+proposed higher-level container behavior. Earlier references to a constraint
+solver and automatic element dependencies are design goals, not implemented
+features. The current kernel resolves explicitly named lines against a supplied
+parent rectangle. Dynamic scaffolds use caller-provided measurements.
+
+Overflow and insufficient space
+LayoutContainer reports clip (default), overlap or scroll metadata. For clip it
+returns the container rectangle; the host must actually clip painting and hit
+testing. For scroll it returns the union of final child boxes including its
+origin; the host provides the scrolling viewport. Unsupported policies including
+shrink, expand and wrap produce a warning and fall back to clip. Shrink and
+expand require a measurement and constraint protocol. Flow wrapping remains a
+separate explicit scaffold pass; it is not an overflow policy here.
+
+Dependencies and cycles
+LayoutContainer orders its element-to-element edge attachments topologically.
+Missing references are ignored with a warning, leaving the supplied input box
+unchanged on that axis unless another valid attachment applies. A cyclic pass
+returns no boxes and reports cyclic and blocked element IDs; it does not retain
+previous geometry. No hard constraints are silently softened. Each axis accepts
+multiple attachments to element edges or resolved named guidelines. Opposite
+edges, or an edge and a center, can determine position and size. Hard
+attachments rank before soft, then higher numeric priority, then declaration
+order. The first two independent positions determine geometry subject to hard
+min/max bounds; preferred size is used when fewer than two independent
+positions are available. Unsatisfied soft attachments warn; an unsatisfied hard
+attachment fails the pass. This local rule is not a general constraint solver.
+Incremental propagation and cycle resolution remain future work.
+
+Alignment and direction
+The element registry accepts a caller-measured baseline offset from the top of
+an element; absent one, its default is the geometric center. An explicitly
+supplied legacy baseline fraction is still supported. Measurement remains the
+host's responsibility. Top, center, bottom and baseline alignment, writing
+directions, and distribution scaffolds are future container policies. Vertical
+writing requires defining inline and block axes, not merely swapping left/right.
+
+Lifecycle and ownership
+Containers should own their scaffolds and element registrations and invalidate
+layout when inputs change. LayoutContainer owns its item list but does not track dirty state or cache results.
+Dynamic scaffold passes replace their generated item, row and column lines;
+callers must discard boxes returned by an earlier pass. Static scaffolds are
+mutable and shared by a merged scaffold; callers must manage their lifetime and
+rerun layout when inputs change. Incremental re-layout and caching are future
+optimizations, not guarantees.
+
+Rendering and interaction
+The kernel produces geometry and optional style metadata. Hosts own painting,
+clipping, scroll viewports, hit testing, focus and accessibility order. These
+bounds and orders may differ from the layout boxes.
+
+Precision and determinism
+The kernel retains floating-point coordinates and does not round them. A host
+may round shared resolved coordinates once to its device pixel grid, using the
+same rounded value for every attachment to a shared line. Half-pixel rounding
+is a host choice. Same-name scaffold collisions resolve by higher priority;
+equal priorities retain the first scaffold. This is not a constraint solver.
+Dynamic placements use input order and shortest-column ties use the first
+column. Cross-platform bit-for-bit floating-point equality is not promised;
+callers should compare geometry with a suitable tolerance. Stable results for
+identical ordered inputs on a given implementation are the design target.

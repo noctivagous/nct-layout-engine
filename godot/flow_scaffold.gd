@@ -23,6 +23,14 @@ static func make_flow(p_name: String, p_gutter: float = 0.0, p_row_gap: float = 
 ## child_sizes: Array[Vector2]. Returns Array of NBox-likes.
 func layout_children(parent_rect: Rect2, child_sizes: Array) -> Array:
 	content_height = 0.0
+	var generated_v := RegEx.create_from_string("^(item|col)[0-9]+\\.")
+	var generated_h := RegEx.create_from_string("^(item|row)[0-9]+\\.")
+	for key in v.keys():
+		if generated_v.search(str(key)):
+			v.erase(key)
+	for key in h.keys():
+		if generated_h.search(str(key)):
+			h.erase(key)
 	var boxes: Array = []
 	if child_sizes.is_empty():
 		return boxes

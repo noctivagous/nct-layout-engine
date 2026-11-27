@@ -29,8 +29,7 @@ scaffolds, every classic layout expressed as attachments to named lines.
 * `masonry_scaffold.gd` — variable-height columns, shortest-column
   placement, same per-child guideline output.
 * `staggered_scaffold.gd` — grid with per-child column spans.
-* `scaffold_painter.gd` — opt-in Control that paints a scaffold's box
-  style + lit edge guidelines. Layout math stays in `scaffold.gd`.
+* The optional `scaffold_painter.gd` Control lives in `../../nct-controls/`.
 
 ## Use
 
@@ -51,8 +50,6 @@ Verified contract: `inset_frame(32)` on `1000x800` yields
   unmodified under any project root, including ones never opened in
   the editor. (Runtime `load()` is root-relative in Godot, so the engine
   never uses it for its own files.)
-* `project.godot` + `layout_demo.tscn` make this folder its own
-  layout-only project: open it directly to run the engine proofs
-  without the controls gallery.
+* `project.godot` and `layout_demo.tscn` provide a standalone layout demo project.
 * Text measurement is the caller's job: measure with `Font` /
   `TextParagraph` / `TextServer` and feed sizes into `FlowScaffold`.

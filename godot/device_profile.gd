@@ -35,7 +35,7 @@ static func pick(viewport: Rect2, safe: Dictionary = {}, p_profiles: Array = [])
 	for p in plist:
 		if viewport.size.x >= float(p["min_w"]):
 			profile = p
-	var inner_w: float = minf(content.size.x - float(profile["inset_pt"]) * 2.0, float(profile["max_content_w"]))
+	var inner_w: float = maxf(0.0, minf(content.size.x - float(profile["inset_pt"]) * 2.0, float(profile["max_content_w"])))
 	var cx: float = content.position.x + (content.size.x - inner_w) / 2.0
 	return {
 		"profile": profile,
@@ -63,7 +63,10 @@ static func scaffolds(viewport: Rect2, safe: Dictionary = {}, p_profiles: Array 
 		.add_h("top", {"by_pt": area.position.y - viewport.position.y}) \
 		.add_h("bottom", {"from_max_by_pt": viewport.size.y - (area.end.y - viewport.position.y)})
 	s_content.set_priority(2)
-	var s_grid = DeviceScaffold.columns("Grid%d" % int(dk["profile"]["columns"]), int(dk["profile"]["columns"]))
+	var count: int = int(dk["profile"]["columns"])
+	var s_grid = DeviceScaffold.create("Grid%d" % count)
+	for i in range(count + 1):
+		s_grid.add_v("c%d" % i, {"by_pt": area.position.x - viewport.position.x + area.size.x * float(i) / float(count)})
 	s_grid.set_priority(3)
 	return {"pick": dk, "set": DeviceScaffoldSet.merge([s_safe, s_content, s_grid])}
 

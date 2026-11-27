@@ -52,7 +52,7 @@ namespace NCT {
       if ("by_pt" in s) s.by_pt += applied;
       else if ("from_max_by_pt" in s) s.from_max_by_pt -= applied;
       else return { accepted: false, applied: 0, clip: true };
-      return { accepted: true, applied, clip: false };
+      return { accepted: true, applied, clip: applied !== delta_pt };
     }
   }
 
@@ -150,6 +150,7 @@ namespace NCT {
     }
 
     apply_fixed_grid(parent: Rect, interval_pt: number, prefix = "fixed"): this {
+      if (!Number.isFinite(interval_pt) || interval_pt <= 0) throw new Error("interval must be positive and finite");
       const n = Math.floor(parent.w / interval_pt);
       for (let i = 0; i <= n; i++) this.add_v(`${prefix}${i}`, { by_pt: i * interval_pt });
       return this;
@@ -203,25 +204,148 @@ namespace NCT {
     }
   }
 
+  export type BoxEdge = "left" | "right" | "centerX" | "top" | "bottom" | "centerY";
+  export interface Attachment { edge: BoxEdge; target?: string; target_edge?: BoxEdge; guideline?: string; offset?: number; priority?: number; hard?: boolean }
+  export interface SizeRules { min_x?: number; max_x?: number; preferred_x?: number; min_y?: number; max_y?: number; preferred_y?: number }
+  export interface ContainerItem { id: string; rect: Rect; attachments: Attachment[]; sizing: SizeRules }
+  export type ContainerResult =
+    | { ok: true; boxes: Record<string, Rect>; order: string[]; content_bounds: Rect;
+        overflow: string; clip_rect: Rect | null; warnings: string[] }
+    | { ok: false; error: string; warnings: string[]; blocked?: string[]; cycle?: string[] };
+
+  /** Geometry and diagnostics only; the host applies the returned clipping rectangle. */
+  export class LayoutContainer {
+    items: ContainerItem[] = [];
+    guidelines: { v: Record<string, number>; h: Record<string, number> } = {v:{}, h:{}};
+    constructor(public bounds: Rect, public overflow = "clip") {}
+    set_guidelines(resolved: {v: Record<string, number>; h: Record<string, number>}): this {
+      this.guidelines = {v:{...resolved.v}, h:{...resolved.h}}; return this;
+    }
+    add(id: string, rect: Rect, attachments: Attachment[] = [], sizing: SizeRules = {}): this {
+      this.items.push({id, rect: {...rect}, attachments: attachments.map(a => ({...a})), sizing:{...sizing}});
+      return this;
+    }
+    private static edge(r: Rect, edge: BoxEdge): number {
+      switch (edge) {
+        case "left": return r.x; case "right": return r.x + r.w; case "centerX": return r.x + r.w / 2;
+        case "top": return r.y; case "bottom": return r.y + r.h; case "centerY": return r.y + r.h / 2;
+      }
+    }
+    layout(): ContainerResult {
+      const warnings: string[] = [];
+      let policy = this.overflow;
+      if (!["clip", "overlap", "scroll"].includes(policy)) {
+        warnings.push(`Unsupported overflow policy '${policy}'; using clip`); policy = "clip";
+      }
+      const byId = new Map<string, ContainerItem>();
+      for (const item of this.items) {
+        if (!item.id || byId.has(item.id)) return {ok:false, error:`Duplicate or empty element id: ${item.id}`, warnings};
+        byId.set(item.id, item);
+      }
+      const deps = new Map<string, string[]>(), valid = new Map<string, Attachment[]>();
+      const xEdges = ["left", "right", "centerX"], yEdges = ["top", "bottom", "centerY"];
+      for (const item of this.items) {
+        const ds: string[] = [], as: Attachment[] = [];
+        for (const a of item.attachments) {
+          const axis = xEdges.includes(a.edge) ? "v" : "h";
+          if (!xEdges.includes(a.edge) && !yEdges.includes(a.edge)) { warnings.push(`${item.id}: invalid edge ${a.edge}`); continue; }
+          if (a.guideline) {
+            if (!Object.prototype.hasOwnProperty.call(this.guidelines[axis], a.guideline)) { warnings.push(`${item.id}: missing guideline ${a.guideline}`); continue; }
+          } else {
+            if (!a.target || !byId.has(a.target)) { warnings.push(`${item.id}: missing reference ${a.target ?? ""}`); continue; }
+            if (!a.target_edge || !((xEdges.includes(a.edge) && xEdges.includes(a.target_edge)) ||
+                (yEdges.includes(a.edge) && yEdges.includes(a.target_edge)))) {
+              warnings.push(`${item.id}: invalid or mismatched edges ${a.edge} and ${a.target_edge}`); continue;
+            }
+            if (!ds.includes(a.target)) ds.push(a.target);
+          }
+          as.push(a);
+        }
+        deps.set(item.id, ds); valid.set(item.id, as);
+      }
+      const order: string[] = [], done = new Set<string>();
+      while (order.length < this.items.length) {
+        let progressed = false;
+        for (const item of this.items) {
+          if (!done.has(item.id) && deps.get(item.id)!.every(d => done.has(d))) {
+            done.add(item.id); order.push(item.id); progressed = true;
+          }
+        }
+        if (!progressed) {
+          const blocked = this.items.filter(i => !done.has(i.id)).map(i => i.id);
+          const reaches = (start: string, current: string, seen: Set<string>): boolean => {
+            for (const next of deps.get(current)!) {
+              if (next === start) return true;
+              if (!seen.has(next)) { seen.add(next); if (reaches(start, next, seen)) return true; }
+            }
+            return false;
+          };
+          const cycle = blocked.filter(id => reaches(id, id, new Set([id])));
+          return {ok:false, error:`Dependency cycle: ${cycle.join(", ")}`, cycle, blocked, warnings};
+        }
+      }
+      const boxes: Record<string, Rect> = Object.create(null);
+      for (const id of order) {
+        const item = byId.get(id)!, rect = {...item.rect};
+        for (const axis of ["x", "y"] as const) {
+          const names = axis === "x" ? xEdges : yEdges, sizeKey = axis === "x" ? "w" : "h";
+          const min = item.sizing[`min_${axis}`] ?? 0, max = item.sizing[`max_${axis}`] ?? Infinity;
+          const preferred = item.sizing[`preferred_${axis}`] ?? rect[sizeKey];
+          if (!Number.isFinite(min) || min < 0 || Number.isNaN(max) || max < min || !Number.isFinite(preferred) || preferred < 0)
+            return {ok:false, error:`${id}: invalid ${axis} sizing`, warnings};
+          const constraints = valid.get(id)!.map((a, i) => ({a, i})).filter(({a}) => names.includes(a.edge))
+            .sort((l, r) => Number(!!r.a.hard) - Number(!!l.a.hard) || (r.a.priority ?? 0) - (l.a.priority ?? 0) || l.i - r.i)
+            .map(({a}) => ({factor:a.edge === names[0] ? 0 : a.edge === names[1] ? 1 : 0.5,
+              value:(a.guideline ? this.guidelines[axis === "x" ? "v" : "h"][a.guideline] : LayoutContainer.edge(boxes[a.target!], a.target_edge!)) + (a.offset ?? 0), hard:!!a.hard}));
+          let length = Math.max(min, Math.min(max, preferred)), origin = rect[axis];
+          if (constraints.length) {
+            const first = constraints[0], second = constraints.find(c => c.factor !== first.factor);
+            if (second) length = Math.max(min, Math.min(max, (second.value - first.value) / (second.factor - first.factor)));
+            origin = first.value - first.factor * length;
+          }
+          for (const c of constraints) {
+            if (Math.abs(origin + c.factor * length - c.value) > 1e-5 * Math.max(1, Math.abs(c.value))) {
+              if (c.hard) return {ok:false, error:`${id}: unsatisfied hard ${axis} attachment`, warnings};
+              warnings.push(`${id}: unsatisfied soft ${axis} attachment`);
+            }
+          }
+          rect[axis] = origin; rect[sizeKey] = length;
+        }
+        boxes[id] = rect;
+      }
+      let content_bounds: Rect = {x:this.bounds.x, y:this.bounds.y, w:0, h:0};
+      if (this.items.length) {
+        content_bounds = {...boxes[this.items[0].id]};
+        for (const item of this.items.slice(1)) {
+          const r = boxes[item.id], x = Math.min(content_bounds.x, r.x), y = Math.min(content_bounds.y, r.y);
+          content_bounds = {x, y, w:Math.max(content_bounds.x + content_bounds.w, r.x + r.w) - x,
+            h:Math.max(content_bounds.y + content_bounds.h, r.y + r.h) - y};
+        }
+      }
+      return {ok:true, boxes, order, content_bounds, overflow:policy,
+        clip_rect:policy === "clip" ? {...this.bounds} : null, warnings};
+    }
+  }
+
   /** Element bounding boxes as named guidelines (offsets relative to parent origin). */
   export class ElementRegistry {
-    private boxes: Record<string, { rect: Rect; baseline_frac: number }> = {};
-    register_box(id: string, rect: Rect, baseline_frac = 0.8): this {
-      this.boxes[id] = { rect, baseline_frac };
+    private boxes: Record<string, { rect: Rect; baseline_frac: number; baseline_offset?: number }> = {};
+    register_box(id: string, rect: Rect, baseline_frac = 0.5, baseline_offset?: number): this {
+      this.boxes[id] = { rect, baseline_frac, baseline_offset };
       return this;
     }
     clear(): this { this.boxes = {}; return this; }
     has_box(id: string): boolean { return id in this.boxes; }
     emit_into(s: Scaffold, origin: { x: number; y: number } = { x: 0, y: 0 }): Scaffold {
       for (const id of Object.keys(this.boxes)) {
-        const { rect, baseline_frac } = this.boxes[id];
+        const { rect, baseline_frac, baseline_offset } = this.boxes[id];
         s.add_v(`${id}.left`, { by_pt: rect.x - origin.x });
         s.add_v(`${id}.right`, { by_pt: rect.x + rect.w - origin.x });
         s.add_v(`${id}.centerX`, { by_pt: rect.x + rect.w / 2 - origin.x });
         s.add_h(`${id}.top`, { by_pt: rect.y - origin.y });
         s.add_h(`${id}.bottom`, { by_pt: rect.y + rect.h - origin.y });
         s.add_h(`${id}.centerY`, { by_pt: rect.y + rect.h / 2 - origin.y });
-        s.add_h(`${id}.baseline`, { by_pt: rect.y + rect.h * baseline_frac - origin.y });
+        s.add_h(`${id}.baseline`, { by_pt: rect.y + (baseline_offset ?? rect.h * baseline_frac) - origin.y });
       }
       return s;
     }
@@ -266,8 +390,8 @@ namespace NCT {
       return {
         x: Math.min(x1, x2) + this.padding,
         y: Math.min(y1, y2) + this.padding,
-        w: Math.abs(x2 - x1) - this.padding * 2,
-        h: Math.abs(y2 - y1) - this.padding * 2,
+        w: Math.max(0, Math.abs(x2 - x1) - this.padding * 2),
+        h: Math.max(0, Math.abs(y2 - y1) - this.padding * 2),
       };
     }
   }
@@ -288,6 +412,8 @@ namespace NCT {
 
     layout_children(parent: Rect, child_sizes: Array<{ x: number; y: number }>): NBox[] {
       this.content_height = 0;
+      for (const k of Object.keys(this.v)) if (/^(item|col)\d+\./.test(k)) delete this.v[k];
+      for (const k of Object.keys(this.h)) if (/^(item|row)\d+\./.test(k)) delete this.h[k];
       const boxes: NBox[] = [];
       if (!child_sizes.length) return boxes;
       const avail = parent.w;
@@ -342,9 +468,11 @@ namespace NCT {
 
     layout_children(parent: Rect, child_sizes: Array<{ x: number; y: number }>): NBox[] {
       this.content_height = 0;
+      for (const k of Object.keys(this.v)) if (/^(item|col)\d+\./.test(k)) delete this.v[k];
+      for (const k of Object.keys(this.h)) if (/^(item|row)\d+\./.test(k)) delete this.h[k];
       const boxes: NBox[] = [];
       if (!child_sizes.length || this.column_count <= 0) return boxes;
-      const col_w = (parent.w - this.gutter * (this.column_count - 1)) / this.column_count;
+      const col_w = Math.max(0, (parent.w - this.gutter * (this.column_count - 1)) / this.column_count);
       for (let c = 0; c < this.column_count; c++) {
         this.add_v(`col${c}.left`, { by_pt: c * (col_w + this.gutter) });
         this.add_v(`col${c}.right`, { by_pt: c * (col_w + this.gutter) + col_w });
@@ -406,7 +534,7 @@ namespace NCT {
       };
       let profile = profiles[0];
       for (const p of profiles) if (viewport.w >= p.min_w) profile = p;
-      const inner_w = Math.min(content.w - profile.inset_pt * 2, profile.max_content_w);
+      const inner_w = Math.max(0, Math.min(content.w - profile.inset_pt * 2, profile.max_content_w));
       const cx = content.x + (content.w - inner_w) / 2;
       return {
         profile,
@@ -433,7 +561,9 @@ namespace NCT {
         .add_h("top", { by_pt: pick.contentArea.y - viewport.y })
         .add_h("bottom", { from_max_by_pt: viewport.h - (pick.contentArea.y + pick.contentArea.h - viewport.y) });
       sContent.set_priority(2);
-      const sGrid = Scaffold.columns("Grid" + pick.profile.columns, pick.profile.columns);
+      const sGrid = Scaffold.create("Grid" + pick.profile.columns);
+      for (let i = 0; i <= pick.profile.columns; i++)
+        sGrid.add_v(`c${i}`, { by_pt: pick.contentArea.x - viewport.x + pick.contentArea.w * i / pick.profile.columns });
       sGrid.set_priority(3);
       return { pick, set: ScaffoldSet.merge([sSafe, sContent, sGrid]) };
     }
@@ -462,9 +592,11 @@ namespace NCT {
 
     layout_children(parent: Rect, child_sizes: Array<{ x: number; y: number }>, spans: number[] = []): NBox[] {
       this.content_height = 0;
+      for (const k of Object.keys(this.v)) if (/^(item|col)\d+\./.test(k)) delete this.v[k];
+      for (const k of Object.keys(this.h)) if (/^(item|row)\d+\./.test(k)) delete this.h[k];
       const boxes: NBox[] = [];
       if (!child_sizes.length) return boxes;
-      const col_w = (parent.w - this.gutter * (this.column_count - 1)) / this.column_count;
+      const col_w = Math.max(0, (parent.w - this.gutter * (this.column_count - 1)) / this.column_count);
       let y = 0, col = 0, row_h = 0;
       child_sizes.forEach((sz, k) => {
         let span = k < spans.length ? spans[k] : 1;
@@ -481,7 +613,7 @@ namespace NCT {
         col += span;
         if (col >= this.column_count) { y += row_h + this.row_gap; col = 0; row_h = 0; }
       });
-      this.content_height = y + row_h;
+      this.content_height = y + row_h - (col === 0 ? this.row_gap : 0);
       return boxes;
     }
   }

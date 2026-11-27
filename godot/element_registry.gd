@@ -10,10 +10,11 @@ const ScaffoldScript = preload("scaffold.gd")
 var _boxes := {}
 
 
-func register_box(element_id: String, rect: Rect2, parent_rect: Rect2, baseline_frac: float = 0.8):
+func register_box(element_id: String, rect: Rect2, parent_rect: Rect2, baseline_frac: float = 0.5, baseline_offset: Variant = null):
 	_boxes[element_id] = {
 		"rect": rect,
 		"baseline_frac": baseline_frac,
+		"baseline_offset": baseline_offset,
 		"origin": parent_rect.position,
 	}
 	return self
@@ -41,5 +42,5 @@ func to_scaffold(scaffold_name: String = "Elements") :
 		s.add_h(element_id + ".top", {"by_pt": r.position.y - o.y})
 		s.add_h(element_id + ".bottom", {"by_pt": r.end.y - o.y})
 		s.add_h(element_id + ".centerY", {"by_pt": r.get_center().y - o.y})
-		s.add_h(element_id + ".baseline", {"by_pt": r.position.y - o.y + r.size.y * float(b["baseline_frac"])})
+		s.add_h(element_id + ".baseline", {"by_pt": r.position.y - o.y + (float(b["baseline_offset"]) if b["baseline_offset"] != null else r.size.y * float(b["baseline_frac"]))})
 	return s

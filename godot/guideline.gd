@@ -49,4 +49,4 @@ func request_shift(delta_pt: float) -> Dictionary:
 		spec["from_max_by_pt"] = float(spec["from_max_by_pt"]) - applied
 	else:
 		return {"accepted": false, "applied": 0.0, "clip": true}
-	return {"accepted": true, "applied": applied, "clip": false}
+	return {"accepted": true, "applied": applied, "clip": applied != delta_pt}

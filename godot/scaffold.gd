@@ -87,6 +87,9 @@ func split_rows(prefix: String, weights: Array, gutter_frac: float = 0.0):
 ## Emit fixed-interval vertical lines for a known parent width.
 ## Call per layout pass; lines are plain by_pt guidelines.
 func apply_fixed_grid(parent_rect: Rect2, interval_pt: float, prefix: String = "fixed"):
+	if interval_pt <= 0.0 or not is_finite(interval_pt):
+		push_error("interval must be positive and finite")
+		return self
 	var n := int(floor(parent_rect.size.x / interval_pt))
 	for i in range(n + 1):
 		add_v(prefix + "%d" % i, {"by_pt": float(i) * interval_pt})

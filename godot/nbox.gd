@@ -33,5 +33,5 @@ func layout(parent_rect: Rect2) -> Rect2:
 	var y1: float = r["h"][edges["top"]]
 	var y2: float = r["h"][edges["bottom"]]
 	var pos := Vector2(minf(x1, x2) + padding, minf(y1, y2) + padding)
-	var size := Vector2(absf(x2 - x1) - padding * 2.0, absf(y2 - y1) - padding * 2.0)
+	var size := Vector2(maxf(0.0, absf(x2 - x1) - padding * 2.0), maxf(0.0, absf(y2 - y1) - padding * 2.0))
 	return Rect2(pos, size)

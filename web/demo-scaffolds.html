@@ -25,6 +25,8 @@
 <canvas id="c-cols"></canvas>
 <h2>Fixed grid, 80pt interval + 4×2 subdivide</h2>
 <canvas id="c-grid"></canvas>
+<h2>Layered custom guidelines — fixed inset + flex edge</h2>
+<canvas id="c-layered"></canvas>
 <div id="asserts"></div>
 
 <script src="nct-engine.js"></script>
@@ -80,6 +82,18 @@
       h: sr.h["cellrow" + rj + ".bottom"] - sr.h["cellrow" + rj + ".top"] },
       "rgba(74,138,244,0.07)", "#3a3b3e");
   }
+  // D. Different scaffold sources contribute edges to the same box.
+  var g4 = K.ctx2d("c-layered", 1000, 150);
+  var local = {x: 0, y: 0, w: 1000, h: 150};
+  var inset = NCT.Scaffold.inset_frame("ContentArea", 32).set_priority(1);
+  var flex = NCT.Scaffold.create("CustomFlex").add_v("split", {by_frac: 0.65}).set_priority(2);
+  var combined = NCT.ScaffoldSet.merge([inset, flex]);
+  var panel = NCT.NBox.make(combined, "left", "split", "top", "bottom").layout(local);
+  K.rect(g4, panel, "rgba(74,138,244,0.25)", "#8ab4ff", 2);
+  K.vline(g4, 650, 150, "#f4c864");
+  K.label(g4, "fixed inset", 38, 55, "#fff");
+  K.label(g4, "flex 65%", 655, 20, "#f4c864");
+  K.assert("layered box mixes inset and flex", panel.x === 32 && panel.w === 618);
   K.render();
 })();
 </script>

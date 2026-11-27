@@ -23,11 +23,19 @@ static func make_staggered(p_name: String, p_columns: int = 4, p_gutter: float =
 ## child_sizes: Array[Vector2]; spans: Array[int] (same length, default 1).
 func layout_children(parent_rect: Rect2, child_sizes: Array, spans: Array = []) -> Array:
 	content_height = 0.0
+	var generated_v := RegEx.create_from_string("^(item|col)[0-9]+\\.")
+	var generated_h := RegEx.create_from_string("^(item|row)[0-9]+\\.")
+	for key in v.keys():
+		if generated_v.search(str(key)):
+			v.erase(key)
+	for key in h.keys():
+		if generated_h.search(str(key)):
+			h.erase(key)
 	var boxes: Array = []
 	if child_sizes.is_empty():
 		return boxes
 	var avail := parent_rect.size.x
-	var col_w := (avail - gutter * float(column_count - 1)) / float(column_count)
+	var col_w := maxf(0.0, (avail - gutter * float(column_count - 1)) / float(column_count))
 	var y := 0.0
 	var col := 0
 	var row_h := 0.0
@@ -53,5 +61,5 @@ func layout_children(parent_rect: Rect2, child_sizes: Array, spans: Array = []) 
 			y += row_h + row_gap
 			col = 0
 			row_h = 0.0
-	content_height = y + row_h
+	content_height = y + row_h - (row_gap if col == 0 else 0.0)
 	return boxes

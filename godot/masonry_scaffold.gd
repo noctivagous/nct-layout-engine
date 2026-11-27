@@ -24,11 +24,19 @@ static func make_masonry(p_name: String, p_columns: int = 3, p_gutter: float = 8
 ## child_sizes: Array[Vector2]. Returns Array of NBox-likes.
 func layout_children(parent_rect: Rect2, child_sizes: Array) -> Array:
 	content_height = 0.0
+	var generated_v := RegEx.create_from_string("^(item|col)[0-9]+\\.")
+	var generated_h := RegEx.create_from_string("^(item|row)[0-9]+\\.")
+	for key in v.keys():
+		if generated_v.search(str(key)):
+			v.erase(key)
+	for key in h.keys():
+		if generated_h.search(str(key)):
+			h.erase(key)
 	var boxes: Array = []
 	if child_sizes.is_empty() or column_count <= 0:
 		return boxes
 	var avail := parent_rect.size.x
-	var col_w := (avail - gutter * float(column_count - 1)) / float(column_count)
+	var col_w := maxf(0.0, (avail - gutter * float(column_count - 1)) / float(column_count))
 	for c in range(column_count):
 		add_v("col%d.left" % c, {"by_pt": float(c) * (col_w + gutter)})
 		add_v("col%d.right" % c, {"by_pt": float(c) * (col_w + gutter) + col_w})

@@ -51,6 +51,50 @@ guideline names stay stable, so children never know the layout changed. Images
 use the aspect-box rule (`measureImage` clamps to column width, scales height
 by ratio) — fed in like text measurement.
 
+
+Yes — the AI’s list is fair and useful. Some of it we have already covered at the concept level; a larger part is still open. Here is a clear status check against the system we have been designing.
+
+### What we have already addressed (conceptually)
+
+- **Constraints and priorities**  
+  Scaffold priority (higher integer wins) is defined. Same-priority over-constraints fall to a solver. We have not yet specified minimum / preferred / maximum sizes, aspect ratios, or whether an individual guideline is hard or soft.
+
+- **Measurement and reflow**  
+  Dynamic scaffolds (Flow, Masonry, etc.) are defined to measure children first, then emit guidelines. Text measurement is explicitly called out as an input. We have not defined multi-pass reflow rules or how the engine prevents repeated remeasurement.
+
+- **Responsive behavior**  
+  Strongly covered: flex-ratio guidelines, ContentArea insets, mixing fixed and flex scaffolds, and container-driven (not just device-driven) sizing.
+
+- **Coordinate spaces and nesting**  
+  Partially covered: element bounding boxes become guidelines, multiple scaffolds can be layered, and ContentArea is distinct from OS safe-area insets. Nested composition and local-to-viewport transforms are implied but not fully specified.
+
+### What remains genuinely open
+
+- Overflow and insufficient space (clip, scroll, wrap, shrink, expand, overlap)
+- Dependencies and cycles (ordering, change propagation, missing references, cycle reporting)
+- Alignment and reading direction (baseline from measured text, vertical alignment, RTL, vertical writing modes)
+- Lifecycle and ownership (dirty tracking, what is regenerated each pass, validity of returned boxes, ownership of guidelines)
+- Rendering and interaction boundaries (layout rect vs painted bounds vs hit target vs focus/accessibility order)
+- Precision and determinism (fractional pixels, shared-edge rounding, tie-breaking, identical inputs → identical output)
+
+### Scope decision
+
+The design we have been building is still a **guideline-based geometry engine** that owns positioning and the generation of named guidelines (including those produced by dynamic scaffolds).  
+
+It does **not** yet own the full set of responsibilities of a complete layout framework (measurement protocol, invalidation, overflow policy, interaction, accessibility, etc.).
+
+That is a deliberate and workable choice, provided the contract is stated clearly:
+
+> The engine promises to resolve a set of guideline attachments into concrete geometry.  
+> Callers (or higher-level containers) are responsible for measurement, overflow decisions, cycle avoidance, and interaction semantics.
+
+If the goal stays “one clean positioning primitive that can express every common layout pattern,” then the open items above can remain caller responsibilities or thin policies layered on top.  
+
+If the goal expands to “a full layout framework that Godot controls can rely on without extra work,” then each of those open items needs an explicit rule before more scaffold types are added.
+
+Would you like me to draft a short “Engine Contract & Open Policies” section that records the current scope and the recommended minimal rules for the open items, so the document stays honest about what is defined versus what is still deferred?
+
+
 ## Repo layout
 
 ```
@@ -72,11 +116,10 @@ uses it for its own files):
 
 `guideline.gd` · `scaffold.gd` · `scaffold_set.gd` · `element_registry.gd` ·
 `nbox.gd` · `flow_scaffold.gd` · `masonry_scaffold.gd` ·
-`staggered_scaffold.gd` · `scaffold_painter.gd` · `device_profile.gd`
+`staggered_scaffold.gd` · `device_profile.gd` · `layout_container.gd`
 
-`project.godot` + `layout_demo.tscn` make the folder its own layout-only
-project — open it directly to run the engine proofs (inset, columns, flow,
-masonry, device pick, registry) without anything else. See `godot/README.md`.
+`project.godot` and `layout_demo.tscn` provide a standalone layout demo.
+The optional Control painter lives at `../nct-controls/scaffold_painter.gd`. See `godot/README.md`.
 
 ## Web port (`web/`)
 
@@ -96,3 +139,74 @@ quote, pinned sidenote) across simulated phone/tablet/desktop viewports in
 both orientations. Every page runs the engine live on canvas and reports
 PASS/FAIL per check; the responsive and text pages re-prove their invariants
 at every width and type scale.
+
+## Implemented geometry contract
+
+Guidelines resolve against the supplied parent rectangle in its coordinate space.
+Dynamic scaffolds consume caller-measured sizes and regenerate their `itemN`,
+`rowN`, and `colN` lines each pass; boxes returned by a previous pass must be
+discarded. Flow leaves oversized items overflowing; masonry assumes input sizes
+represent aspect ratios. Callers own measurement, reflow, host clipping and scrolling, invalidation,
+interaction, and accessibility. LayoutContainer optionally orders its own attachments. Geometry is floating
+point; rendering and pixel rounding are caller responsibilities.
+
+Scaffold merging chooses the highest priority per axis and name; ties keep the
+first scaffold. The proposed equal-priority constraint solver is **not yet
+implemented**. This is a geometry kernel, not a complete constraint or layout
+framework. Min/preferred/max sizing, dependency-cycle diagnostics, alignment
+policies, writing directions, and hard/soft constraints remain open.
+
+Run regression checks with `node tests/web-test.cjs` and, from this directory,
+`godot --headless --path godot --script res://regression_test.gd`.
+
+## Scaffold demo coverage
+
+| Specification concept | Web demo | Godot layout demo |
+| --- | --- | --- |
+| Inset frame and fixed grid | Static scaffolds | Inset + fixed grid |
+| Fractional columns and weighted splits | Static scaffolds | Flex + weighted split |
+| Local two-dimensional subdivision | Static scaffolds | Nested 4 × 2 grid |
+| Custom lines and layered scaffolds | Static scaffolds; engine core | Priority check; inset and grid showcase |
+| Flow, masonry and staggered spans | Individual dynamic scaffold demos | Flow, masonry and staggered panels |
+| Element box guidelines and baseline | Engine core; text | Registry check |
+| Responsive content area | Responsive; newspaper | Device profile checks |
+
+Demos show the currently implemented geometry, not the entire aspirational
+specification. A same-priority solver, automatic dependency tracking outside LayoutContainer, automatic text measurement and inline shaping protocol, scaffold
+states/actions, and occupancy-based staggered placement remain unimplemented.
+The staggered demo uses row-based placement with column spans. Text examples
+perform measurement and line breaking in demo code; they are not an engine
+measurement API or an InlineFlowScaffold.
+
+The element registry accepts an optional measured baseline offset (fourth
+argument in web, fifth in Godot); without one it uses the box center. Existing
+callers can still explicitly pass a baseline fraction.
+
+## LayoutContainer
+
+`LayoutContainer` (`godot/layout_container.gd`, `NCT.LayoutContainer` on the
+web) positions caller-sized boxes from element edge attachments. `add(id, rect,
+attachments)` accepts attachments with `edge`, `target`, `target_edge`, and an
+optional `offset`. Coordinates are in the same space as the container bounds.
+Attachments may refer to another element edge or to a named resolved guideline
+(`set_guidelines(scaffold.resolve(parent))`). Opposite edges stretch the box;
+a center and an edge can also determine its size. Attachments accept `priority`
+(default 0) and `hard` (default false). Hard attachments rank first, then higher
+priority, then earlier declaration. The strongest two independent positions
+choose geometry; unmet soft attachments emit warnings, while unmet hard
+attachments abort the pass. Optional sizing uses `min_x`, `preferred_x`,
+`max_x` and their `_y` counterparts. Minimum and maximum are hard bounds;
+preferred size applies when two attachments do not determine size. Invalid
+bounds abort the pass. Missing references and invalid edge pairs are ignored
+with warnings. This is deterministic per-element, per-axis conflict resolution,
+not a general solver; all values should be finite except an unbounded maximum.
+
+`layout()` returns ordered boxes, warnings, the union of child boxes as
+`content_bounds`, and overflow metadata. `clip` returns a `clip_rect`; the host
+must apply it. `overlap` and `scroll` return no clip rectangle; a scroll host
+must provide its own viewport and use the content rectangle's origin and size.
+Other policies, including `shrink`, `expand`, and `wrap`, warn and fall back to
+`clip`. A dependency cycle aborts the entire pass, returning cyclic and blocked
+IDs without any boxes or cached previous result. Empty content has zero size at
+the container origin. The container does not measure, render, scroll, invalidate
+or cache, and does not implement a general constraint solver.
