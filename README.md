@@ -236,3 +236,37 @@ attachments to equations, enforce min/max inequalities, derive element boxes,
 handle numerical instability diagnostics, or participate in dependency ordering.
 `LayoutContainer` still rejects cycles. Do not treat this as a general-purpose
 constraint solver or a complete implementation of Level 2.
+
+## Host orchestration
+
+`godot/layout_host.gd` and `NCT.LayoutHost` provide a lightweight host pass.
+A host owns measured children and nested hosts. Available size is a dictionary
+or object `{width, height}`; either axis is `null` when unconstrained. A child
+measurement callback accepts that proposal and returns `{size, baseline}`
+(`size` is a Godot `Vector2` or web `{x,y}`; baseline may be null). The
+caller-provided placement callback accepts available size and measurements and
+returns `size`, `content_bounds`, and optionally `viewport`, `next_available`,
+and application-specific box data. A per-child `next_available` proposal asks
+for another pass. The final result reports `converged` and a diagnostic when
+the configurable pass limit is reached; its boxes are from the last completed
+pass, not the unmeasured next proposal.
+
+The host caches its result until the available size changes or `mark_dirty()`
+is called. Changes to text, font, visibility, placement parameters, overflow,
+or safe insets are the caller's responsibility to mark dirty. Nested hosts
+propagate dirty state to their parent; placement determines child allocation and
+returns nested positioning data as needed. Nested results are available under
+`nested`, in each child host's own coordinate space.
+
+For `clip` and `scroll`, the host compares content bounds with the viewport and
+returns `overflows`, `clip_rect`, and (for scroll) `scroll_bounds`, including
+negative origins. The optional adapters apply those instructions: Godot uses
+`../nct-controls/layout_host_view.gd`; the browser uses
+`web/layout-host-view.js`. Both require the placement callback to return a
+`boxes` map keyed by registered child ID. Registering children moves them into
+the adapter's content layer. The Godot view positions its viewport from
+`clip_rect`; the web adapter sizes an existing viewport whose placement is owned
+by the surrounding document. Each application resets scrolling to the original
+viewport position; users can scroll toward negative content origins. Nested
+hosts require a separate view for each viewport. Text measurement remains the
+caller's responsibility. The browser demo is `web/demo-host-view.html`.

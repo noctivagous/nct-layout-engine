@@ -267,6 +267,82 @@ namespace NCT {
     }
   }
 
+  export interface AvailableSize { width: number | null; height: number | null }
+  export interface HostMeasurement { size: {x:number; y:number}; baseline?: number | null }
+  export interface HostPlacement { size:{x:number;y:number}; content_bounds:Rect; viewport?:Rect;
+    next_available?:Record<string, AvailableSize>; [key:string]: unknown }
+  export type HostResult = HostPlacement & {ok:true; diagnostics:string[]; converged:boolean; overflow:string;
+    overflows:boolean; clip_rect:Rect; scroll_bounds:Rect | null; nested:Record<string,HostResult>};
+  export type HostOutcome = HostResult | {ok:false; error:string};
+  export class LayoutHost {
+    private children: Array<{id:string; measure?:(a:AvailableSize)=>HostMeasurement; host?:LayoutHost}> = [];
+    private parent: LayoutHost | null = null;
+    private dirty = true;
+    private cached: HostResult | null = null;
+    private cachedAvailable = "";
+    constructor(public placement:(available:AvailableSize, measured:Record<string,HostMeasurement>)=>HostPlacement,
+      public overflow = "clip", public max_passes = 3) {}
+    mark_dirty(): void { this.dirty = true; if (this.parent && !this.parent.dirty) this.parent.mark_dirty(); }
+    add(id:string, measure:(available:AvailableSize)=>HostMeasurement): this {
+      this.children.push({id, measure}); this.mark_dirty(); return this;
+    }
+    add_host(id:string, host:LayoutHost): this {
+      if (host.parent) throw new Error("Nested host already has an owner");
+      for (let p:LayoutHost | null = this; p; p = p.parent) if (p === host) throw new Error("Nested hosts cannot form a cycle");
+      host.parent = this; this.children.push({id,host}); this.mark_dirty(); return this;
+    }
+    layout(available:AvailableSize): HostOutcome {
+      const key = JSON.stringify([available.width,available.height]);
+      if (!this.dirty && this.cached && key === this.cachedAvailable) return structuredClone(this.cached);
+      if ([available.width, available.height].some(v => v !== null && (!Number.isFinite(v) || v < 0)))
+        return {ok:false,error:"Invalid available size"};
+      const ids = new Set<string>();
+      for (const child of this.children) {
+        if (!child.id || ids.has(child.id)) return {ok:false,error:"Duplicate or empty child id"}; ids.add(child.id);
+      }
+      let proposals:Record<string,AvailableSize> = Object.create(null);
+      for (const child of this.children) proposals[child.id] = {...available};
+      const diagnostics:string[] = []; let converged = false, result:HostPlacement | null = null;
+      let nested:Record<string,HostResult> = Object.create(null);
+      const limit = Math.max(1, Math.floor(this.max_passes));
+      for (let pass = 0; pass < limit; pass++) {
+        const measured:Record<string,HostMeasurement> = Object.create(null); nested = Object.create(null);
+        for (const child of this.children) {
+          let m:HostMeasurement;
+          if (child.host) {
+            const sub = child.host.layout(proposals[child.id]); if (!sub.ok) return sub;
+            nested[child.id] = sub; m = {size:sub.size,baseline:null};
+            diagnostics.push(...sub.diagnostics.map(d => `${child.id}: ${d}`));
+          } else m = child.measure!({...proposals[child.id]});
+          if (!m?.size || !Number.isFinite(m.size.x) || !Number.isFinite(m.size.y) || m.size.x < 0 || m.size.y < 0 ||
+              (m.baseline != null && !Number.isFinite(m.baseline))) return {ok:false,error:`Invalid measurement for ${child.id}`};
+          measured[child.id] = m;
+        }
+        result = this.placement({...available}, measured);
+        if (!result?.size || !result.content_bounds) return {ok:false,error:"Placement must return size and content_bounds"};
+        let changed = false;
+        for (const child of this.children) {
+          const next = result.next_available?.[child.id];
+          if (next && (next.width !== proposals[child.id].width || next.height !== proposals[child.id].height)) {
+            proposals[child.id] = {...next}; changed = true;
+          }
+        }
+        if (!changed) { converged = true; break; }
+      }
+      if (!result) return {ok:false,error:"Invalid pass limit"};
+      if (!converged) diagnostics.push(`Measurement did not converge within ${limit} passes`);
+      let policy = this.overflow;
+      if (!["clip","scroll"].includes(policy)) { diagnostics.push(`Unsupported overflow policy '${policy}'; using clip`); policy = "clip"; }
+      const viewport = result.viewport ?? {x:0,y:0,w:result.size.x,h:result.size.y}, content = result.content_bounds;
+      const overflows = content.x < viewport.x || content.y < viewport.y || content.x + content.w > viewport.x + viewport.w || content.y + content.h > viewport.y + viewport.h;
+      const x = Math.min(viewport.x,content.x), y = Math.min(viewport.y,content.y);
+      const scroll_bounds = policy === "scroll" ? {x,y,w:Math.max(viewport.x+viewport.w,content.x+content.w)-x,
+        h:Math.max(viewport.y+viewport.h,content.y+content.h)-y} : null;
+      const output:HostResult = {...result,ok:true,diagnostics,converged,overflow:policy,overflows,clip_rect:{...viewport},scroll_bounds,nested};
+      this.cached = structuredClone(output); this.cachedAvailable = key; this.dirty = false; return output;
+    }
+  }
+
   export type BoxEdge = "left" | "right" | "centerX" | "top" | "bottom" | "centerY";
   export interface Attachment { edge: BoxEdge; target?: string; target_edge?: BoxEdge; guideline?: string; offset?: number; priority?: number; hard?: boolean }
   export interface SizeRules { min_x?: number; max_x?: number; preferred_x?: number; min_y?: number; max_y?: number; preferred_y?: number }

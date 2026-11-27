@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Host viewport adapter</title>
+<style>body{background:#17191e;color:#eee;font:15px system-ui;margin:24px}button{margin:0 8px 12px 0}.viewport{border:2px solid #7daaf5;background:#242934}.item{background:#3769a3;color:white;border:1px solid #adcfff;padding:8px}p{max-width:650px}</style></head>
+<body><a href="index.html" style="color:#9dc6ff">← all demos</a><h1>Host viewport adapter</h1>
+<p>The blue boxes extend above and left of the viewport. In scroll mode, scroll to the top-left to reach them. Clip mode shows only the viewport.</p>
+<button id="scroll">Scroll</button><button id="clip">Clip</button><div id="viewport" class="viewport"></div><p id="status"></p>
+<script src="nct-engine.js"></script><script src="layout-host-view.js"></script><script>
+const view = new NCTLayoutHostView(document.getElementById('viewport'));
+for (const [id,text] of [['corner','Negative origin'],['main','Viewport origin'],['end','Lower right']]) { const el=document.createElement('div'); el.className='item'; el.textContent=text; view.register(id,el); }
+const host = new NCT.LayoutHost(() => ({size:{x:350,y:180},content_bounds:{x:-100,y:-50,w:650,h:340},boxes:{corner:{x:-100,y:-50,w:100,h:50},main:{x:0,y:0,w:190,h:60},end:{x:400,y:230,w:150,h:60}}}), 'scroll');
+function render(policy) { host.overflow=policy; host.mark_dirty(); const result=host.layout({width:350,height:180}); view.apply(result); document.getElementById('status').textContent = policy + ' · content origin ('+result.content_bounds.x+', '+result.content_bounds.y+')'; }
+document.getElementById('scroll').onclick=()=>render('scroll'); document.getElementById('clip').onclick=()=>render('clip'); render('scroll');
+</script></body></html>

@@ -7,6 +7,7 @@ const Guideline = preload("guideline.gd")
 const Registry = preload("element_registry.gd")
 const LayoutContainer = preload("layout_container.gd")
 const LinearGroup = preload("linear_group.gd")
+const LayoutHost = preload("layout_host.gd")
 
 func _initialize() -> void:
 	var vp := Rect2(20, 30, 1440, 900)
@@ -71,5 +72,31 @@ func _initialize() -> void:
 	assert(not group["ok"] and group["code"] == "infeasible")
 	group = LinearGroup.solve({"a":0.0}, [{"terms":{"a":1.0},"constant":1.0,"hard":false,"priority":2}, {"terms":{"a":1.0},"constant":2.0,"hard":false,"priority":1}])
 	assert(group["ok"] and group["values"]["a"] == 1.0 and group["rejected_soft"] == [1])
+	var counter := {"calls": 0}
+	var host = LayoutHost.create(func(_available, m): return {"size":Vector2(100,100), "content_bounds":Rect2(-10,-5,120,110), "next_available":{"text":{"width":50, "height":null}}, "text_height":m["text"]["size"].y}, "scroll")
+	host.add("text", func(a):
+		counter.calls += 1
+		return {"size":Vector2(50, 40 if a.width == 50 else 20), "baseline":12.0})
+	var host_result: Dictionary = host.layout({"width":100,"height":null})
+	assert(host_result.ok and host_result.converged and counter.calls == 2 and host_result.text_height == 40)
+	assert(host_result.overflows and host_result.scroll_bounds == Rect2(-10,-5,120,110))
+	host.layout({"width":100,"height":null})
+	assert(counter.calls == 2)
+	host.mark_dirty()
+	host.layout({"width":100,"height":null})
+	assert(counter.calls == 4)
+	var inner = LayoutHost.create(func(_a, _m): return {"size":Vector2(20,20), "content_bounds":Rect2(0,0,20,20)})
+	var outer = LayoutHost.create(func(_a, m): return {"size":m["child"]["size"], "content_bounds":Rect2(0,0,20,20)})
+	outer.add_host("child", inner)
+	assert(outer.layout({"width":100,"height":100}).ok)
+	inner.mark_dirty()
+	assert(outer.dirty and outer.layout({"width":100,"height":100}).ok)
+	var ticks := {"n":0}
+	var unstable = LayoutHost.create(func(_a, _m):
+		ticks.n += 1
+		return {"size":Vector2(10,10), "content_bounds":Rect2(0,0,10,10), "next_available":{"a":{"width":ticks.n,"height":null}}}, "clip", 3)
+	unstable.add("a", func(_a): return {"size":Vector2.ONE})
+	host_result = unstable.layout({"width":null,"height":null})
+	assert(host_result.ok and not host_result.converged and host_result.diagnostics.size() == 1)
 	print("Godot geometry regression checks passed")
 	quit()

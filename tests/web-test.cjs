@@ -1,7 +1,7 @@
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
-const context = {};
+const context = {structuredClone};
 vm.runInNewContext(fs.readFileSync(__dirname + '/../web/nct-engine.js', 'utf8'), context);
 const N = context.NCT;
 const vp = {x: 20, y: 30, w: 1440, h: 900};
@@ -80,4 +80,22 @@ group = N.LinearGroup.solve({a:0}, [{terms:{a:1},constant:1},{terms:{a:1},consta
 assert.equal(group.ok,false); assert.equal(group.code,'infeasible');
 group = N.LinearGroup.solve({a:0}, [{terms:{a:1},constant:1,hard:false,priority:2},{terms:{a:1},constant:2,hard:false,priority:1}]);
 assert.equal(group.ok,true); assert.equal(group.values.a,1); assert.equal(group.rejected_soft[0],1);
+let calls = 0;
+const placement = (available, m) => ({size:{x:100,y:100}, content_bounds:{x:-10,y:-5,w:120,h:110},
+  next_available:{text:{width:50,height:null}}, boxes:{text:{x:0,y:0,w:50,h:m.text.size.y}}});
+const host = new N.LayoutHost(placement, 'scroll');
+host.add('text', a => { calls++; return {size:{x:a.width ?? 100,y:a.width === 50 ? 40 : 20},baseline:12}; });
+let hostResult = host.layout({width:100,height:null});
+assert.equal(hostResult.ok,true); assert.equal(hostResult.converged,true); assert.equal(calls,2);
+assert.equal(hostResult.scroll_bounds.x,-10); assert.equal(hostResult.scroll_bounds.y,-5);
+assert.equal(hostResult.overflows,true); assert.equal(hostResult.boxes.text.h,40);
+host.layout({width:100,height:null}); assert.equal(calls,2); host.mark_dirty(); host.layout({width:100,height:null}); assert.equal(calls,4);
+const inner = new N.LayoutHost(() => ({size:{x:20,y:20},content_bounds:{x:0,y:0,w:20,h:20}}));
+const outer = new N.LayoutHost((a,m) => ({size:{x:m.child.size.x,y:20},content_bounds:{x:0,y:0,w:20,h:20}}));
+outer.add_host('child',inner); hostResult=outer.layout({width:100,height:100}); assert.equal(hostResult.ok,true);
+inner.mark_dirty(); assert.equal(outer.layout({width:100,height:100}).ok,true);
+let n = 0;
+const unstable = new N.LayoutHost(() => ({size:{x:10,y:10},content_bounds:{x:0,y:0,w:10,h:10},next_available:{a:{width:++n,height:null}}}), 'clip', 3);
+unstable.add('a', () => ({size:{x:1,y:1}})); hostResult=unstable.layout({width:null,height:null});
+assert.equal(hostResult.ok,true); assert.equal(hostResult.converged,false); assert.match(hostResult.diagnostics[0],/3 passes/);
 console.log('Web geometry regression checks passed');
