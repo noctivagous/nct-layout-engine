@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Layout Engine — Web Demos</title>
+<style>
+  body { background:#121214; color:#c2c3c4; font:14px/1.5 system-ui,sans-serif; margin:0; padding:32px; }
+  h1 { font-size:20px; margin:0 0 4px; } p.sub { color:#8a8d90; margin:0 0 24px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; max-width:1100px; }
+  a.card { display:block; background:#242528; border:1px solid #000; border-radius:8px; padding:16px; color:inherit; text-decoration:none; }
+  a.card:hover { border-color:#4a8af4; } a.card h2 { font-size:15px; margin:0 0 6px; color:#8ab4ff; }
+  a.card p { font-size:12px; color:#8a8d90; margin:0; }
+  code { color:#9ec6ff; }
+</style>
+</head>
+<body>
+<h1>Guideline-Based Layouts — Web Proof</h1>
+<p class="sub">TypeScript port of the engine (<code>web/src/nct-engine.ts</code> → <code>web/nct-engine.js</code>), mirroring the Godot port in <code>../godot/</code>.
+Each page runs the engine live on a canvas and reports PASS/FAIL per check.</p>
+<div class="grid">
+  <a class="card" href="demo-scaffolds.html"><h2>1 · Static scaffolds</h2><p>ContentArea inset, 12-column flex, weighted split, fixed grid, subdivide grid. Includes the documented <code>inset_frame(32)</code> contract.</p></a>
+  <a class="card" href="demo-flow.html"><h2>2 · Flow / wrap</h2><p>Greedy line-breaking pre-pass; rows become ordinary guidelines. Left / center / right alignment.</p></a>
+  <a class="card" href="demo-masonry.html"><h2>3 · Masonry</h2><p>Variable-height columns, shortest-column placement, per-item guidelines.</p></a>
+  <a class="card" href="demo-staggered.html"><h2>4 · Staggered grid</h2><p>Multi-column spans with row wrapping.</p></a>
+  <a class="card" href="demo-engine.html"><h2>5 · Engine core</h2><p>Guideline specs, content-driven growth, priority merge, element registry, NBox, text measurement as input.</p></a>
+  <a class="card" href="demo-responsive.html"><h2>6 · Responsive resize</h2><p>Live width control, breakpoints, follow-window, and a 320→1200 sweep proving no-overflow + monotonic wrap.</p></a>
+  <a class="card" href="demo-text.html"><h2>7 · Text layout accuracy</h2><p>Measured fragments, per-line baselines, registry-pinned sidenote, mixed sizes, oversized-word edge case, type-scale control.</p></a>
+  <a class="card" href="demo-newspaper.html"><h2>8 · Newspaper, full viewport</h2><p>The canvas is the viewport: masthead, aspect-box images, article flow, pinned quote/sidenote across phone, tablet and desktop.</p></a>
+</div>
+</body>
+</html>

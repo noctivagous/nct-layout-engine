@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 3 · Masonry</title>
+<style>
+  body{background:#121214;color:#c2c3c4;font:13px/1.5 system-ui,sans-serif;margin:0;padding:24px 32px}
+  a{color:#8ab4ff} h1{font-size:18px;margin:0} p.sub{color:#8a8d90;margin:4px 0 16px}
+  canvas{background:#1e1f22;border:1px solid #000;border-radius:6px;display:block;margin:12px 0}
+  #asserts{max-width:1000px;margin-top:8px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<a href="index.html">← all demos</a>
+<h1>3 · Masonry</h1>
+<p class="sub">3 columns, gutter 10. Each child lands in the shortest column; column edges become guidelines.</p>
+<canvas id="c-mas"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+(function () {
+  var K = DemoKit;
+  var g = K.ctx2d("c-mas", 660, 420);
+  var parent = { x: 20, y: 20, w: 620, h: 380 };
+  var heights = [90, 150, 60, 120, 80, 140, 70, 100];
+  var mas = NCT.MasonryScaffold.make_masonry("Mas", 3, 10, 10);
+  var sizes = heights.map(function (h) { return { x: 200, y: h }; });
+  var boxes = mas.layout_children(parent, sizes);
+  var laid = boxes.map(function (b) { return b.layout(parent); });
+  var colW = 200, cols = ["#2a4a7a", "#3a2a5a", "#1a5a4a"];
+  laid.forEach(function (r, i) {
+    var c = Math.round((r.x - 20) / 210);
+    K.rect(g, r, cols[c], "#7ab0ff");
+    K.label(g, "m" + i + " h" + heights[i], r.x + 8, r.y + 20, "#cfe0ff");
+  });
+  [0, 1, 2, 3].forEach(function (c) { K.vline(g, 20 + c * 210 - 5, 400, "rgba(74,138,244,0.25)", [4, 4]); });
+  K.label(g, "content_height=" + mas.content_height, 20, 412, "#8a8d90", 11);
+
+  K.assert("8 children → 8 boxes", boxes.length === 8);
+  K.assert("items 0–2 open columns 0–2",
+    Math.abs(laid[0].x - 20) < 1e-9 && Math.abs(laid[1].x - 230) < 1e-9 && Math.abs(laid[2].x - 440) < 1e-9);
+  K.assert("item3 → shortest column (c2, top 70)",
+    Math.abs(laid[3].x - 440) < 1e-9 && Math.abs(laid[3].y - (20 + 70)) < 1e-9,
+    "x=" + laid[3].x + " y=" + laid[3].y);
+  K.assert("item5 (h140) → column c1 at y 180",
+    Math.abs(laid[5].x - 230) < 1e-9 && Math.abs(laid[5].y - (20 + 160)) < 1e-9,
+    "x=" + laid[5].x + " y=" + laid[5].y);
+  K.assert("item7 → column c2 at y 220",
+    Math.abs(laid[7].x - 440) < 1e-9 && Math.abs(laid[7].y - (20 + 200)) < 1e-9);
+  K.assert("content_height 300", Math.abs(mas.content_height - 300) < 1e-9, "h=" + mas.content_height);
+  K.assert("columns equally wide (200)", Math.abs(laid[0].w - 200) < 1e-9);
+  K.render();
+})();
+</script>
+</body>
+</html>

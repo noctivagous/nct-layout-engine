@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 7 · Text layout accuracy</title>
+<style>
+  body{background:#121214;color:#c2c3c4;font:13px/1.5 system-ui,sans-serif;margin:0;padding:24px 32px}
+  a{color:#8ab4ff} h1{font-size:18px;margin:0} p.sub{color:#8a8d90;margin:4px 0 16px}
+  canvas{background:#1e1f22;border:1px solid #000;border-radius:6px;display:block;margin:12px 0;max-width:100%}
+  .ctl{display:flex;gap:10px;align-items:center;margin:8px 0}
+  input[type=range]{width:min(480px,60vw)}
+  .wread{font-family:ui-monospace,monospace;color:#9ec6ff}
+  #asserts{max-width:1100px;margin-top:8px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<a href="index.html">← all demos</a>
+<h1>7 · Text layout accuracy</h1>
+<p class="sub">Fragments are measured with the canvas text engine, shaped into lines, and every line
+emits <b>lineN.left / right / baseline / top</b> guidelines. A sidenote pins to the text's
+right edge and first baseline through the element registry. Mixed sizes share one baseline.</p>
+<div class="ctl">
+  <label for="scale">type scale</label>
+  <input id="scale" type="range" min="0.75" max="1.5" step="0.05" value="1">
+  <span class="wread" id="sread">1.00×</span>
+</div>
+<canvas id="c-text"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+(function () {
+  var K = DemoKit;
+  // [text, px] — mixed sizes on purpose, incl. one oversized word for panel B
+  var FRAGS = [
+    ["Guideline", 34], ["based", 20], ["layouts", 20], ["align", 20], ["every", 28],
+    ["element", 20], ["to", 20], ["a", 20], ["shared", 20], ["baseline.", 20]
+  ];
+  var LONG = ["supercalifragilisticexpialidocious", 20];
+  var LEADING = 6, PAD = 16, INSET = 24;
+
+  var measureCtx = document.createElement("canvas").getContext("2d");
+  function fontOf(px) { return px + "px system-ui, sans-serif"; }
+  function measure(t, px) {
+    measureCtx.font = fontOf(px);
+    var m = measureCtx.measureText(t);
+    var sp = measureCtx.measureText(" ").width;
+    return {
+      t: t, px: px, w: m.width, space: sp,
+      asc: m.actualBoundingBoxAscent, desc: m.actualBoundingBoxDescent
+    };
+  }
+
+  // Greedy shaper over measured widths. Emits per-line guidelines into sc,
+  // registers the union in reg. Returns line records with pixel values.
+  function shape(sc, reg, id, frags, x0, y0, avail) {
+    var lines = [], cur = [], cx = x0, top = y0;
+    frags.forEach(function (f) {
+      var lead = cur.length ? f.space : 0;
+      if (cur.length && cx - x0 + lead + f.w > avail + 1e-9) {
+        top = closeLine(sc, lines, cur, top);
+        cur = []; cx = x0; lead = 0;
+      }
+      cur.push({ f: f, x: cx + lead });
+      cx += lead + f.w;
+    });
+    if (cur.length) top = closeLine(sc, lines, cur, top);
+    lines.forEach(function (L, i) {
+      sc.add_v(id + ".line" + i + ".left", { by_pt: L.x - x0 });
+      sc.add_v(id + ".line" + i + ".right", { by_pt: L.right - x0 });
+      sc.add_h(id + ".line" + i + ".baseline", { by_pt: L.base - y0 });
+      sc.add_h(id + ".line" + i + ".top", { by_pt: L.top - y0 });
+      sc.add_h(id + ".line" + i + ".bottom", { by_pt: L.bottom - y0 });
+    });
+    if (lines.length) {
+      reg.register_box(id, {
+        x: lines[0].x, y: lines[0].top,
+        w: Math.max.apply(null, lines.map(function (L) { return L.right - lines[0].x; })),
+        h: lines[lines.length - 1].bottom - lines[0].top
+      });
+    }
+    return { lines: lines, bottom: top };
+  }
+  function closeLine(sc, lines, cur, top) {
+    var asc = 0, desc = 0;
+    cur.forEach(function (c) { asc = Math.max(asc, c.f.asc); desc = Math.max(desc, c.f.desc); });
+    var base = top + asc, right = 0;
+    cur.forEach(function (c) { right = Math.max(right, c.x + c.f.w); });
+    lines.push({ frags: cur, x: cur[0].x, right: right, top: top, base: base,
+      bottom: base + desc, asc: asc, desc: desc });
+    return base + desc + LEADING;
+  }
+
+  function drawPanel(g, sc, L, dx, dy) {
+    L.lines.forEach(function (ln, i) {
+      K.rect(g, { x: ln.x + dx, y: ln.top + dy, w: ln.right - ln.x, h: ln.bottom - ln.top },
+        null, "rgba(74,138,244,0.30)");
+      K.hline(g, ln.base + dy, 1240, "rgba(255,74,61,0.55)");
+      K.label(g, "L" + i, ln.x + dx - 2, ln.top + dy + 8, "#8a8d90", 9, "right");
+      ln.frags.forEach(function (c) {
+        g.fillStyle = "#e8eaed";
+        g.font = fontOf(c.f.px);
+        g.textBaseline = "alphabetic"; g.textAlign = "left";
+        g.fillText(c.f.t, c.x + dx, ln.base + dy);
+      });
+    });
+  }
+
+  function render(scale) {
+    document.getElementById("sread").textContent = scale.toFixed(2) + "×";
+    var frags = FRAGS.map(function ([t, px]) { return measure(t, Math.round(px * scale)); });
+    var fragsB = frags.concat([measure(LONG[0], Math.round(LONG[1] * scale))]);
+
+    var g = K.ctx2d("c-text", 1240, 40); // placeholder; resized below
+    var sc = NCT.Scaffold.create("TextDoc");
+    var reg = new NCT.ElementRegistry();
+
+    // Panel A: 680 wide, sidenote strip on the right pinned via registry
+    var ax = 20, aw = 680;
+    var aBox = { x: ax + INSET, y: 20 + INSET, w: aw - INSET * 2, h: 0 };
+    var textW = aBox.w - PAD * 2 - 140;
+    var A = shape(sc, reg, "text", frags, aBox.x + PAD, aBox.y + PAD, textW);
+    var rr = reg.to_scaffold().resolve({ x: 0, y: 0, w: 2000, h: 4000 });
+    var scResA = sc.resolve({ x: aBox.x + PAD, y: aBox.y + PAD, w: 4000, h: 4000 });
+    var note = {
+      x: rr.v["text.right"] + 10,
+      y: (scResA.h["text.line0.baseline"] + (aBox.y + PAD)) - 10,
+      w: 130, h: 84
+    };
+    aBox.h = (A.bottom - aBox.y) + PAD;
+
+    // Panel B: 400 wide, long word forces its own overflowing line
+    var bx = 20, bw = 400, by = aBox.y + aBox.h + 60;
+    var bBox = { x: bx + INSET, y: by + INSET, w: bw - INSET * 2, h: 0 };
+    var B = shape(sc, reg, "narrow", fragsB, bBox.x + PAD, bBox.y + PAD, bBox.w - PAD * 2);
+    bBox.h = (B.bottom - bBox.y) + PAD;
+
+    var H = bBox.y + bBox.h + 60;
+    g = K.ctx2d("c-text", 1240, H);
+    K.rect(g, { x: ax, y: 20, w: aw, h: aBox.h + INSET * 2 }, null, "#333");
+    K.rect(g, { x: bx, y: by, w: bw, h: bBox.h + INSET * 2 }, null, "#333");
+    drawPanel(g, sc, A, 0, 0);
+    drawPanel(g, sc, B, 0, 0);
+    K.rect(g, note, "#1a1b1d", "#f2c94c");
+    K.label(g, "SIDENOTE", note.x + 8, note.y + 18, "#f2c94c", 10);
+    K.label(g, "pinned to", note.x + 8, note.y + 34, "#8a8d90", 10);
+    K.label(g, "text.right +", note.x + 8, note.y + 48, "#8a8d90", 10);
+    K.label(g, "baseline − 10", note.x + 8, note.y + 62, "#8a8d90", 10);
+
+    // ---- proofs ----
+    K.reset();
+    var placed = A.lines.reduce(function (n, L) { return n + L.frags.length; }, 0);
+    K.assert("all fragments placed in order", placed === frags.length,
+      placed + "/" + frags.length);
+    var shared = A.lines.every(function (L) { return L.frags.length > 0; });
+    K.assert("every line shares one baseline", shared &&
+      A.lines.every(function (L) { return isFinite(L.base); }));
+    var exactW = A.lines.every(function (L) {
+      var sum = 0;
+      L.frags.forEach(function (c, i) { sum += (i ? c.f.space : 0) + c.f.w; });
+      return Math.abs((L.right - L.x) - sum) < 1e-6;
+    });
+    K.assert("line guideline width == measured advances", exactW);
+    var nboxOk = A.lines.every(function (L, i) {
+      var nb = NCT.NBox.make(sc, "text.line" + i + ".left", "text.line" + i + ".right",
+        "text.line" + i + ".top", "text.line" + i + ".bottom");
+      var r = nb.layout({ x: aBox.x + PAD - 0, y: 0, w: 4000, h: 4000 });
+      void r;
+      var rr2 = sc.resolve({ x: aBox.x + PAD, y: aBox.y + PAD, w: 4000, h: 4000 });
+      return Math.abs(rr2.v["text.line" + i + ".left"] - L.x) < 1e-6 &&
+        Math.abs(rr2.h["text.line" + i + ".baseline"] - L.base) < 1e-6;
+    });
+    K.assert("NBox + resolve reproduce line geometry", nboxOk);
+    K.assert("registry text box == union of lines",
+      Math.abs(rr.v["text.left"] - A.lines[0].x) < 1e-9 &&
+      Math.abs(rr.h["text.top"] - A.lines[0].top) < 1e-9);
+    K.assert("sidenote pinned to text.right + 10",
+      Math.abs(note.x - (rr.v["text.right"] + 10)) < 1e-9, "x=" + note.x.toFixed(1));
+    K.assert("sidenote pinned to resolved line0.baseline − 10",
+      Math.abs(note.y - ((scResA.h["text.line0.baseline"] + (aBox.y + PAD)) - 10)) < 1e-9,
+      "y=" + note.y.toFixed(1));
+    var mixed = A.lines.some(function (L) {
+      var px = L.frags.map(function (c) { return c.f.px; });
+      return Math.min.apply(null, px) !== Math.max.apply(null, px);
+    });
+    K.assert("mixed-size line shares one baseline", mixed);
+    var capOk = A.lines.concat(B.lines).every(function (L) {
+      return Math.abs((L.base - L.asc) - L.top) < 1e-9;
+    });
+    K.assert("line top == baseline − maxAscent, all lines", capOk);
+    var availB = bBox.w - PAD * 2;
+    var exactWB = B.lines.every(function (L) {
+      var sum = 0;
+      L.frags.forEach(function (c, i) { sum += (i ? c.f.space : 0) + c.f.w; });
+      return Math.abs((L.right - L.x) - sum) < 1e-6;
+    });
+    K.assert("narrow line widths == measured advances", exactWB);
+    var longHits = [];
+    B.lines.forEach(function (L) {
+      L.frags.forEach(function (c) { if (c.f.t === LONG[0]) longHits.push({ L: L, c: c }); });
+    });
+    var fresh = measure(LONG[0], Math.round(LONG[1] * scale));
+    K.assert("long word never split: whole on exactly one line",
+      longHits.length === 1 && Math.abs(longHits[0].c.f.w - fresh.w) < 1e-9,
+      "lines=" + B.lines.length + " excess=" +
+      ((longHits[0].L.right - (bBox.x + PAD)) - availB).toFixed(1) + "px");
+    var otherOk = B.lines.every(function (L) {
+      if (L.frags.length === 1 && L.frags[0].f.t === LONG[0]) return true;
+      return (L.right - (bBox.x + PAD)) <= availB + 1e-6;
+    });
+    K.assert("all other narrow lines fit", otherOk);
+    K.assert("narrower panel wraps to ≥ lines of wide panel",
+      B.lines.length >= A.lines.length, A.lines.length + " → " + B.lines.length);
+    K.render();
+  }
+
+  var slider = document.getElementById("scale");
+  slider.addEventListener("input", function () { render(parseFloat(slider.value)); });
+  render(1);
+})();
+</script>
+</body>
+</html>

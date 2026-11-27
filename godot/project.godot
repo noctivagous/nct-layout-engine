@@ -1,0 +1,23 @@
+; Engine configuration file.
+; Layout-only demo project for nct-layout-engine (Godot port).
+; Open THIS folder in the Godot editor to run the layout demos without
+; the controls gallery. The engine scripts use relative paths, so this
+; folder also drops into any other project unmodified.
+
+config_version=5
+
+[application]
+
+config/name="NCT Layout Engine"
+config/description="Layout-only demos for the guideline/scaffold engine."
+run/main_scene="res://layout_demo.tscn"
+config/features=PackedStringArray("4.4", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=800
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

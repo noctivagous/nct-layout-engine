@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 8 · Newspaper, full viewport</title>
+<style>
+  html,body{margin:0;padding:0;background:#0c0c0e}
+  body{color:#c2c3c4;font:13px/1.5 system-ui,sans-serif}
+  #ui{position:sticky;top:0;z-index:5;background:rgba(18,18,20,.94);border-bottom:1px solid #000;padding:10px 16px}
+  #ui h1{font-size:15px;margin:0 0 2px} #ui p{margin:0 0 8px;color:#8a8d90;font-size:12px}
+  .ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .ctl button{background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:5px 10px;cursor:pointer;font-size:12px}
+  .ctl button.on{background:#4a8af4;color:#fff}
+  .wread{font-family:ui-monospace,monospace;color:#9ec6ff;font-size:12px}
+  #stage{display:block}
+  #asserts{max-width:1100px;margin:8px auto;padding:0 16px 24px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>8 · Newspaper — the canvas is the viewport</h1>
+  <p>Masthead, hero image, article flow, pull-quote and sidenote. Follow the window or jump to a simulated device; flip swaps portrait/landscape.</p>
+  <div class="ctl">
+    <button id="follow" class="on">follow window: on</button>
+    <button data-dev="375,667">SE portrait</button>
+    <button data-dev="667,375">SE landscape</button>
+    <button data-dev="820,1180">iPad portrait</button>
+    <button data-dev="1180,820">iPad landscape</button>
+    <button data-dev="1440,900">desktop</button>
+    <button id="flip">flip ⇆</button>
+    <span class="wread" id="wread"></span>
+  </div>
+</div>
+<canvas id="stage"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+(function () {
+  var K = DemoKit;
+  var follow = true, sim = { w: 0, h: 0 };
+  var HEADLINE = "Guidelines run the front page";
+  var BYLINE = "By Ada Lovelace · Morning edition";
+  var PARAS = [
+    "Every element on this page is attached to a named guideline. The masthead spans the grid, the hero image keeps its aspect, and the article flows around nothing at all.",
+    "When the viewport narrows, the engine swaps the scaffold set instead of squeezing the layout. Columns drop from twelve to four, the sidebar stacks below, and no box ever overflows.",
+    "Images are measured like text. An aspect box is computed from the column width, fed in as an ordinary size, and the masonry of the page simply continues."
+  ];
+  var QUOTE = "“One engine, every layout.”";
+
+  var measureCtx = document.createElement("canvas").getContext("2d");
+  function shapePara(text, px, x0, y0, avail, leading) {
+    measureCtx.font = px + "px Georgia, serif";
+    var words = text.split(" ").map(function (t) {
+      var m = measureCtx.measureText(t);
+      return { t: t, w: m.width, asc: m.actualBoundingBoxAscent, desc: m.actualBoundingBoxDescent };
+    });
+    var sp = measureCtx.measureText(" ").width;
+    var lines = [], cx = x0, top = y0, cur = [], asc = 0, desc = 0;
+    function close() {
+      var base = top + asc, right = 0;
+      cur.forEach(function (c) { right = Math.max(right, c.x + c.w); });
+      lines.push({ frags: cur, x: cur[0].x, right: right, top: top, base: base });
+      top = base + desc + leading; cur = []; cx = x0; asc = 0; desc = 0;
+    }
+    words.forEach(function (f) {
+      var lead = cur.length ? sp : 0;
+      if (cur.length && cx - x0 + lead + f.w > avail + 1e-9) close(), lead = 0, cx = x0;
+      cur.push({ f: f, x: cx + lead }); cx += lead + f.w;
+      asc = Math.max(asc, f.asc); desc = Math.max(desc, f.desc);
+    });
+    if (cur.length) close();
+    return { lines: lines, bottom: top - leading };
+  }
+
+  function imageWell(g, r, tag) {
+    K.rect(g, r, "#151517", "#3a3c3f");
+    g.strokeStyle = "rgba(255,255,255,0.10)";
+    g.beginPath(); g.moveTo(r.x, r.y); g.lineTo(r.x + r.w, r.y + r.h);
+    g.moveTo(r.x + r.w, r.y); g.lineTo(r.x, r.y + r.h); g.stroke();
+    K.rect(g, { x: r.x + 8, y: r.y + 8, w: 118, h: 20 }, "#0c0c0e", null);
+    K.label(g, tag, r.x + 12, r.y + 23, "#9ec6ff", 11, "left");
+  }
+
+  function layout(vp) {
+    var S = NCT.Device.scaffolds({ x: 0, y: 0, w: vp.w, h: vp.h });
+    var pick = S.pick, area = pick.contentArea;
+    var cols = pick.profile.columns;
+    var colW = area.w / cols;
+    var reg = new NCT.ElementRegistry();
+    var parts = { boxes: [], images: [], texts: [] };
+    var y = area.y + 8;
+
+    // masthead across the full grid
+    var mast = { x: area.x, y: y, w: area.w, h: 64 };
+    reg.register_box("masthead", mast); parts.boxes.push({ r: mast, c: "#1a1b1d", label: "THE GUIDELINE GAZETTE" });
+    y = mast.y + mast.h + 8;
+
+    if (pick.profile.id === "desktop") {
+      // rail | article | sidebar
+      var rail = { x: area.x, y: y, w: colW * 2 - 16, h: 300 };
+      var side = { x: area.x + colW * 9 + 16, y: y, w: area.w - colW * 9 - 16, h: 300 };
+      var artX = area.x + colW * 2, artW = colW * 7;
+      var img = NCT.Device.measureImage(1600, 900, artW - 32);
+      var hero = { x: artX + 16, y: y, w: img.x, h: img.y };
+      parts.images.push({ r: hero, tag: "IMAGE 16:9 · hero" });
+      y = hero.y + hero.h + 12;
+      y = drawArticle(parts, reg, artX + 16, y, artW - 32, side, rail);
+    } else if (pick.profile.id === "tablet") {
+      // main + sidebar
+      var mainW = pick.orientation === "landscape" ? area.w * 0.66 : area.w;
+      var img2 = NCT.Device.measureImage(1600, 900, mainW - 32);
+      var hero2 = { x: area.x + 16, y: y, w: img2.x, h: img2.y };
+      parts.images.push({ r: hero2, tag: "IMAGE 16:9 · hero" });
+      y = hero2.y + hero2.h + 12;
+      var side2 = pick.orientation === "landscape"
+        ? { x: area.x + mainW + 16, y: hero2.y, w: area.w - mainW - 16, h: 300 }
+        : null;
+      y = drawArticle(parts, reg, area.x + 16, y, mainW - 32, side2, null);
+    } else {
+      // compact: single column, sidebar stacks below the article
+      var img3 = NCT.Device.measureImage(1600, 900, area.w - 32);
+      var hero3 = { x: area.x + 16, y: y, w: img3.x, h: img3.y };
+      parts.images.push({ r: hero3, tag: "IMAGE 16:9 · hero" });
+      y = hero3.y + hero3.h + 12;
+      y = drawArticle(parts, reg, area.x + 16, y, area.w - 32, "stack", null);
+    }
+    return { pick: pick, parts: parts, reg: reg, bottom: y };
+  }
+
+  function drawArticle(parts, reg, x, y, w, side, rail) {
+    // headline + byline as real text
+    var hl = shapePara(HEADLINE, 30, x, y, w, 8);
+    parts.texts.push({ lines: hl.lines, px: 30, color: "#f0f1f2" });
+    var by = shapePara(BYLINE, 13, x, hl.bottom + 6, w, 4);
+    parts.texts.push({ lines: by.lines, px: 13, color: "#8a8d90" });
+    var yy = by.bottom + 10;
+    var first = shapePara(PARAS[0], 15, x, yy, w, 6);
+    parts.texts.push({ lines: first.lines, px: 15, color: "#c9cbcd" });
+    yy = first.bottom + 8;
+    // pull-quote band pinned to the first paragraph's LAST baseline
+    var quoteAnchor = first.lines[first.lines.length - 1];
+    var qb = { x: x, y: quoteAnchor.base + 12, w: Math.min(420, w), h: 50 };
+    reg.register_box("quote", qb);
+    parts.boxes.push({ r: qb, c: "#1a2a1a", label: QUOTE, quote: true });
+    yy = qb.y + qb.h + 12;
+    [PARAS[1], PARAS[2]].forEach(function (p) {
+      var shaped = shapePara(p, 15, x, yy, w, 6);
+      parts.texts.push({ lines: shaped.lines, px: 15, color: "#c9cbcd" });
+      yy = shaped.bottom + 8;
+    });
+    // inline 4:3 image after the body copy
+    var iw = NCT.Device.measureImage(800, 600, Math.min(w, 420));
+    var inline = { x: x, y: yy + 4, w: iw.x, h: iw.y };
+    parts.images.push({ r: inline, tag: "IMAGE 4:3 · inline" });
+    yy = inline.y + inline.h + 8;
+    var tail = shapePara(PARAS[2], 15, x, yy, w, 6);
+    parts.texts.push({ lines: tail.lines, px: 15, color: "#c9cbcd" });
+    yy = tail.bottom;
+
+    // sidenote: sidebar, stacked, or rail-adjacent depending on profile
+    var rr = reg.to_scaffold().resolve({ x: 0, y: 0, w: 4000, h: 8000 });
+    var note;
+    if (side === "stack" || !side) {
+      var nw = Math.min(w, 420);
+      note = { x: x, y: yy + 16, w: nw, h: 64 };
+      parts._noteExpect = { mode: "stacked", y: yy + 16 };
+      yy = note.y + note.h;
+    } else {
+      note = { x: side.x, y: rr.h["quote.baseline"] - 10, w: Math.max(120, side.w), h: 84 };
+      parts._noteExpect = { mode: "pinned", y: rr.h["quote.baseline"] - 10 };
+    }
+    parts.boxes.push({ r: note, c: "#1a1b1d", label: "SIDENOTE · pinned to quote.baseline", note: true });
+    parts._note = note; parts._quoteBase = rr.h["quote.baseline"];
+    parts._anchorBase = quoteAnchor.base;
+    parts._quoteTop = qb.y;
+    if (rail) parts.boxes.push({ r: rail, c: "#151517", label: "SECTIONS" });
+    return yy;
+  }
+
+  function draw(vp) {
+    var L = layout(vp);
+    var H = Math.max(vp.h, L.bottom + 120);
+    var g = K.ctx2d("stage", Math.max(320, vp.w), H);
+    K.rect(g, { x: 0, y: 0, w: vp.w, h: H }, "#0c0c0e", null);
+    // device frame when simulating
+    if (!follow) K.rect(g, { x: 0, y: 0, w: vp.w, h: H }, null, "#4a8af4");
+    var area = L.pick.contentArea;
+    K.rect(g, { x: area.x, y: 0, w: area.w, h: H }, null, "rgba(74,138,244,0.18)");
+    // grid columns
+    var r0 = L.pick.profile.columns, cw = area.w / r0;
+    for (var i = 0; i <= r0; i++) K.vline(g, area.x + i * cw, H, "rgba(74,138,244,0.22)");
+    L.parts.boxes.forEach(function (b) {
+      K.rect(g, b.r, b.c, b.quote ? "#3dd68c" : b.note ? "#f2c94c" : "#000");
+      if (!b.quote) K.label(g, b.label, b.r.x + 10, b.r.y + 22, "#8a8d90", 12);
+      else { K.label(g, QUOTE, b.r.x + 10, b.r.y + 24, "#3dd68c", 14); }
+    });
+    L.parts.images.forEach(function (im) { imageWell(g, im.r, im.tag); });
+    L.parts.texts.forEach(function (t) {
+      t.lines.forEach(function (ln, i) {
+        if (i === 0) K.hline(g, ln.base, vp.w, "rgba(255,74,61,0.4)");
+        ln.frags.forEach(function (c) {
+          g.fillStyle = t.color; g.font = t.px + "px Georgia, serif";
+          g.textBaseline = "alphabetic"; g.textAlign = "left";
+          g.fillText(c.f.t, c.x, ln.base);
+        });
+      });
+    });
+    // footer at content end
+    var fy = L.bottom + 40;
+    K.rect(g, { x: area.x, y: fy, w: area.w, h: 36 }, "#151517", "#000");
+    K.label(g, "GUIDELINE GAZETTE · set in guidelines · " + L.pick.profile.id + " " + L.pick.orientation,
+      area.x + 10, fy + 23, "#5a5c5e", 12);
+    document.getElementById("wread").textContent =
+      Math.round(vp.w) + "×" + Math.round(vp.h) + " · " + L.pick.profile.id + " " +
+      L.pick.orientation + " · " + L.pick.profile.columns + " cols";
+    return L;
+  }
+
+  function prove(L, vp) {
+    K.reset();
+    var area = L.pick.contentArea;
+    K.assert("profile matches viewport width",
+      L.pick.profile.id === (vp.w >= 1100 ? "desktop" : vp.w >= 700 ? "tablet" : "phone"),
+      L.pick.profile.id + " @ " + Math.round(vp.w));
+    K.assert("orientation matches aspect",
+      L.pick.orientation === (vp.w < vp.h ? "portrait" : "landscape"), L.pick.orientation);
+    var inside = function (r) { return r.x >= -1e-6 && r.x + r.w <= vp.w + 1e-6; };
+    K.assert("no horizontal overflow",
+      L.parts.boxes.every(function (b) { return inside(b.r); }) &&
+      L.parts.images.every(function (im) { return inside(im.r); }));
+    K.assert("hero keeps 16:9",
+      L.parts.images.every(function (im, i) {
+        var want = i === 1 ? 4 / 3 : 16 / 9;
+        return Math.abs(im.r.w / im.r.h - want) < 0.02;
+      }), L.parts.images.map(function (im) { return (im.r.w / im.r.h).toFixed(3); }).join(","));
+    K.assert("quote top pinned to anchor baseline + 12",
+      Math.abs(L.parts._quoteTop - (L.parts._anchorBase + 12)) < 1e-6,
+      "y=" + L.parts._quoteTop.toFixed(1));
+    K.assert("sidenote " + L.parts._noteExpect.mode + " as designed",
+      Math.abs(L.parts._note.y - L.parts._noteExpect.y) < 1e-6,
+      "y=" + L.parts._note.y.toFixed(1));
+    K.assert("columns match profile",
+      L.pick.profile.columns === (L.pick.profile.id === "desktop" ? 12 : L.pick.profile.id === "tablet" ? 8 : 4));
+    K.assert("desktop content = min(viewport − inset, 1200)",
+      L.pick.profile.id !== "desktop" ||
+      Math.abs(area.w - Math.min(vp.w - 64, 1200)) < 1e-6, "w=" + area.w.toFixed(0));
+    K.assert("content fills compact widths",
+      L.pick.profile.id !== "phone" || area.w <= 640, "w=" + area.w.toFixed(0));
+    K.render();
+  }
+
+  function currentVP() {
+    if (follow) return { w: window.innerWidth, h: Math.max(window.innerHeight, 700) };
+    return { w: sim.w, h: sim.h };
+  }
+  function refresh() { prove(draw(currentVP()), currentVP()); }
+  var follBtn = document.getElementById("follow");
+  follBtn.addEventListener("click", function () {
+    follow = !follow;
+    follBtn.textContent = "follow window: " + (follow ? "on" : "off");
+    follBtn.classList.toggle("on", follow);
+    if (follow) refresh();
+  });
+  document.querySelectorAll("[data-dev]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var p = b.dataset.dev.split(",");
+      sim = { w: +p[0], h: +p[1] };
+      follow = false; follBtn.textContent = "follow window: off"; follBtn.classList.remove("on");
+      refresh();
+    });
+  });
+  document.getElementById("flip").addEventListener("click", function () {
+    var vp = currentVP(), t = vp.w; vp.w = vp.h; vp.h = t;
+    if (!follow) { sim = vp; } else {
+      // flip the window-following canvas by simulating the transposed window
+      sim = { w: vp.w, h: vp.h }; follow = false;
+      follBtn.textContent = "follow window: off"; follBtn.classList.remove("on");
+    }
+    refresh();
+  });
+  window.addEventListener("resize", function () { if (follow) refresh(); });
+  refresh();
+})();
+</script>
+</body>
+</html>

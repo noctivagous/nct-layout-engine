@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 5 · Engine core</title>
+<style>
+  body{background:#121214;color:#c2c3c4;font:13px/1.5 system-ui,sans-serif;margin:0;padding:24px 32px}
+  a{color:#8ab4ff} h1{font-size:18px;margin:0} p.sub{color:#8a8d90;margin:4px 0 16px}
+  canvas{background:#1e1f22;border:1px solid #000;border-radius:6px;display:block;margin:12px 0}
+  h2{font-size:13px;color:#8ab4ff;margin:20px 0 0}
+  #asserts{max-width:1000px;margin-top:8px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<a href="index.html">← all demos</a>
+<h1>5 · Engine core</h1>
+<p class="sub">Guideline specs, content-driven growth, scaffold priority, element boxes as guidelines, NBox, text measurement as layout input.</p>
+<h2>Guideline specs on parent {x:10, w:1000}</h2>
+<canvas id="c-specs"></canvas>
+<h2>Chat-bubble stack via element registry + measured text fed to flow</h2>
+<canvas id="c-stack"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+(function () {
+  var K = DemoKit;
+  var g = K.ctx2d("c-specs", 1000, 200);
+  var specs = [
+    ["by_pt", { by_pt: 20 }, 30],
+    ["from_max_by_pt", { from_max_by_pt: 40 }, 970],
+    ["by_frac", { by_frac: 0.25 }, 260],
+    ["from_max_by_frac", { from_max_by_frac: 0.1 }, 910],
+  ];
+  specs.forEach(function ([name, spec, want], i) {
+    var gl = NCT.Guideline.make("v", spec);
+    var got = gl.resolve(10, 1000);
+    K.assert("spec " + name + " → " + want, Math.abs(got - want) < 1e-9, "got=" + got);
+    var y = 30 + i * 40;
+    K.vline(g, got * 0.98, 200, "#4a8af4");
+    K.label(g, name + " = " + got, 12, y + 4, "#c2c3c4");
+  });
+  // growth negotiation
+  var grow = NCT.Guideline.make("v", { by_pt: 100 }, { growable: true, max_shift: 50 });
+  var res = grow.request_shift(15);
+  K.assert("growable accepts +15", res.accepted && res.applied === 15 && Math.abs(grow.resolve(0, 500) - 115) < 1e-9);
+  var res2 = grow.request_shift(100);
+  K.assert("growth clamps to max_shift 50", res2.applied === 50);
+  var fixed = NCT.Guideline.make("v", { by_frac: 0.5 }, { growable: true });
+  K.assert("frac spec cannot grow (clip)", fixed.request_shift(10).clip === true);
+  var stiff = NCT.Guideline.make("v", { by_pt: 5 });
+  K.assert("non-growable refuses", stiff.request_shift(5).accepted === false);
+
+  // priority merge
+  var A = NCT.Scaffold.create("A").add_v("x", { by_pt: 10 }); A.set_priority(1);
+  var B = NCT.Scaffold.create("B").add_v("x", { by_pt: 99 }); B.set_priority(5);
+  var m = NCT.ScaffoldSet.merge([A, B]).resolve({ x: 0, y: 0, w: 500, h: 500 });
+  K.assert("priority: higher integer wins (99)", Math.abs(m.v.x - 99) < 1e-9, "x=" + m.v.x);
+
+  // element registry + chat-bubble chaining
+  var g2 = K.ctx2d("c-stack", 1000, 300);
+  var reg = new NCT.ElementRegistry();
+  reg.register_box("msg1", { x: 40, y: 20, w: 300, h: 64 });
+  var r1 = reg.to_scaffold().resolve({ x: 0, y: 0, w: 1000, h: 300 });
+  K.assert("registry left/top", r1.v["msg1.left"] === 40 && r1.h["msg1.top"] === 20);
+  K.assert("registry baseline = y + 0.8h",
+    Math.abs(r1.h["msg1.baseline"] - (20 + 64 * 0.8)) < 1e-9, "base=" + r1.h["msg1.baseline"]);
+  K.assert("registry centerX", Math.abs(r1.v["msg1.centerX"] - 190) < 1e-9);
+  var gap = 12;
+  var msg2y = r1.h["msg1.bottom"] + gap; // pinned to previous element's guideline
+  reg.register_box("msg2", { x: 40, y: msg2y, w: 380, h: 64 });
+  var r2 = reg.to_scaffold().resolve({ x: 0, y: 0, w: 1000, h: 300 });
+  K.assert("msg2 stacks below msg1.bottom + gap", Math.abs(r2.h["msg2.top"] - 96) < 1e-9, "y=" + r2.h["msg2.top"]);
+  [{ x: 40, y: 20, w: 300, h: 64 }, { x: 40, y: msg2y, w: 380, h: 64 }].forEach(function (b, i) {
+    K.rect(g2, b, i ? "#2a4a7a" : "#1a2a4a", "#4a8af4");
+    K.label(g2, "msg" + (i + 1), b.x + 10, b.y + 24, "#cfe0ff");
+  });
+  K.hline(g2, r1.h["msg1.baseline"], 1000, "rgba(74,138,244,0.4)");
+
+  // NBox + padding
+  var sc = NCT.Scaffold.inset_frame("C", 32);
+  var nb = NCT.NBox.make(sc, "left", "right", "top", "bottom", {}, 0, 4);
+  var lr = nb.layout({ x: 0, y: 0, w: 1000, h: 800 });
+  K.assert("NBox padding shrinks 4pt per side",
+    lr.x === 36 && lr.y === 36 && lr.w === 928 && lr.h === 728, JSON.stringify(lr));
+
+  // text measurement is an input to the engine, not a layout mode
+  var meas = g2.measureText("Hello guidelines");
+  var tw = meas.width;
+  var fl = NCT.FlowScaffold.make_flow("T", 8, 8, "left");
+  var fb = fl.layout_children({ x: 0, y: 200, w: 1000, h: 100 }, [{ x: tw, y: 20 }]);
+  var bw = fb[0].layout({ x: 0, y: 200, w: 1000, h: 100 }).w;
+  K.assert("measured text width drives flow item", Math.abs(bw - tw) < 0.5, "w=" + bw.toFixed(1));
+  K.label(g2, "Hello guidelines", 40, 250, "#c2c3c4", 16);
+  K.render();
+})();
+</script>
+</body>
+</html>

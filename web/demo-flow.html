@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 2 · Flow / wrap</title>
+<style>
+  body{background:#121214;color:#c2c3c4;font:13px/1.5 system-ui,sans-serif;margin:0;padding:24px 32px}
+  a{color:#8ab4ff} h1{font-size:18px;margin:0} p.sub{color:#8a8d90;margin:4px 0 16px}
+  canvas{background:#1e1f22;border:1px solid #000;border-radius:6px;display:block;margin:12px 0}
+  .btns button{background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:5px 12px;margin-right:6px;cursor:pointer}
+  .btns button.on{background:#4a8af4;color:#fff}
+  #asserts{max-width:1000px;margin-top:8px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<a href="index.html">← all demos</a>
+<h1>2 · Flow / wrap</h1>
+<p class="sub">The scaffold measures children, breaks lines greedily, then emits ordinary row/item guidelines — no relative-to-sibling layout.</p>
+<div class="btns">
+  <button data-a="left" class="on">left</button><button data-a="center">center</button><button data-a="right">right</button>
+</div>
+<canvas id="c-flow"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+var FLOW_SIZES = [[120,36],[140,36],[110,36],[200,36],[90,36],[130,36],[150,36],[80,36],[100,36]];
+var FLOW_W = 620;
+function drawFlow(align) {
+  var K = DemoKit;
+  var g = K.ctx2d("c-flow", 660, 300);
+  var parent = { x: 20, y: 20, w: FLOW_W, h: 260 };
+  K.rect(g, parent, null, "#333");
+  var fl = NCT.FlowScaffold.make_flow("Tags", 8, 10, align);
+  var sizes = FLOW_SIZES.map(function ([w, h]) { return { x: w, y: h }; });
+  var boxes = fl.layout_children(parent, sizes);
+  var laid = boxes.map(function (b) { return b.layout(parent); });
+  var rows = {};
+  laid.forEach(function (r) { rows[r.y] = (rows[r.y] || 0) + 1; });
+  var tops = Object.keys(rows).map(Number).sort(function (a, b) { return a - b; });
+  var palette = ["#2a4a7a", "#3a2a5a", "#1a5a4a"];
+  laid.forEach(function (r, i) {
+    var band = tops.indexOf(r.y) % 3;
+    K.rect(g, r, palette[band], "#7ab0ff");
+    K.label(g, "tag" + i, r.x + 8, r.y + 23, "#cfe0ff");
+  });
+  tops.forEach(function (y) { K.hline(g, y - 20, 660, "rgba(74,138,244,0.35)"); });
+  K.label(g, "rows: " + tops.map(function (y) { return rows[y]; }).join(" + ") +
+    "   content_height=" + fl.content_height, 20, 292, "#8a8d90", 11);
+  return { boxes: boxes, laid: laid, flow: fl, tops: tops };
+}
+function prove(align) {
+  var K = DemoKit;
+  K.reset();
+  var r = drawFlow(align);
+  // hand-traced greedy: row1 = 120+140+110+200 (+3×8) = 594; row2 = rest = 582
+  K.assert("9 tags → 9 boxes", r.boxes.length === 9);
+  K.assert("greedy breaks into 2 rows", r.tops.length === 2, JSON.stringify(r.tops));
+  K.assert("row1 width 594", Math.abs((r.laid[3].x + r.laid[3].w) - r.laid[0].x - 594) < 1e-9);
+  K.assert("content_height = 36+10+36", Math.abs(r.flow.content_height - 82) < 1e-9);
+  var firstX = r.laid[0].x - 20; // relative to parent
+  var want = align === "left" ? 0 : align === "center" ? 13 : 26;
+  K.assert(align + " align offsets first row by " + want, Math.abs(firstX - want) < 1e-9, "x=" + firstX);
+  var ok = r.laid.every(function (b) { return b.x + b.w <= 20 + FLOW_W + 1e-9; });
+  K.assert("no overflow past parent width", ok);
+  K.render();
+}
+document.querySelectorAll(".btns button").forEach(function (b) {
+  b.addEventListener("click", function () {
+    document.querySelectorAll(".btns button").forEach(function (x) { x.classList.remove("on"); });
+    b.classList.add("on");
+    prove(b.dataset.a);
+  });
+});
+prove("left");
+</script>
+</body>
+</html>

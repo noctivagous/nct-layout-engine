@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCT Demo 1 · Static scaffolds</title>
+<style>
+  body{background:#121214;color:#c2c3c4;font:13px/1.5 system-ui,sans-serif;margin:0;padding:24px 32px}
+  a{color:#8ab4ff} h1{font-size:18px;margin:0} p.sub{color:#8a8d90;margin:4px 0 16px}
+  canvas{background:#1e1f22;border:1px solid #000;border-radius:6px;display:block;margin:12px 0}
+  h2{font-size:13px;color:#8ab4ff;margin:20px 0 0} .cap{color:#8a8d90;font-size:12px}
+  #asserts{max-width:1000px;margin-top:8px}.row{display:flex;gap:8px;padding:3px 8px;border-radius:4px;margin:2px 0;background:#1c1d1f;font-size:12px}
+  .badge{font-weight:700;font-size:10px;padding:1px 6px;border-radius:3px}.pass .badge{background:#1a5a2a;color:#3dd68c}.fail .badge{background:#5a1a1a;color:#ff4a3d}
+  .sum{font-weight:700;padding:6px 10px;border-radius:4px;margin-bottom:8px}.sum.pass{background:#12341f;color:#3dd68c}.sum.fail{background:#3a1414;color:#ff4a3d}
+  .nm{font-family:ui-monospace,monospace}.dt{color:#8a8d90;margin-left:auto;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<a href="index.html">← all demos</a>
+<h1>1 · Static scaffolds</h1>
+<p class="sub">Inset frame, flex columns, weighted split, fixed grid, subdivide grid — one engine, no separate grid system.</p>
+
+<h2>ContentArea — inset_frame(32) on 1000×560</h2>
+<canvas id="c-area"></canvas>
+<h2>12-column flex + weighted split [1,2,1]</h2>
+<canvas id="c-cols"></canvas>
+<h2>Fixed grid, 80pt interval + 4×2 subdivide</h2>
+<canvas id="c-grid"></canvas>
+<div id="asserts"></div>
+
+<script src="nct-engine.js"></script>
+<script src="demo-kit.js"></script>
+<script>
+(function () {
+  var K = DemoKit, parent = { x: 0, y: 0, w: 1000, h: 560 };
+
+  // A. ContentArea
+  var g = K.ctx2d("c-area", 1000, 560);
+  var frame = NCT.Scaffold.inset_frame("ContentArea", 32);
+  var box = frame.layout_box(parent);
+  K.assert("inset_frame(32) → (32,32,936,496)",
+    box.x === 32 && box.y === 32 && box.w === 936 && box.h === 496,
+    JSON.stringify(box));
+  K.rect(g, box, "#FFF9F5", "#000000", 3);
+  K.label(g, "ContentArea.box — background + lit edges", 44, 60, "#8a8d90");
+
+  // B. Columns + weighted split
+  var g2 = K.ctx2d("c-cols", 1000, 220);
+  var cols = NCT.Scaffold.columns("Cols12", 12);
+  var r = cols.resolve(parent);
+  K.assert("columns: c6 resolves to 500 (1000×6/12)", Math.abs(r.v.c6 - 500) < 1e-9, "c6=" + r.v.c6);
+  for (var i = 0; i < 12; i++) {
+    K.rect(g2, { x: r.v["c" + i], y: 0, w: r.v["c" + (i + 1)] - r.v["c" + i], h: 110 },
+      "rgba(74,138,244,0.08)", "rgba(74,138,244,0.35)");
+    K.label(g2, String(i + 1), r.v["c" + i] + 4, 14, "rgba(74,138,244,0.7)", 10);
+  }
+  var wsp = NCT.Scaffold.create("W").split_columns("c", [1, 2, 1], 0.02);
+  var wr = wsp.resolve(parent);
+  var gap = wr.v["c1.left"] - wr.v["c0.right"];
+  K.assert("weighted [1,2,1] gutter ≈ 20pt", Math.abs(gap - 20) < 1e-9, "gap=" + gap);
+  K.assert("middle column is widest", (wr.v["c1.right"] - wr.v["c1.left"]) > (wr.v["c0.right"] - wr.v["c0.left"]));
+  [["c0", "#2a4a7a"], ["c1", "#4a8af4"], ["c2", "#2a4a7a"]].forEach(function ([k, c]) {
+    K.rect(g2, { x: wr.v[k + ".left"], y: 130, w: wr.v[k + ".right"] - wr.v[k + ".left"], h: 70 }, c, "#000");
+    K.label(g2, k, wr.v[k + ".left"] + 6, 148, "#fff", 11);
+  });
+
+  // C. Fixed grid + subdivide
+  var g3 = K.ctx2d("c-grid", 1000, 260);
+  var fx = NCT.Scaffold.create("Fixed").apply_fixed_grid(parent, 80);
+  var n = Math.floor(1000 / 80);
+  K.assert("fixed grid emits 13 lines", Object.keys(fx.v).length === n + 1, "count=" + Object.keys(fx.v).length);
+  var fr = fx.resolve(parent);
+  Object.keys(fr.v).forEach(function (k) { K.vline(g3, fr.v[k], 120, "rgba(244,200,100,0.4)"); });
+  var sub = NCT.Scaffold.create("Sub").subdivide_grid("cell", 4, 2, [], [], 0.01);
+  var sr = sub.resolve({ x: 0, y: 140, w: 1000, h: 110 });
+  K.assert("subdivide 4×2 → 8 v-lines", Object.keys(sr.v).length === 8);
+  K.assert("subdivide 4×2 → 4 h-lines", Object.keys(sr.h).length === 4);
+  for (var ci = 0; ci < 4; ci++) for (var rj = 0; rj < 2; rj++) {
+    K.rect(g3, { x: sr.v["cellcol" + ci + ".left"], y: sr.h["cellrow" + rj + ".top"],
+      w: sr.v["cellcol" + ci + ".right"] - sr.v["cellcol" + ci + ".left"],
+      h: sr.h["cellrow" + rj + ".bottom"] - sr.h["cellrow" + rj + ".top"] },
+      "rgba(74,138,244,0.07)", "#3a3b3e");
+  }
+  K.render();
+})();
+</script>
+</body>
+</html>
