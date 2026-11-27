@@ -67,8 +67,12 @@
   reg.register_box("msg1", { x: 40, y: 20, w: 300, h: 64 });
   var r1 = reg.to_scaffold().resolve({ x: 0, y: 0, w: 1000, h: 300 });
   K.assert("registry left/top", r1.v["msg1.left"] === 40 && r1.h["msg1.top"] === 20);
-  K.assert("registry baseline = y + 0.8h",
-    Math.abs(r1.h["msg1.baseline"] - (20 + 64 * 0.8)) < 1e-9, "base=" + r1.h["msg1.baseline"]);
+  K.assert("registry baseline = y + 0.5h (default frac)",
+    Math.abs(r1.h["msg1.baseline"] - (20 + 64 * 0.5)) < 1e-9, "base=" + r1.h["msg1.baseline"]);
+  reg.register_box("msg3", { x: 40, y: 200, w: 100, h: 40 }, 0.8);
+  var r1b = reg.to_scaffold().resolve({ x: 0, y: 0, w: 1000, h: 300 });
+  K.assert("custom frac 0.8 honored",
+    Math.abs(r1b.h["msg3.baseline"] - (200 + 40 * 0.8)) < 1e-9);
   K.assert("registry centerX", Math.abs(r1.v["msg1.centerX"] - 190) < 1e-9);
   var gap = 12;
   var msg2y = r1.h["msg1.bottom"] + gap; // pinned to previous element's guideline
