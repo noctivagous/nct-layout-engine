@@ -198,6 +198,86 @@ var NCT;
         }
     }
     NCT.ScaffoldSet = ScaffoldSet;
+    /** Exact-equality group; accepted soft equations are lexicographic, not least squares. */
+    class LinearGroup {
+        static solveRows(rows, count) {
+            const m = rows.map(row => [...row]), pivots = [], eps = 1e-9;
+            let p = 0;
+            for (let c = 0; c < count && p < m.length; c++) {
+                let best = p;
+                for (let r = p + 1; r < m.length; r++)
+                    if (Math.abs(m[r][c]) > Math.abs(m[best][c]))
+                        best = r;
+                if (Math.abs(m[best][c]) < eps)
+                    continue;
+                [m[p], m[best]] = [m[best], m[p]];
+                const scale = m[p][c];
+                for (let j = c; j <= count; j++)
+                    m[p][j] /= scale;
+                for (let r = 0; r < m.length; r++)
+                    if (r !== p) {
+                        const factor = m[r][c];
+                        for (let j = c; j <= count; j++)
+                            m[r][j] -= factor * m[p][j];
+                    }
+                pivots.push(c);
+                p++;
+            }
+            for (let r = p; r < m.length; r++)
+                if (m[r].slice(0, count).every(v => Math.abs(v) < eps) && Math.abs(m[r][count]) >= eps)
+                    return { ok: false, values: [], rank: pivots.length };
+            const values = Array(count).fill(0);
+            pivots.forEach((c, r) => values[c] = m[r][count]);
+            return { ok: true, values, rank: pivots.length };
+        }
+        static solve(variables, equations) {
+            const names = Object.keys(variables).sort();
+            if (names.some(n => !Number.isFinite(variables[n])))
+                return { ok: false, code: "invalid_input", error: "Invalid initial value" };
+            const hard = [], soft = [];
+            for (let i = 0; i < equations.length; i++) {
+                const eq = equations[i], row = Array(names.length + 1).fill(0);
+                if (!eq.terms || !Number.isFinite(eq.constant) || !Number.isFinite(eq.priority ?? 0))
+                    return { ok: false, code: "invalid_input", error: `Invalid equation ${i}` };
+                for (const [name, coefficient] of Object.entries(eq.terms)) {
+                    const index = names.indexOf(name);
+                    if (index < 0 || !Number.isFinite(coefficient))
+                        return { ok: false, code: "invalid_input", error: `Unknown variable or invalid coefficient: ${name}` };
+                    row[index] = coefficient;
+                }
+                row[names.length] = eq.constant;
+                if (eq.hard ?? true)
+                    hard.push(row);
+                else
+                    soft.push({ row, priority: eq.priority ?? 0, index: i });
+            }
+            let rows = hard;
+            if (!this.solveRows(rows, names.length).ok)
+                return { ok: false, code: "infeasible", error: "Inconsistent hard equations" };
+            soft.sort((a, b) => b.priority - a.priority || a.index - b.index);
+            const rejected_soft = [];
+            for (const entry of soft) {
+                const trial = [...rows, entry.row];
+                if (this.solveRows(trial, names.length).ok)
+                    rows = trial;
+                else
+                    rejected_soft.push(entry.index);
+            }
+            const rank = this.solveRows(rows, names.length).rank;
+            names.forEach((name, i) => {
+                const row = Array(names.length + 1).fill(0);
+                row[i] = 1;
+                row[names.length] = variables[name];
+                const trial = [...rows, row];
+                if (this.solveRows(trial, names.length).ok)
+                    rows = trial;
+            });
+            const solved = this.solveRows(rows, names.length), values = Object.create(null);
+            names.forEach((name, i) => values[name] = solved.values[i]);
+            return { ok: true, values, underconstrained: rank < names.length, rejected_soft };
+        }
+    }
+    NCT.LinearGroup = LinearGroup;
     /** Geometry and diagnostics only; the host applies the returned clipping rectangle. */
     class LayoutContainer {
         constructor(bounds, overflow = "clip") {

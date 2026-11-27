@@ -70,4 +70,14 @@ hard.set_guidelines({v:{a:20,b:180},h:{}});
 hard.add('box',{x:0,y:0,w:10,h:10},[{edge:'left',guideline:'a',hard:true},
  {edge:'right',guideline:'b',hard:true}],{max_x:100});
 assert.equal(hard.layout().ok,false);
+let group = N.LinearGroup.solve({a:30,b:50}, [
+ {terms:{a:1,b:-1},constant:0}, {terms:{a:1,b:1},constant:100}]);
+assert.equal(group.ok,true); assert.equal(group.values.a,50); assert.equal(group.values.b,50);
+group = N.LinearGroup.solve({a:10,b:20}, [{terms:{a:1,b:-1},constant:0}]);
+assert.equal(group.ok,true); assert.equal(group.underconstrained,true);
+assert.equal(group.values.a,10); assert.equal(group.values.b,10);
+group = N.LinearGroup.solve({a:0}, [{terms:{a:1},constant:1},{terms:{a:1},constant:2}]);
+assert.equal(group.ok,false); assert.equal(group.code,'infeasible');
+group = N.LinearGroup.solve({a:0}, [{terms:{a:1},constant:1,hard:false,priority:2},{terms:{a:1},constant:2,hard:false,priority:1}]);
+assert.equal(group.ok,true); assert.equal(group.values.a,1); assert.equal(group.rejected_soft[0],1);
 console.log('Web geometry regression checks passed');

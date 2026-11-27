@@ -210,3 +210,29 @@ Other policies, including `shrink`, `expand`, and `wrap`, warn and fall back to
 IDs without any boxes or cached previous result. Empty content has zero size at
 the container origin. The container does not measure, render, scroll, invalidate
 or cache, and does not implement a general constraint solver.
+
+## Experimental linear equality groups
+
+`NCT.LinearGroup.solve(variables, equations)` and Godot's
+`linear_group.gd` expose an explicit, independent equality-solving primitive.
+`variables` maps names to initial values. Each equation has a `terms` map of
+variable names to coefficients and a `constant`; it represents
+`sum(coefficient * variable) = constant`. Equations are hard by default.
+For example, `{terms: {a_width: 1, b_width: -1}, constant: 0}` makes two
+width variables equal. Callers decide how variables map to element geometry.
+
+Inconsistent hard equations return `code: infeasible`; unknown variables and
+invalid numeric inputs return `code: invalid_input`. Soft equations
+(`hard: false`) are considered by descending `priority`, then declaration
+order, and accepted only if they can be satisfied exactly alongside accepted
+equations. Rejected soft equation indices are reported. This is lexicographic
+acceptance, not least-squares error minimization. When equations leave degrees
+of freedom, the solver reports `underconstrained` and attempts to preserve each
+initial value in sorted variable-name order. Gaussian elimination uses an
+absolute tolerance of 1e-9 and is intended for small, well-scaled systems.
+
+This primitive is **not yet a container solve mode**. It does not translate
+attachments to equations, enforce min/max inequalities, derive element boxes,
+handle numerical instability diagnostics, or participate in dependency ordering.
+`LayoutContainer` still rejects cycles. Do not treat this as a general-purpose
+constraint solver or a complete implementation of Level 2.
