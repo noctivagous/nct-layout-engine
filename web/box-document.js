@@ -33,10 +33,25 @@ var NCTBoxDocument = (function () {
       if (displaced) hierarchy.attach(sourceBoxId,displaced);
       return {moved:moving, displaced:displaced};
     }
+    // Remove a complete branch, children first, along with owned components.
+    function removeSubtree(boxId) {
+      if (!hierarchy.boxes[boxId]) throw new Error('Unknown LayoutBox');
+      var ids=[], removedComponents=[];
+      function visit(id) {
+        var box=hierarchy.boxes[id];
+        box.children.slice().forEach(visit);
+        var component=hierarchy.detach(id);
+        if(component) { removedComponents.push(component); delete components[component]; }
+        hierarchy.removeBox(id);
+        ids.push(id);
+      }
+      visit(boxId);
+      return {boxes:ids,components:removedComponents};
+    }
     function snapshotDocument() {
       return {boxes:hierarchy.serialize(),components:Object.keys(components).map(function(id){return JSON.parse(JSON.stringify(components[id]));})};
     }
-    return {hierarchy:hierarchy,components:components,addComponent:addComponent,attach:attach,replace:replace,moveComponent:moveComponent,snapshot:snapshotDocument};
+    return {hierarchy:hierarchy,components:components,addComponent:addComponent,attach:attach,replace:replace,moveComponent:moveComponent,removeSubtree:removeSubtree,snapshot:snapshotDocument};
   }
   return {create:create};
 })();

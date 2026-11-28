@@ -1,0 +1,12 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const c={};
+for(const name of ['../web/box-hierarchy.js','../web/box-document.js','../nctg-gui-controls/layout-box.js','../nctg-gui-controls/drop-targets.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/'+name,'utf8'),c);
+const items=[{id:1,kind:'emptybox',x:0,y:0,w:100,h:100},{id:2,kind:'emptybox',x:10,y:10,w:50,h:50,parent:1},{id:3,kind:'emptybox',x:10,y:10,w:50,h:50,parent:1,hidden:true}];
+const pick=(p,exclude)=>c.NCTBuilderDropTargets.emptySlotAt(items,p,{x:20,y:30},exclude,it=>!it.hidden,it=>it.parent?1:0);
+assert.equal(pick({x:40,y:50}).id,2);assert.equal(pick({x:40,y:50},2).id,1);assert.equal(pick({x:500,y:500}),null);
+const doc=c.NCTBoxDocument.create();doc.hierarchy.addBox('source',{x:0,y:0,w:90,h:270},null);doc.hierarchy.addBox('slot',{x:0,y:0,w:100,h:100},null);doc.addComponent({id:'fader',kind:'fader'});doc.attach('source','fader');
+const source={id:10,kind:'fader',label:'Fader',componentId:'fader',ctl:{kind:'fader'},presentation:{orientation:'horizontal'},modules:[]};
+const slot={id:11,kind:'emptybox',label:'Empty Layout Box',componentId:null,ctl:null};
+doc.moveComponent('source','slot');c.NCTLayoutBox.transfer([source,slot],source,slot);
+assert.equal(source.kind,'emptybox');assert.equal(slot.componentId,'fader');assert.equal(slot.presentation.orientation,'horizontal');
+const saved=c.NCTBoxDocument.create(JSON.parse(JSON.stringify(doc.snapshot())));assert.equal(saved.hierarchy.boxes.slot.componentId,'fader');assert.equal(saved.hierarchy.boxes.source.componentId,null);
+console.log('Empty box drop and transfer checks passed');

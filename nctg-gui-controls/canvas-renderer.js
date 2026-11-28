@@ -4,7 +4,7 @@ var NCTBuilderCanvasRenderer = (function () {
     var canvas = env.canvas, DPR = env.DPR, g = env.g, items = env.items;
     var selected = env.selected, mode = env.mode, showCfg = env.showCfg, dropPreview = env.dropPreview, K = env.K;
     var stageRect = env.stageRect, device = env.device, visibleChild = env.visibleChild, treeAncestors = env.treeAncestors;
-    var layoutSummary = env.layoutSummary, drawConstruction = env.drawConstruction, byId = env.byId, bodyOf = env.bodyOf;
+    var layoutSummary = env.layoutSummary, drawConstruction = env.drawConstruction, drawLayoutSurface = env.drawLayoutSurface, byId = env.byId, bodyOf = env.bodyOf;
     var drawPerim = env.drawPerim, resizeHandles = env.resizeHandles;
     var W = canvas.width / DPR, H = canvas.height / DPR;
     g.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -32,6 +32,7 @@ var NCTBuilderCanvasRenderer = (function () {
     items.filter(function (it) { return it.layout && visibleChild(it); }).sort(function (a,b) { return treeAncestors(a).length - treeAncestors(b).length; }).forEach(function (it) {
       var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
       (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.fillStyle=m.config.fill; g.fillRect(r.x,r.y,r.w,r.h); } });
+      drawLayoutSurface(g,it,st);
       g.setLineDash([6, 4]);
       g.strokeStyle = it === selected ? "#5cb85c" : "rgba(92,184,92,0.45)";
       g.lineWidth = it === selected ? 2 : 1.5;
@@ -71,7 +72,9 @@ var NCTBuilderCanvasRenderer = (function () {
       if (it.layout || !visibleChild(it)) return;
       if (it.kind === 'emptybox') {
         g.strokeStyle='#8ab4ff';g.setLineDash([4,4]);g.strokeRect(st.x+it.x,st.y+it.y,it.w,it.h);g.setLineDash([]);
-        K.T(g,'EMPTY BOX',st.x+it.x+8,st.y+it.y+18,10,'#8ab4ff');return;
+        K.T(g,'EMPTY BOX',st.x+it.x+8,st.y+it.y+18,10,'#8ab4ff');
+        if(it===selected){g.strokeStyle='#b8ffd0';g.lineWidth=1.5;g.strokeRect(st.x+it.x-2,st.y+it.y-2,it.w+4,it.h+4);}
+        return;
       }
       if (!it.ctl) return;
       var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
@@ -106,7 +109,7 @@ var NCTBuilderCanvasRenderer = (function () {
     });
     if (showCfg && mode === "arrange" && selected) drawPerim(g, selected);
     if (dropPreview) {
-      var db = bodyOf(dropPreview.target);
+      var db = dropPreview.empty ? dropPreview.slot : bodyOf(dropPreview.target);
       g.fillStyle = "rgba(95, 214, 135, 0.13)"; g.fillRect(st.x+db.x, st.y+db.y, db.w, db.h);
       g.strokeStyle = "#8cffae"; g.lineWidth = 2; g.setLineDash([7,4]);
       g.strokeRect(st.x+db.x, st.y+db.y, db.w, db.h); g.setLineDash([]);
@@ -115,9 +118,9 @@ var NCTBuilderCanvasRenderer = (function () {
         g.fillStyle = "rgba(117, 232, 158, 0.22)"; g.fillRect(st.x+ds.x, st.y+ds.y, ds.w, ds.h);
         g.strokeStyle = "#b8ffd0"; g.strokeRect(st.x+ds.x, st.y+ds.y, ds.w, ds.h);
       }
-      K.T(g, dropPreview.slot ? "RELEASE TO ADD" : "ADD TO LAYOUT · OUTSIDE VISIBLE SLOTS", st.x+db.x+8, st.y+db.y+16, 10, "#c6ffdb", "left", true);
+      K.T(g, dropPreview.empty ? "RELEASE TO ATTACH" : dropPreview.slot ? "RELEASE TO ADD" : "ADD TO LAYOUT · OUTSIDE VISIBLE SLOTS", st.x+db.x+8, st.y+db.y+16, 10, "#c6ffdb", "left", true);
     }
-    if (mode === "arrange" && selected && selected.layout && visibleChild(selected)) {
+    if (mode === "arrange" && selected && visibleChild(selected)) {
       resizeHandles(selected).forEach(function (h) {
         g.fillStyle = "#b8ffd0"; g.fillRect(h[1]-5,h[2]-5,10,10);
         g.strokeStyle = "#1b6334"; g.lineWidth = 1; g.strokeRect(h[1]-5.5,h[2]-5.5,11,11);

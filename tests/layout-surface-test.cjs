@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const ctx={localStorage:{getItem(){return null},setItem(){}}};
+for(const file of ['studio-themes.js','layout-surface.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+file,'utf8'),ctx);
+let fills=[],gradients=0;const canvas={save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(x,y,w,h){fills.push([x,y,w,h]);},strokeRect(){},createLinearGradient(){gradients++;return {addColorStop(){}};}};
+const layout={layout:{type:'columns'},modules:[]};const env={bodyOf(){return{x:0,y:0,w:100,h:50}},trackGeom(){return{tracks:[{l:0,r:45},{l:55,r:100}]}},memsOf(){return[]}};
+ctx.NCTLayoutSurface.draw(canvas,layout,{x:10,y:20},env);
+assert.equal(fills.length,3);assert.deepEqual(fills[1],[10,20,45,50]);assert.deepEqual(fills[2],[65,20,45,50]);assert.equal(gradients,3);
+fills=[];ctx.NCTStudioThemes.set('flat');ctx.NCTLayoutSurface.draw(canvas,layout,{x:10,y:20},env);assert.equal(fills.length,0);
+ctx.NCTStudioThemes.set('shaded');fills=[];layout.modules=[{enabled:true,type:'style'}];ctx.NCTLayoutSurface.draw(canvas,layout,{x:10,y:20},env);assert.equal(fills.length,2);
+console.log('Shaded layout surface checks passed');

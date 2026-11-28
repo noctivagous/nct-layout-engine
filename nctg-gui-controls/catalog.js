@@ -17,6 +17,8 @@ var NCTBuilderCatalog = (function (K, templates) {
     { kind: "wave", label: "Wave Scrub", dw: 340, dh: 110, make: function () { return K.Wave(); } },
     { kind: "scrub", label: "Value Scrub", dw: 200, dh: 64, make: function () { return K.Scrub("RATE", 20, 2000, " Hz"); } },
     { kind: "jog", label: "Jog Wheel", dw: 150, dh: 170, make: function () { return K.Jog(); } },
+  {kind:"numeric-stepper",label:"Numeric Stepper",dw:180,dh:40,make:function(){return NCTCombinationControls.create('numeric-stepper');},group:"COMBINATION GROUPS"},
+  {kind:"slider-field",label:"Label + Slider + Number",dw:280,dh:48,make:function(){return NCTCombinationControls.create('slider-field');},group:"COMBINATION GROUPS"},
   { kind: "flowbox", label: "Flow Box", dw: 420, dh: 190, layout: { type: "flow", gutter: 8, gap: 10, align: "left" }, make: null, group: "LAYOUT" },
   { kind: "masonrybox", label: "Masonry Box", dw: 420, dh: 260, layout: { type: "masonry", columns: 3, gutter: 10, gap: 10 }, make: null, group: "LAYOUT" },
   { kind: "staggerbox", label: "Stagger Box", dw: 460, dh: 220, layout: { type: "stagger", columns: 4, gutter: 10, gap: 10 }, make: null, group: "LAYOUT" },

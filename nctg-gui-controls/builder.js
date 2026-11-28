@@ -70,6 +70,8 @@
     if (it.ctl && it.ctl.kind === "seg") rec.opts = it.ctl.options.slice();
     if (it.ctl && it.ctl.kind === "tr") { rec.rows = it.ctl.rows; rec.steps = it.ctl.steps; }
     if (it.ctl && it.ctl.kind === "scrub") { rec.min = it.ctl.min; rec.max = it.ctl.max; }
+    if (it.ctl && (it.ctl.kind === "numeric-stepper" || it.ctl.kind === "slider-field")) rec.combination={value:it.ctl.get(),min:it.ctl.min,max:it.ctl.max,step:it.ctl.step,orientation:it.ctl.orientation,label:it.ctl.label};
+    else delete rec.combination;
     return rec;
   }
   function applyRecordToItem(it, rec) {
@@ -86,6 +88,7 @@
     if (rec.opts !== undefined && it.ctl && it.ctl.kind === "seg") it.ctl.options = rec.opts.slice();
     if (rec.rows !== undefined && it.ctl && it.ctl.kind === "tr") it.ctl.setDims(rec.rows, rec.steps);
     if (rec.min !== undefined && it.ctl && it.ctl.kind === "scrub") it.ctl.setRange(rec.min, rec.max);
+    if(rec.combination && it.ctl && (it.ctl.kind==='numeric-stepper'||it.ctl.kind==='slider-field')) {it.ctl.setRange(rec.combination.min,rec.combination.max,rec.combination.step);it.ctl.set(rec.combination.value);it.ctl.orientation=rec.combination.orientation;it.ctl.label=rec.combination.label;}
     return it;
   }
   function newCanvas(type) {
@@ -176,7 +179,7 @@
           if (hb.layout) d.layoutCfg = hb.layout;
           var rec = hb.componentId ? doc.components[hb.componentId] : null;
           if (rec) {
-            d.kind = rec.kind; d.label = rec.label; d.componentId = rec.id; d.presentation=rec.presentation;
+            d.kind = rec.kind; d.label = rec.label; d.componentId = rec.id; d.presentation=rec.presentation; d.combination=rec.combination;
             d.text = rec.text; d.aspect = rec.aspect; d.font = rec.font; d.fontSize = rec.fontSize;
             d.opts = rec.opts; d.rows = rec.rows; d.steps = rec.steps; d.min = rec.min; d.max = rec.max;
           } else {
@@ -208,7 +211,7 @@
       var fresh = arr.map(function (d) {
         if (!kindOf(d.kind)) return null;
         var it = place(d.kind, d.x, d.y, d.w, d.h, true,
-          {text:d.text, aspect:d.aspect, font:d.font, fontSize:d.fontSize, opts:d.opts, rows:d.rows, steps:d.steps, min:d.min, max:d.max, presentation:d.presentation, boxId:d.boxId, componentId:d.componentId, label:d.label, childBoxes:d.childBoxes});
+          {text:d.text, aspect:d.aspect, font:d.font, fontSize:d.fontSize, opts:d.opts, rows:d.rows, steps:d.steps, min:d.min, max:d.max, presentation:d.presentation, combination:d.combination, boxId:d.boxId, componentId:d.componentId, label:d.label, childBoxes:d.childBoxes});
         if (d.layoutCfg && it.layout) it.layout = JSON.parse(JSON.stringify(d.layoutCfg));
         else if (d.props && it.layout) it.layout = d.props;
         if (d.template) { it.template = d.template; if (it.template.version == null) it.template.version = 1; }
@@ -291,6 +294,7 @@
     it.ctl = def.make ? def.make() : null;
     it.presentation=extra.presentation ? JSON.parse(JSON.stringify(extra.presentation)) : null;
     NCTControlPresentation.apply(it.ctl,it.presentation);
+    if(extra.combination && it.ctl && (it.ctl.kind==='numeric-stepper'||it.ctl.kind==='slider-field')) {it.ctl.setRange(extra.combination.min,extra.combination.max,extra.combination.step);it.ctl.set(extra.combination.value);it.ctl.orientation=extra.combination.orientation;it.ctl.label=extra.combination.label;}
     if (extra.text !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.text = extra.text;
     if (extra.aspect !== undefined && it.ctl && it.ctl.kind === "image") it.ctl.aspect = extra.aspect;
     if (extra.font !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.font = extra.font;
@@ -405,35 +409,25 @@
       } else box.appendChild(treeNodeEl(selected, 0).row);
     });
   }
-  // deletion operates on the live document: members are released (both
-  // caches), then the component is detached, the box removed, and the
-  // component record forgotten.
+  // Delete the authoritative document branch and its runtime views together.
   function deleteItem(it) {
-    var doc = currentDoc();
-    if (it.layout) memsOf(it).forEach(function (m) {
-      m.parent = null;
-      try { doc.hierarchy.reparent(m.boxId, null); } catch { /* already top-level */ }
+    var doc=currentDoc(), parent=it.parent ? byId(it.parent) : null;
+    if (!doc.hierarchy.boxes[it.boxId]) return;
+    var removed=doc.removeSubtree(it.boxId), removedBoxes=new Set(removed.boxes);
+    var removedIds=new Set(items.filter(function(item){return removedBoxes.has(item.boxId);}).map(function(item){return item.id;}));
+    if (parent && parent.members) parent.members=parent.members.filter(function(id){return !removedIds.has(id);});
+    items=items.filter(function(item){return !removedBoxes.has(item.boxId);});
+    items.forEach(function(other){
+      if(other.attachments) other.attachments=other.attachments.filter(function(a){return !removedIds.has(a.target);});
+      (other.modules || []).forEach(function(m){
+        if(!m.config)return;
+        if(m.type==='activate' && removedIds.has(m.config.target))m.config.target=null;
+        if(m.type==='textBinding' && removedIds.has(m.config.source))m.config.source=null;
+      });
     });
-    // any document children not in the item cache come along to top level
-    Object.keys(doc.hierarchy.boxes).forEach(function (id) {
-      var b = doc.hierarchy.boxes[id];
-      if (b.parentId === it.boxId) {
-        try { doc.hierarchy.reparent(id, null); } catch { /* already top-level */ }
-        var child = items.filter(function (i) { return i.boxId === id; })[0];
-        if (child) child.parent = null;
-      }
-    });
-    items.forEach(function (other) { if (other.attachments) other.attachments = other.attachments.filter(function (a) { return a.target !== it.id; }); });
-    if (it.parent) { var PL = byId(it.parent); if (PL && PL.members) PL.members = PL.members.filter(function (id) { return id !== it.id; }); items.splice(items.indexOf(it), 1); if (PL) relayout(PL); }
-    else items.splice(items.indexOf(it), 1);
-    var cid = it.componentId, hb = doc.hierarchy.boxes[it.boxId];
-    if (hb) {
-      if (hb.componentId) { try { doc.hierarchy.detach(it.boxId); } catch { /* already detached */ } }
-      try { doc.hierarchy.removeBox(it.boxId); } catch { /* children remain */ }
-    }
-    if (cid) delete doc.components[cid];
-    if (selected === it) selectItem(null);
-    applyBaseScaffold(); save(); refreshInspector();
+    if(selected && removedIds.has(selected.id)) selectItem(null);
+    if(parent)relayout(parent);
+    applyBaseScaffold();save();refreshInspector();
   }
   function save() {
     try {
@@ -580,6 +574,7 @@
         { id: "mrow-", label: "R−", w: 26 }, { id: "mrow+", label: "R+", w: 26 }];
       return [];
     }
+    if (it.ctl && it.ctl.kind === "slider-field") return [{id:"combo-orientation",label:it.ctl.orientation === "horizontal" ? "H ↔" : "V ↕",w:42}];
     if (it.ctl && it.ctl.kind === "text")
       return [{ id: "fs-", label: "A−", w: 26 }, { id: "fs+", label: "A+", w: 26 }, { id: "font", label: "F▾", w: 30 }];
     if (it.ctl && it.ctl.kind === "image")
@@ -779,6 +774,11 @@
     relayout(it); save(); refreshInspector();
     return true;
   }
+  function setGroupOrientation(it, orientation) {
+    it.ctl.orientation=orientation;
+    if(orientation==='vertical' && it.h<120) it.h=120;
+    if(it.parent) {var parent=byId(it.parent);if(parent)relayout(parent);}
+  }
   function perimAction(it, p) {
     var c = perimChipAt(it, p);
     if (!c) return false;
@@ -801,6 +801,7 @@
     else if (c.id === "tab+") {
       if (lp.tabs.length < 8) { lp.tabs.push("T" + (lp.tabs.length + 1)); relayout(it); }
     }
+    else if (c.id === "combo-orientation") { setGroupOrientation(it,it.ctl.orientation==='horizontal'?'vertical':'horizontal'); }
     else if (c.id === "fs-") { it.ctl.fontSize = it.ctl.fontSize - 1; }
     else if (c.id === "fs+") { it.ctl.fontSize = it.ctl.fontSize + 1; }
     else if (c.id === "font") { showFontCombo(it); return true; }
@@ -856,6 +857,9 @@
   function drawConstruction(g, it, st) {
     NCTConstructionRenderer.draw(g,it,st,{bodyOf:bodyOf,treeAncestors:treeAncestors,trackGeom:trackGeom,memsOf:memsOf});
   }
+  function drawLayoutSurface(g, it, st) {
+    NCTLayoutSurface.draw(g,it,st,{bodyOf:bodyOf,trackGeom:trackGeom,memsOf:memsOf});
+  }
   function layoutSummary(L) { return NCTLayout.summary(L); }
   // scaffold placement reads and updates document box geometry: item x/y/w/h
   // are proxies onto the live document rects (see bindItemToDoc), so every
@@ -897,7 +901,7 @@
       ["se",x+w,y+h], ["s",x+w/2,y+h], ["sw",x,y+h], ["w",x,y+h/2]];
   }
   function resizeHandleAt(it, p) {
-    if (!it || !it.layout || !visibleChild(it)) return null;
+    if (!it || !visibleChild(it)) return null;
     var handles = resizeHandles(it);
     for (var i=0; i<handles.length; i++) if (Math.abs(p.x-handles[i][1]) <= 7 && Math.abs(p.y-handles[i][2]) <= 7) return handles[i][0];
     return null;
@@ -906,6 +910,9 @@
     return ({n:"ns-resize",s:"ns-resize",e:"ew-resize",w:"ew-resize",nw:"nwse-resize",se:"nwse-resize",ne:"nesw-resize",sw:"nesw-resize"})[handle] || "";
   }
   function previewDrop(p, dragged, def) {
+    var canFill = dragged ? !!dragged.ctl && !dragged.layout : !!(def && def.make && !def.template);
+    var empty = canFill ? emptySlotAt(p, dragged && dragged.id) : null;
+    if (empty) return {target:empty, slot:{x:empty.x,y:empty.y,w:empty.w,h:empty.h}, empty:true};
     var target = layoutAt(p, dragged), slot = null;
     if (!target) return null;
     // Run the same placement algorithm on copies so the cue shows where an
@@ -946,7 +953,7 @@
     NCTBuilderCanvasRenderer.draw({ canvas: canvas, DPR: DPR, g: g, items: items,
       selected: selected, mode: mode, showCfg: showCfg, dropPreview: dropPreview, K: K,
       stageRect: stageRect, device: device, visibleChild: visibleChild, treeAncestors: treeAncestors,
-      layoutSummary: layoutSummary, drawConstruction: drawConstruction, byId: byId, bodyOf: bodyOf,
+      layoutSummary: layoutSummary, drawConstruction: drawConstruction, drawLayoutSurface: drawLayoutSurface, byId: byId, bodyOf: bodyOf,
       drawPerim: drawPerim, resizeHandles: resizeHandles });
   }
 
@@ -1015,6 +1022,9 @@
       ch.splice(at2, 0, it.boxId); hb.children = ch;
     }
   }
+  function emptySlotAt(p, excludeId) {
+    return NCTBuilderDropTargets.emptySlotAt(items,p,stage,excludeId,visibleChild,function(it){return treeAncestors(it).length;});
+  }
   function layoutAt(p, exclude) {
     var best = null, bestDepth = -1;
     items.forEach(function (L) {
@@ -1069,7 +1079,7 @@
     relayout(wrapper); selectItem(empty); save(); refreshInspector();
     return empty;
   }
-  function insertIntoBox(it, kind) {
+  function insertIntoBox(it, kind, presentation) {
     var def = kindOf(kind);
     if (!def || def.template || kind === "emptybox") return;
     if (it.componentId || it.layout) it = splitBox(it, "horizontal");
@@ -1078,11 +1088,14 @@
     doc.attach(it.boxId,cid);
     it.kind=def.kind; it.label=def.label; it.componentId=cid;
     it.ctl=def.make ? def.make() : null;
+    it.presentation=presentation ? JSON.parse(JSON.stringify(presentation)) : null;
+    NCTControlPresentation.apply(it.ctl,it.presentation);
     if (def.layout) {
       it.layout=JSON.parse(JSON.stringify(def.layout)); it.members=[];
       doc.hierarchy.boxes[it.boxId].layout=JSON.parse(JSON.stringify(it.layout));
     }
     syncRecordFromItem(it); selectItem(it); save(); refreshInspector();
+    return it;
   }
   function neighborInDirection(it, direction) {
     var parent = it.parent ? byId(it.parent) : null;
@@ -1126,6 +1139,16 @@
     if(!it) { boxMenu.close(); return; }
     e.preventDefault(); drag=null; selectItem(it); refreshInspector(); boxMenu.open(it,e.clientX,e.clientY);
   });
+  function editCombinationValue(it,field) {
+    var bounds=canvas.getBoundingClientRect(), input=document.createElement('input'),done=false;
+    input.type='number';input.step='any';input.value=it.ctl.get();input.setAttribute('aria-label','Edit control value');
+    input.style.cssText='position:fixed;z-index:100;box-sizing:border-box;background:#0f0f10;color:#d9e8ff;border:1px solid #4a8af4;padding:2px;font:12px Inter,sans-serif';
+    input.style.left=(bounds.left+field.x)+'px';input.style.top=(bounds.top+field.y)+'px';input.style.width=field.w+'px';input.style.height=field.h+'px';
+    document.body.appendChild(input);
+    function close(commit){if(done)return;done=true;if(commit && input.value!=='' && Number.isFinite(Number(input.value))){it.ctl.set(Number(input.value));save();}input.remove();}
+    input.addEventListener('keydown',function(e){e.stopPropagation();if(e.key==='Enter')close(true);else if(e.key==='Escape')close(false);});
+    input.addEventListener('blur',function(){close(true);});input.focus();input.select();
+  }
   canvas.addEventListener("pointerdown", function (e) {
     if (e.button !== 0) return;
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
@@ -1163,8 +1186,8 @@
         } else if (it.layout) {
           var dv = dividerAt(it, p);
           if (dv) drag = { t: "divider", it: it, k: dv.k };
-          else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y };
-        } else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y };
+          else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y, originalX:it.x, originalY:it.y };
+        } else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y, originalX:it.x, originalY:it.y };
       } else { selected = null; drag = null; }
       refreshInspector();
     } else if (selected || hit(p)) {
@@ -1173,6 +1196,10 @@
         var ti2 = NCTLayout.tabIndexAt(t, p.x - stage.x, p.y - stage.y);
         if (ti2 >= 0) { t.layout.tab = ti2; selectItem(t); relayout(t); save(); refreshInspector(); }
         drag = null; return;
+      }
+      if (t && t.ctl && t.ctl.fieldAt) {
+        var field=t.ctl.fieldAt({x:stage.x+t.x,y:stage.y+t.y,w:t.w,h:t.h},p);
+        if(field) { selectItem(t); drag=null; editCombinationValue(t,field); refreshInspector(); return; }
       }
       if (t) { selectItem(t); drag = {t:"use",it:t,start:p,moved:false}; if (t.ctl && t.ctl.down) { NCTControlPresentation.pointer(t.ctl,"down",{ x: stage.x + t.x, y: stage.y + t.y, w: t.w, h: t.h },t.presentation,p); } refreshInspector(); }
     }
@@ -1206,7 +1233,7 @@
       save(); refreshInspector();
     } else if (drag.t === "resize") {
       var ri = drag.it, rp = ri.layout;
-      if (!rp || !drag.handle) {
+      if (!drag.handle) {
         ri.w = Math.max(60, sn(p.x - stage.x - ri.x));
         ri.h = Math.max(40, sn(p.y - stage.y - ri.y));
         if (ri.parent) { var PL = byId(ri.parent); if (PL) relayout(PL); }
@@ -1215,9 +1242,9 @@
         var bounds = NCTLayout.resizedRect(original, h, dx, dy, sn), right = original.x + original.w;
         var oldX = ri.x, oldY = ri.y;
         ri.x = bounds.x; ri.y = bounds.y; ri.w = bounds.w; ri.h = bounds.h;
-        carryMembers(ri, ri.x - oldX, ri.y - oldY);
-        if (h.indexOf("n") >= 0 || h.indexOf("s") >= 0) rp.fixed = true;
-        if (rp.type === "matrix" && rp.mode === "fixed") {
+        if (rp) carryMembers(ri, ri.x - oldX, ri.y - oldY);
+        if (rp && (h.indexOf("n") >= 0 || h.indexOf("s") >= 0)) rp.fixed = true;
+        if (rp && rp.type === "matrix" && rp.mode === "fixed") {
           var cell = Math.max(8, Math.round(rp.cell) || 72);
           if (h.indexOf("e") >= 0 || h.indexOf("w") >= 0) {
             rp.columns = Math.max(1, Math.min(12, Math.round((ri.w - 16 + (rp.gutter || 0)) / (cell + (rp.gutter || 0)))));
@@ -1225,7 +1252,8 @@
             if (h.indexOf("w") >= 0) ri.x = right - ri.w;
           }
         }
-        relayout(ri);
+        if (rp) relayout(ri);
+        else if (ri.parent) { var owner=byId(ri.parent); if(owner) relayout(owner); }
       }
       save(); refreshInspector();
     } else if (drag.t === "use") {
@@ -1235,6 +1263,7 @@
   });
   window.addEventListener("pointerup", function (e) {
     if (drag && drag.t === "use" && mode === "play") {
+      if(drag.it.ctl && (drag.it.ctl.kind==='numeric-stepper'||drag.it.ctl.kind==='slider-field')) save();
       var bounds=canvas.getBoundingClientRect(), point={x:e.clientX-bounds.left,y:e.clientY-bounds.top};
       var destination=hit(point);
       if (drag.moved && destination && destination!==drag.it && NCTModules.accepts(destination,drag.it)) {
@@ -1244,6 +1273,18 @@
     if (drag && drag.t === "move" && drag.moved && mode === "arrange") {
       var r = canvas.getBoundingClientRect();
       var p = { x: (e.clientX || 0) - r.left, y: (e.clientY || 0) - r.top };
+      var empty = drag.it.ctl && !drag.it.layout ? emptySlotAt(p,drag.it.id) : null;
+      if (empty) {
+        var source=drag.it, oldParent=source.parent && byId(source.parent);
+        source.x=drag.originalX; source.y=drag.originalY;
+        syncRecordFromItem(source);
+        currentDoc().moveComponent(source.boxId,empty.boxId);
+        NCTLayoutBox.transfer(items,source,empty);
+        if(oldParent)relayout(oldParent);
+        selectItem(empty);save();refreshInspector();
+        drag=null;dropPreview=null;document.getElementById("ghost").style.display="none";
+        return;
+      }
       var L = layoutAt(p, drag.it);
       if (L && L.id !== drag.it.parent) {
         // cross-box drop: the subnode under the pointer selects the slot —
@@ -1286,6 +1327,7 @@
   }
   function configuredDimensions(d) {
     var dims=NCTStockComponentConfig.dimensions(d), p=stockPresentation(d);
+    if(p && d.kind==='slider-field' && p.orientation==='vertical')return {dw:dims.dw,dh:Math.max(120,dims.dh)};
     if(p && ((d.kind==='fader' && p.orientation==='horizontal') || (d.kind==='trim' && p.orientation==='vertical'))) return {dw:dims.dh,dh:dims.dw};
     return dims;
   }
@@ -1306,7 +1348,7 @@
       function row(title,control){var label=document.createElement('label');var caption=document.createElement('span');caption.textContent=title;label.appendChild(caption);label.appendChild(control);config.appendChild(label);}
       function selectSetting(title,key,values){var sel=document.createElement('select');sel.setAttribute('aria-label',d.label+' '+title);values.forEach(function(v){var opt=document.createElement('option');opt.value=v;opt.textContent=v[0].toUpperCase()+v.slice(1);sel.appendChild(opt);});sel.value=NCTStockComponentConfig.settings(d)[key] || values[0];sel.addEventListener('change',function(){NCTStockComponentConfig.set(d,key,sel.value);refreshThumb();});row(title,sel);}
       function inputSetting(title,key,fallback,convert){var input=document.createElement('input');input.type='text';input.setAttribute('aria-label',d.label+' '+title);var v=NCTStockComponentConfig.settings(d)[key];input.value=Array.isArray(v)?v.join(', '):(v === undefined ? fallback : v);input.addEventListener('change',function(){var value=convert?convert(input.value):input.value;NCTStockComponentConfig.set(d,key,value);refreshThumb();});row(title,input);}
-      if(d.kind==='fader'||d.kind==='trim') {
+      if(d.kind==='fader'||d.kind==='trim'||d.kind==='slider-field') {
         var toggle=document.createElement('div');toggle.className='orientation';toggle.setAttribute('role','group');toggle.setAttribute('aria-label',d.label+' orientation');
         ['vertical','horizontal'].forEach(function(value){var button=document.createElement('button');button.type='button';button.textContent=value[0].toUpperCase()+value.slice(1);button.setAttribute('aria-pressed',String(NCTStockComponentConfig.settings(d).orientation===value));button.addEventListener('click',function(){NCTStockComponentConfig.set(d,'orientation',value);Array.prototype.forEach.call(toggle.children,function(b){b.setAttribute('aria-pressed',String(b===button));});refreshThumb();});toggle.appendChild(button);});row('Orientation',toggle);
       }
@@ -1361,6 +1403,13 @@
         var s = toStage({ x: e.clientX, y: e.clientY });
         var d2 = KINDS.filter(function (k) { return k.kind === gKind; })[0];
         var dims2=configuredDimensions(d2), preview=dropPreview;
+        var point={x:e.clientX-r.left,y:e.clientY-r.top};
+        var slot=d2.make && !d2.template ? emptySlotAt(point,null) : null;
+        if(slot) {
+          insertIntoBox(slot,gKind,stockPresentation(d2));
+          gKind=null;gDown=null;dropPreview=null;ghost.style.display="none";
+          return;
+        }
         var it2 = place(gKind, Math.max(0, s.x - dims2.dw / 2), Math.max(0, s.y - 20), dims2.dw, dims2.dh,false,{presentation:stockPresentation(d2)});
         if (it2) {
           var pt2 = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -1485,6 +1534,16 @@
           });
         }
       }});
+    if(it.ctl && (it.ctl.kind==='numeric-stepper'||it.ctl.kind==='slider-field')) sections.push({id:'combination',title:'VALUE CONTROL',summary:it.ctl.kind==='slider-field'?it.ctl.orientation:'stepper',build:function(body){
+      var ctl=it.ctl;
+      if(ctl.kind==='slider-field') {
+        var orient=document.createElement('label');orient.textContent='Arrangement';var select=document.createElement('select');select.setAttribute('aria-label','Group arrangement');
+        ['horizontal','vertical'].forEach(function(v){var option=document.createElement('option');option.value=v;option.textContent=v[0].toUpperCase()+v.slice(1);option.selected=ctl.orientation===v;select.appendChild(option);});
+        select.addEventListener('change',function(){setGroupOrientation(it,select.value);save();refreshInspector();});orient.appendChild(select);body.appendChild(orient);
+        var label=document.createElement('label');label.textContent='Label';var input=document.createElement('input');input.type='text';input.value=ctl.label;input.setAttribute('aria-label','Group label');input.addEventListener('change',function(){ctl.label=input.value;save();refreshInspector();});label.appendChild(input);body.appendChild(label);
+      }
+      ['min','max','step'].forEach(function(key){var row=document.createElement('label');row.textContent=key[0].toUpperCase()+key.slice(1);var input=document.createElement('input');input.type='number';input.step='any';input.value=ctl[key];input.setAttribute('aria-label','Value '+key);input.addEventListener('change',function(){var n=Number(input.value),a=key==='min'?n:ctl.min,b=key==='max'?n:ctl.max,st=key==='step'?n:ctl.step;if(!ctl.setRange(a,b,st))input.value=ctl[key];save();refreshInspector();});row.appendChild(input);body.appendChild(row);});
+    }});
     sections.push({id:"modules",title:"MODULE ATTACHMENTS",summary:(it.modules||[]).length+" attached",build:function(body){
       if (it.template) { var info=document.createElement("div");info.className="hint";info.textContent="Template: "+it.template.definition+(it.template.feature ? " · "+it.template.feature.status : "") + (!NCTTemplateDefinitions[it.template.definition] ? " · unknown definition" : it.template.version !== NCTTemplateDefinitions[it.template.definition].version ? " · unsupported version" : "");body.appendChild(info); }
       (it.modules||[]).forEach(function(m){
@@ -1773,7 +1832,8 @@
         { text: it.ctl && it.ctl.text, aspect: it.ctl && it.ctl.aspect,
           font: it.ctl && it.ctl.font, fontSize: it.ctl && it.ctl.fontSize,
           opts: it.ctl && it.ctl.options, rows: it.ctl && it.ctl.rows, steps: it.ctl && it.ctl.steps,
-          min: it.ctl && it.ctl.min, max: it.ctl && it.ctl.max, presentation:it.presentation });
+          min: it.ctl && it.ctl.min, max: it.ctl && it.ctl.max, presentation:it.presentation,
+          combination:it.ctl && (it.ctl.kind==='numeric-stepper'||it.ctl.kind==='slider-field') ? {value:it.ctl.get(),min:it.ctl.min,max:it.ctl.max,step:it.ctl.step,orientation:it.ctl.orientation,label:it.ctl.label} : null });
       if (it.parent) { var L = byId(it.parent); if (L && L.members) adopt(c, L); }
     }],
       ["Delete", function () { deleteItem(it); }],

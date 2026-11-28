@@ -28,7 +28,7 @@ var NCTLayoutBox = (function () {
   function transfer(items, source, destination) {
     if (!source || !destination || source === destination || source.layout || destination.layout || !source.componentId)
       throw new Error('Choose two different component boxes');
-    var keys=['kind','label','ctl','modules','componentId','template','hidden'];
+    var keys=['kind','label','ctl','modules','componentId','template','hidden','presentation'];
     var src={}, dst={}; keys.forEach(function(k){src[k]=source[k];dst[k]=destination[k];});
     keys.forEach(function(k){destination[k]=src[k]; source[k]=dst[k];});
     if (!source.componentId) {source.kind='emptybox';source.label='Empty Layout Box';source.ctl=null;source.modules=[];source.template=null;}

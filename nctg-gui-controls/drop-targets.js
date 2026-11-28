@@ -27,5 +27,16 @@ var NCTBuilderDropTargets = (function () {
     }
     return undefined;
   }
-  return {slotRefAt:slotRefAt};
+  function emptySlotAt(items, p, stage, excludeId, isVisible, depthOf) {
+    var best=null,bestDepth=-1;
+    items.forEach(function(it) {
+      if(it.id===excludeId || it.kind!=='emptybox' || it.componentId || it.layout || !isVisible(it))return;
+      var x=p.x-stage.x,y=p.y-stage.y;
+      if(x<it.x || y<it.y || x>it.x+it.w || y>it.y+it.h)return;
+      var depth=depthOf(it);
+      if(depth>=bestDepth){best=it;bestDepth=depth;}
+    });
+    return best;
+  }
+  return {slotRefAt:slotRefAt,emptySlotAt:emptySlotAt};
 })();

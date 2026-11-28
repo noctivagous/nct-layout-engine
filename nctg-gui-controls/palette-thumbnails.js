@@ -4,12 +4,14 @@ var NCTPaletteThumbnails = (function () {
   function thumbH(d) { return Math.max(44, Math.min(96, Math.round(TW * d.dh / d.dw))); }
   function drawLayoutThumb(c, r, layout) {
     var t = (layout && layout.type) || "flow";
+    var shaded=NCTStudioThemes.get().dimensional;
+    if(shaded) {var bg=c.createLinearGradient(0,r.y,0,r.y+r.h);bg.addColorStop(0,'#30333a');bg.addColorStop(1,'#1d2025');c.fillStyle=bg;c.fillRect(r.x,r.y,r.w,r.h);}
     c.setLineDash([4, 3]);
-    c.strokeStyle = "rgba(92,184,92,0.6)"; c.lineWidth = 1;
+    c.strokeStyle = shaded ? "rgba(120,170,244,0.65)" : "rgba(92,184,92,0.6)"; c.lineWidth = 1;
     c.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1);
     c.setLineDash([]);
     var bx = r.x + 5, by = r.y + 5, bw = r.w - 10, bh = r.h - 10;
-    function block(x, y, w, h) { c.fillStyle = "rgba(92,184,92,0.55)"; c.fillRect(bx + x * bw, by + y * bh, w * bw, h * bh); }
+    function block(x, y, w, h) { c.fillStyle = shaded ? "rgba(74,138,244,0.28)" : "rgba(92,184,92,0.55)"; c.fillRect(bx + x * bw, by + y * bh, w * bw, h * bh); }
     var i, j;
     if (t === "columns") { for (i = 0; i < 3; i++) block(i / 3 + 0.02, 0, 0.29, 1); }
     else if (t === "masonry") { block(0, 0, 0.3, 0.55); block(0.35, 0, 0.3, 0.35); block(0.7, 0, 0.3, 0.6); block(0, 0.62, 0.3, 0.38); block(0.35, 0.42, 0.3, 0.58); block(0.7, 0.67, 0.3, 0.33); }

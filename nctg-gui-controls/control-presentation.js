@@ -35,6 +35,7 @@ var NCTControlPresentation = (function () {
   }
   function apply(ctl,p) {
     if(!ctl || !p)return;
+    if(ctl.kind==='slider-field' && p.orientation)ctl.orientation=p.orientation;
     if(ctl.kind==='text' && typeof p.text==='string')ctl.text=p.text;
     if(ctl.kind==='image' && p.aspect)ctl.aspect=p.aspect;
     if(ctl.kind==='seg' && Array.isArray(p.options) && p.options.length)ctl.options=p.options;
