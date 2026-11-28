@@ -47,7 +47,7 @@ mm.forEach((m, i) => m.id = 10 + i);
 L.relayout(mL, { items: [mL].concat(mm) });
 const pinned = mm[0];
 assert.ok(Math.abs(pinned.x - 171) < 1e-8, 'pinned to column 1, got ' + pinned.x);
-assert.equal(pinned.y, 30);
+assert.equal(pinned.y, 8);
 console.log('Masonry slot placement checks passed');
 
 // stagger: slotted span pins its start column, the rest keep row flow
@@ -57,7 +57,7 @@ sm.forEach((m, i) => m.id = 20 + i);
 L.relayout(sL, { items: [sL].concat(sm) });
 const cw = (460 - 30) / 4;
 assert.ok(Math.abs(sm[0].x - (8 + 2 * (cw + 10))) < 1e-8, 'span starts at column 2, got ' + sm[0].x);
-assert.equal(sm[0].y, 30);
-assert.equal(sm[1].y, 30);
+assert.equal(sm[0].y, 8);
+assert.equal(sm[1].y, 8);
 assert.ok(sm[3].y > 0, 'row wraps after pinned span');
 console.log('Stagger slot placement checks passed');

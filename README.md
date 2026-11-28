@@ -390,3 +390,29 @@ restore its hierarchy; Godot currently exposes a snapshot but not restoration.
 This model is not yet integrated with the builder's saved canvas tree or its
 scaffold placement: the builder still creates a box alongside each item. Empty
 boxes and separate component attachment are not yet available in its UI.
+
+### Fractional source anchors and authoring helpers
+
+Attachments may specify `source_fraction`, a finite number measured along their
+source axis: `0` is the left/top, `0.5` the center, and `1` the right/bottom.
+Values outside that interval describe points outside the box. The existing
+`edge` still selects the axis; when `source_fraction` is present it overrides
+that edge's usual position. Without it, existing attachment behavior is unchanged.
+An invalid fraction is ignored with a warning. The normal sizing, priority,
+cycle and hard/soft constraint rules apply.
+
+The optional `web/authoring-conveniences.js` (`NCTAuthoring`) and
+`godot/authoring_conveniences.gd` turn a two-dimensional source point and a
+pair of guideline names into ordinary axis attachments. For example:
+
+```js
+const anchors = NCTAuthoring.pointToGuidelines(
+  {x: 1/3, y: 2/3}, {x: 'verticalLine', y: 'horizontalLine'},
+  {hard: true, offset: {x: 0, y: 0}});
+container.add('box', {x: 0, y: 0, w: 90, h: 60}, anchors);
+```
+
+Two point attachments with distinct fractions on an axis can also determine
+the box's size. Guideline positions must be resolved again and the container
+laid out again when the target geometry changes. These helpers do not add a
+GUI-builder interaction; existing builder edge links retain their own rules.

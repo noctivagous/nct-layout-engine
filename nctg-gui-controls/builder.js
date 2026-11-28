@@ -8,40 +8,8 @@
   var presetId = "starter";
   function storeKey() { return STORE + ":" + presetId; }
 
-  var KINDS = [
-    {kind:"emptybox",label:"Empty Layout Box",dw:160,dh:100,make:null,group:"LAYOUT BOXES"},
-    { kind: "fader", label: "Tall Fader", dw: 90, dh: 270, make: function () { return K.Fader("GAIN", function (v) { return v < 0.03 ? "-inf" : (v * 80 - 60).toFixed(1); }); } },
-    { kind: "knob", label: "Knob", dw: 110, dh: 140, make: function () { return K.Knob("CUTOFF", function (v) { return Math.round(v * 127); }, 0); } },
-    { kind: "knobDet", label: "Knob Detent", dw: 110, dh: 140, make: function () { return K.Knob("MODE", function (v) { return Math.round(v * 11); }, 12); } },
-    { kind: "vu", label: "VU Meter", dw: 64, dh: 200, make: function () { return K.VU("BUS"); } },
-    { kind: "smr", label: "Solo/Mute/Rec", dw: 150, dh: 44, make: function () { return K.SMR(); } },
-    { kind: "trim", label: "Trim", dw: 220, dh: 56, make: function () { return K.Trim("PAN"); } },
-    { kind: "segs", label: "Segmented", dw: 280, dh: 52, make: function () { return K.Seg(["SINE", "SAW", "SQR", "NOISE"], false); } },
-    { kind: "segm", label: "Segmented N", dw: 280, dh: 52, make: function () { return K.Seg(["C", "E", "G", "Bb"], true); } },
-    { kind: "pad", label: "Drum Pad", dw: 110, dh: 130, make: function () { return K.Pad("KICK"); } },
-    { kind: "tr", label: "TR Sequencer", dw: 520, dh: 220, make: function () { return K.TR(6, 16); } },
-    { kind: "adsr", label: "ADSR", dw: 420, dh: 200, make: function () { return K.ADSR(); } },
-    { kind: "eq", label: "EQ Curve", dw: 420, dh: 200, make: function () { return K.EQ(); } },
-    { kind: "wave", label: "Wave Scrub", dw: 340, dh: 110, make: function () { return K.Wave(); } },
-    { kind: "scrub", label: "Value Scrub", dw: 200, dh: 64, make: function () { return K.Scrub("RATE", 20, 2000, " Hz"); } },
-    { kind: "jog", label: "Jog Wheel", dw: 150, dh: 170, make: function () { return K.Jog(); } },
-  { kind: "flowbox", label: "Flow Box", dw: 420, dh: 190, layout: { type: "flow", gutter: 8, gap: 10, align: "left" }, make: null, group: "LAYOUT" },
-  { kind: "masonrybox", label: "Masonry Box", dw: 420, dh: 260, layout: { type: "masonry", columns: 3, gutter: 10, gap: 10 }, make: null, group: "LAYOUT" },
-  { kind: "staggerbox", label: "Stagger Box", dw: 460, dh: 220, layout: { type: "stagger", columns: 4, gutter: 10, gap: 10 }, make: null, group: "LAYOUT" },
-  { kind: "columnsbox", label: "Columns Box", dw: 460, dh: 240, layout: { type: "columns", columns: 3, gutter: 12, gap: 10 }, make: null, group: "LAYOUT" },
-  { kind: "matrixbox", label: "Matrix Box", dw: 420, dh: 260, layout: { type: "matrix", columns: 3, rows: 3, gutter: 8, gap: 8, mode: "scale", cell: 72 }, make: null, group: "LAYOUT" },
-  { kind: "stackbox", label: "Stack Box", dw: 300, dh: 260, layout: { type: "stack", gutter: 0, gap: 8 }, make: null, group: "LAYOUT" },
-  { kind: "windowbox", label: "Window", dw: 360, dh: 260, layout: { type: "window", gap: 8 }, make: null, group: "LAYOUT" },
-  { kind: "tabsbox", label: "Tabs", dw: 460, dh: 240, layout: { type: "tabs", tabs: ["EDIT", "MIX", "MOD", "FX"], tab: 0, gutter: 8, gap: 8, align: "left" }, make: null, group: "LAYOUT" },
-  { kind: "headline", label: "Headline", dw: 420, dh: 64, make: function () { return K.TextBlock("Guideline Gazette", true); }, group: "PRINT" },
-  { kind: "bodytext", label: "Body Text", dw: 300, dh: 150, make: function () { return K.TextBlock("Every element on this page is attached to a named guideline. Layout is measurement plus lines — nothing else.", false); }, group: "PRINT" },
-  { kind: "imagewell", label: "Image Well", dw: 320, dh: 180, make: function () { return K.ImageWell("16:9", "IMAGE"); }, group: "PRINT" },
-  ];
-  Object.keys(NCTTemplateDefinitions).forEach(function(id) {
-    var t=NCTTemplateDefinitions[id];
-    KINDS.push({kind:id,label:t.label,dw:360,dh:220,layout:{type:t.root==='columnsbox'?'columns':'stack'},template:id,group:t.category==='layout'?'LAYOUT TEMPLATES':t.category==='component'?'COMPONENT TEMPLATES':'FEATURE PACKS'});
-  });
-  function kindOf(k) { return KINDS.filter(function (d) { return d.kind === k; })[0]; }
+  var KINDS = NCTBuilderCatalog.kinds;
+  var kindOf = NCTBuilderCatalog.kindOf;
 
   var stage = { x: 40, y: 30, w: 900, h: 640 };
   var items = [], selected = null, mode = "arrange", snap = true, uid = 0;
@@ -92,6 +60,7 @@
     var rec = recordFor(it, true);
     if (!rec) return null;
     rec.kind = it.kind; rec.label = it.label;
+    if(it.presentation) rec.presentation=JSON.parse(JSON.stringify(it.presentation)); else delete rec.presentation;
     delete rec.text; delete rec.aspect; delete rec.font; delete rec.fontSize;
     delete rec.opts; delete rec.rows; delete rec.steps; delete rec.min; delete rec.max;
     if (it.ctl && it.ctl.kind === "text") {
@@ -108,6 +77,8 @@
     it.componentId = rec.id;
     var def = kindOf(rec.kind);
     it.ctl = def && def.make ? def.make() : null;
+    it.presentation=rec.presentation ? JSON.parse(JSON.stringify(rec.presentation)) : null;
+    NCTControlPresentation.apply(it.ctl,it.presentation);
     if (rec.text !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.text = rec.text;
     if (rec.font !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.font = rec.font;
     if (rec.fontSize !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.fontSize = rec.fontSize;
@@ -139,7 +110,7 @@
     if (!current || !current.baseLayoutScaffold || loadingCanvas) return;
     var p = JSON.parse(JSON.stringify(current.baseLayoutScaffold));
     p.fixed = true;
-    var root = {id:"__canvas__", x:-8, y:-30, w:stage.w+16, h:stage.h+38, layout:p,
+    var root = {id:"__canvas__", x:-8, y:-8, w:stage.w+16, h:stage.h+16, layout:p,
       members:items.filter(function(it){return !it.parent;}).map(function(it){return it.id;})};
     NCTLayout.relayoutTree(root, {items:items});
     resolveAttachments();
@@ -148,7 +119,6 @@
     var host=document.getElementById("canvas-controls"), c=currentCanvas();
     if (!host || !c) return;
     host.replaceChildren();
-    var title=document.createElement("h2"); title.textContent="CANVAS CONTAINERS"; host.appendChild(title);
     var select=document.createElement("select"); select.setAttribute("aria-label","Current canvas");
     projectCanvases.forEach(function(entry){ var o=document.createElement("option");o.value=entry.id;o.textContent=entry.name+" · "+(entry.type==="webpage"?"Web Page":"Window");o.selected=entry.id===activeCanvasId;select.appendChild(o); });
     select.addEventListener("change",function(){switchCanvas(select.value);}); host.appendChild(select);
@@ -206,7 +176,7 @@
           if (hb.layout) d.layoutCfg = hb.layout;
           var rec = hb.componentId ? doc.components[hb.componentId] : null;
           if (rec) {
-            d.kind = rec.kind; d.label = rec.label; d.componentId = rec.id;
+            d.kind = rec.kind; d.label = rec.label; d.componentId = rec.id; d.presentation=rec.presentation;
             d.text = rec.text; d.aspect = rec.aspect; d.font = rec.font; d.fontSize = rec.fontSize;
             d.opts = rec.opts; d.rows = rec.rows; d.steps = rec.steps; d.min = rec.min; d.max = rec.max;
           } else {
@@ -238,7 +208,7 @@
       var fresh = arr.map(function (d) {
         if (!kindOf(d.kind)) return null;
         var it = place(d.kind, d.x, d.y, d.w, d.h, true,
-          {text:d.text, aspect:d.aspect, font:d.font, fontSize:d.fontSize, opts:d.opts, rows:d.rows, steps:d.steps, min:d.min, max:d.max, boxId:d.boxId, componentId:d.componentId, label:d.label, childBoxes:d.childBoxes});
+          {text:d.text, aspect:d.aspect, font:d.font, fontSize:d.fontSize, opts:d.opts, rows:d.rows, steps:d.steps, min:d.min, max:d.max, presentation:d.presentation, boxId:d.boxId, componentId:d.componentId, label:d.label, childBoxes:d.childBoxes});
         if (d.layoutCfg && it.layout) it.layout = JSON.parse(JSON.stringify(d.layoutCfg));
         else if (d.props && it.layout) it.layout = d.props;
         if (d.template) { it.template = d.template; if (it.template.version == null) it.template.version = 1; }
@@ -319,6 +289,8 @@
       try { doc.attach(boxId, it.componentId); } catch { /* already attached on restore */ }
     }
     it.ctl = def.make ? def.make() : null;
+    it.presentation=extra.presentation ? JSON.parse(JSON.stringify(extra.presentation)) : null;
+    NCTControlPresentation.apply(it.ctl,it.presentation);
     if (extra.text !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.text = extra.text;
     if (extra.aspect !== undefined && it.ctl && it.ctl.kind === "image") it.ctl.aspect = extra.aspect;
     if (extra.font !== undefined && it.ctl && it.ctl.kind === "text") it.ctl.font = extra.font;
@@ -345,6 +317,9 @@
   }
   // scene trees: collapsed state, top-level items, ancestor chain
   var collapsedTree = {};
+  var inspectorTreeKey = "nctg-inspector-tree-sections-v1", inspectorTreeState = {}, treeScroll = {};
+  try { inspectorTreeState = JSON.parse(localStorage.getItem(inspectorTreeKey) || "{}") || {}; } catch (e) { inspectorTreeState = {}; }
+  function saveInspectorTreeState() { try { localStorage.setItem(inspectorTreeKey,JSON.stringify(inspectorTreeState)); } catch(e) { /* keep state for this session */ } }
   function treeRoots() { return items.filter(function (it) { return it.parent == null; }); }
   function treeAncestors(it) {
     var chain = [], cur = it;
@@ -356,8 +331,9 @@
     var row = document.createElement("div");
     row.className = "tnode" + (selected === it ? " sel" : "") + (visibleChild(it) ? "" : " dim");
     row.style.paddingLeft = (4 + depth * 14) + "px";
-    var tw = document.createElement("span");
+    var tw = document.createElement(kids.length ? "button" : "span");
     tw.className = "tw"; tw.textContent = kids.length ? (collapsedTree[it.id] ? "▸" : "▾") : "·";
+    if(kids.length) { tw.type="button"; tw.setAttribute("aria-label",(collapsedTree[it.id] ? "Expand " : "Collapse ")+it.label); tw.setAttribute("aria-expanded",String(!collapsedTree[it.id])); }
     if (kids.length) {
       tw.addEventListener("click", function (e) {
         e.stopPropagation();
@@ -380,72 +356,8 @@
       if (n.kids.length && (forceOpen || !collapsedTree[it.id])) appendTree(box, n.kids, depth + 1, forceOpen);
     });
   }
-  // accordion primitive: vertical/horizontal sections, single/multi open.
-  // section: {id, title, summary, build(body)}. Open state lives here
-  // (module scope) so refreshInspector rebuilds keep it.
-  var accClosed = {}; // multi-open: ids explicitly closed (absent = open)
-  var accSingle; // single-open: id open; null = explicitly all closed; undefined = never chosen (default: first)
-  // pure: open-set array after clicking id under mode ("single"|"multiple")
-  function accResolve(openArr, id, mode) {
-    var has = openArr.indexOf(id) >= 0;
-    if (mode === "single") return (has && openArr.length === 1) ? [] : [id];
-    if (has) return openArr.filter(function (x) { return x !== id; });
-    return openArr.concat([id]);
-  }
-  function accIds(sections) { return sections.map(function (s) { return s.id; }); }
-  function accOpen(sections, mode) {
-    var ids = accIds(sections);
-    if (mode === "single") {
-      if (accSingle !== undefined && accSingle !== null && ids.indexOf(accSingle) >= 0) return [accSingle];
-      if (accSingle === null) return [];
-      return ids.length ? [ids[0]] : [];
-    }
-    return ids.filter(function (id) { return !accClosed[id]; });
-  }
-  function accToggle(sections, id, mode, onToggle) {
-    var ids = accIds(sections);
-    if (mode === "single") {
-      var cur = (accSingle !== undefined && accSingle !== null && ids.indexOf(accSingle) >= 0) ? [accSingle]
-        : (accSingle === null ? [] : (ids.length ? [ids[0]] : []));
-      var nx = accResolve(cur, id, mode);
-      accSingle = nx.length ? nx[0] : null;
-    } else {
-      var open = ids.filter(function (x) { return !accClosed[x]; });
-      var nx2 = accResolve(open, id, mode);
-      var closed = {};
-      ids.forEach(function (x) { if (nx2.indexOf(x) < 0) closed[x] = 1; });
-      accClosed = closed;
-      if (accSingle !== undefined && accSingle !== null && ids.indexOf(accSingle) < 0) accSingle = undefined;
-    }
-    (onToggle || refreshInspector)();
-  }
-  function renderAccordion(host, sections, opts) {
-    opts = opts || {};
-    var mode = opts.openMode === "single" ? "single" : "multiple";
-    var hz = opts.orientation === "horizontal";
-    var open = accOpen(sections, mode);
-    var box = document.createElement("div");
-    box.className = "acc" + (hz ? " acc-hz" : " acc-vt");
-    sections.forEach(function (s) {
-      var isOpen = open.indexOf(s.id) >= 0;
-      var sec = document.createElement("div"); sec.className = "acc-sec";
-      var h = document.createElement("div"); h.className = "acc-h";
-      var tw = document.createElement("span"); tw.className = "tw"; tw.textContent = isOpen ? "▾" : "▸";
-      h.appendChild(tw);
-      var t = document.createElement("span"); t.className = "atitle"; t.textContent = s.title; h.appendChild(t);
-      if (s.summary) { var sm = document.createElement("span"); sm.className = "asum"; sm.textContent = s.summary; h.appendChild(sm); }
-      h.addEventListener("click", function () { accToggle(sections, s.id, mode, opts.onToggle); });
-      sec.appendChild(h);
-      if (isOpen) {
-        var b = document.createElement("div"); b.className = "acc-b";
-        s.build(b);
-        sec.appendChild(b);
-      }
-      box.appendChild(sec);
-    });
-    host.appendChild(box);
-    return box;
-  }
+  var accordion = NCTBuilderAccordion.create(function () { refreshInspector(); });
+  var renderAccordion = accordion.render, accResolve = accordion.resolve;
   function presetLabel() {
     var P = PRESETS.filter(function (q) { return q.id === presetId; })[0];
     return P ? P.label : presetId;
@@ -463,22 +375,35 @@
     });
     sel.addEventListener("change", function () { if (sel.value !== activeCanvasId) switchCanvas(sel.value); });
     lab.appendChild(sel); host.appendChild(lab);
-    var h1 = document.createElement("div"); h1.className = "tsub"; h1.textContent = "CANVAS TREE"; host.appendChild(h1);
-    var box1 = document.createElement("div"); box1.className = "treebox";
-    appendTree(box1, treeRoots(), 0, false);
-    host.appendChild(box1);
-    var h2 = document.createElement("div"); h2.className = "tsub"; h2.textContent = "OBJECT TREE"; host.appendChild(h2);
-    var box2 = document.createElement("div"); box2.className = "treebox";
-    if (!selected) {
-      var em = document.createElement("div"); em.className = "hint";
-      em.textContent = "No selection — select a control or layout to see its tree.";
-      box2.appendChild(em);
-    } else if (selected.layout) {
-      appendTree(box2, memsOf(selected), 0, true);
-    } else {
-      box2.appendChild(treeNodeEl(selected, 0).row);
+    function treeSection(key, title, summary, build) {
+      var details=document.createElement("details"); details.className="inspector-subsection";
+      details.open=inspectorTreeState[key] !== false;
+      var heading=document.createElement("summary"), name=document.createElement("span"), info=document.createElement("span");
+      name.className="inspector-subsection-title";name.textContent=title;
+      info.className="inspector-subsection-summary";info.textContent=summary;
+      heading.appendChild(name);heading.appendChild(info);details.appendChild(heading);
+      var box=document.createElement("div");box.className="treebox inspector-tree-scroll";
+      box.setAttribute("aria-label",title);box.tabIndex=0;
+      build(box);details.appendChild(box);host.appendChild(details);
+      box.scrollTop=treeScroll[key] || 0;
+      box.addEventListener("scroll",function(){treeScroll[key]=box.scrollTop;});
+      details.addEventListener("toggle",function(){inspectorTreeState[key]=details.open;saveInspectorTreeState();});
     }
-    host.appendChild(box2);
+    treeSection("canvas", "Canvas Tree", items.length + (items.length === 1 ? " box" : " boxes"), function(box) {
+      if(items.length) appendTree(box, treeRoots(), 0, false);
+      else { var em=document.createElement("div");em.className="hint";em.textContent="No boxes on this canvas.";box.appendChild(em); }
+    });
+    var selectedSummary=selected ? selected.label : "No selection";
+    treeSection("object", "Object Tree", selectedSummary, function(box) {
+      if (!selected) {
+        var em=document.createElement("div");em.className="hint";
+        em.textContent="No selection — select a control or layout to see its tree.";box.appendChild(em);
+      } else if (selected.layout) {
+        var children=memsOf(selected);
+        if(children.length) appendTree(box, children, 0, false);
+        else { var empty=document.createElement("div");empty.className="hint";empty.textContent="This layout has no child boxes.";box.appendChild(empty); }
+      } else box.appendChild(treeNodeEl(selected, 0).row);
+    });
   }
   // deletion operates on the live document: members are released (both
   // caches), then the component is detached, the box removed, and the
@@ -753,7 +678,7 @@
   function matrixSnap(it) {
     var p = it.layout, gut = p.gutter || 0, gap = p.gap || 0, cell = Math.max(8, Math.round(p.cell) || 72);
     it.w = Math.max(60, 16 + p.columns * cell + gut * (p.columns - 1));
-    if (!p.fixed) it.h = 30 + NCTLayout.chromeH(it) + p.rows * cell + gap * (p.rows - 1) + 8;
+    if (!p.fixed) it.h = NCTLayout.contentTop(it) + p.rows * cell + gap * (p.rows - 1) + 8;
   }
   // shared matrix count setters: set count, snap the box to the grid in
   // fixed-cell mode (scale mode rescales cells to fit instead), relayout.
@@ -928,61 +853,8 @@
     wrapEl.appendChild(el);
     fontComboEl = el;
   }
-  // interior construction lines: what this box allows, drawn under members.
-  // columnar boxes show track dividers + gutter bands; flow/stack show slot cells.
   function drawConstruction(g, it, st) {
-    var b = bodyOf(it);
-    var p = it.layout, k;
-    g.save(); g.beginPath(); g.rect(st.x + b.x, st.y + b.y, b.w, b.h); g.clip();
-    if (p.type === "columns" || p.type === "masonry" || p.type === "stagger") {
-      var tg = trackGeom(it);
-      if (tg) {
-        for (k = 0; k < tg.tracks.length; k++) {
-          g.fillStyle = "rgba(92,184,92,0.06)";
-          g.fillRect(st.x + tg.tracks[k].l, st.y + b.y, tg.tracks[k].r - tg.tracks[k].l, b.h);
-        }
-        g.setLineDash([4, 3]);
-        for (k = 0; k < tg.guts.length; k++) {
-          var gu = tg.guts[k];
-          g.fillStyle = "rgba(92,184,92,0.10)";
-          g.fillRect(st.x + gu.l, st.y + b.y, Math.max(0, gu.r - gu.l), b.h);
-          g.strokeStyle = "rgba(123,224,123,0.55)"; g.lineWidth = 1;
-          g.beginPath(); g.moveTo(st.x + gu.c + .5, st.y + b.y); g.lineTo(st.x + gu.c + .5, st.y + b.y + b.h); g.stroke();
-          g.strokeStyle = "rgba(92,184,92,0.35)";
-          g.beginPath(); g.moveTo(st.x + gu.r + .5, st.y + b.y); g.lineTo(st.x + gu.r + .5, st.y + b.y + b.h); g.stroke();
-        }
-        g.setLineDash([]);
-      }
-    } else if (p.type === "matrix") {
-      var mg = NCTLayout.matrixGeom(p, b.w), gut = p.gutter || 0, gapm = p.gap || 0;
-      g.strokeStyle = "rgba(92,184,92,0.35)"; g.lineWidth = 1;
-      g.beginPath();
-      for (k = 0; k <= mg.cols; k++) {
-        var lx = st.x + b.x + k * (mg.cell + gut) - (k ? gut : 0) + .5;
-        g.moveTo(lx, st.y + b.y); g.lineTo(lx, st.y + b.y + b.h);
-      }
-      for (k = 0; k <= mg.rows; k++) {
-        var ly = st.y + b.y + k * (mg.cell + gapm) - (k ? gapm : 0) + .5;
-        g.moveTo(st.x + b.x, ly); g.lineTo(st.x + b.x + b.w, ly);
-      }
-      g.stroke();
-      // union outlines
-      (p.unions || []).forEach(function (u) {
-        g.strokeStyle = "#7be07b"; g.lineWidth = 2; g.setLineDash([]);
-        g.strokeRect(st.x + b.x + u.c * (mg.cell + gut) + .5, st.y + b.y + u.r * (mg.cell + gapm) + .5,
-          u.cs * mg.cell + (u.cs - 1) * gut - 1, u.rs * mg.cell + (u.rs - 1) * gapm - 1);
-      });
-    } else if (p.type === "flow" || p.type === "stack") {
-      var gap = p.gap || 0;
-      g.setLineDash([4, 3]);
-      g.strokeStyle = "rgba(92,184,92,0.45)"; g.lineWidth = 1;
-      memsOf(it).forEach(function (m) {
-        if (m.layout) return;
-        g.strokeRect(st.x + m.x - gap / 2 + .5, st.y + m.y - gap / 2 + .5, m.w + gap - 1, m.h + gap - 1);
-      });
-      g.setLineDash([]);
-    }
-    g.restore();
+    NCTConstructionRenderer.draw(g,it,st,{bodyOf:bodyOf,treeAncestors:treeAncestors,trackGeom:trackGeom,memsOf:memsOf});
   }
   function layoutSummary(L) { return NCTLayout.summary(L); }
   // scaffold placement reads and updates document box geometry: item x/y/w/h
@@ -1071,121 +943,11 @@
   }
 
   function draw() {
-    var W = canvas.width / DPR, H = canvas.height / DPR;
-    g.setTransform(DPR, 0, 0, DPR, 0, 0);
-    g.fillStyle = "#121214"; g.fillRect(0, 0, W, H);
-    // dotted backdrop
-    g.fillStyle = "rgba(255,255,255,0.05)";
-    for (var dx = 8; dx < W; dx += 24) for (var dy = 8; dy < H; dy += 24) g.fillRect(dx, dy, 1, 1);
-    var st = stageRect(), pick = device();
-    // stage body
-    g.fillStyle = "#1e1f22"; g.fillRect(st.x, st.y, st.w, st.h);
-    // engine column overlay: columns preset resolved on the stage rect
-    var cols = NCT.Scaffold.columns("G", pick.profile.columns);
-    var rr = cols.resolve(st);
-    for (var i = 0; i < pick.profile.columns; i++) {
-      var x1 = rr.v["c" + i], x2 = rr.v["c" + (i + 1)];
-      g.fillStyle = "rgba(92,184,92,0.07)"; g.fillRect(x1, st.y, x2 - x1, st.h);
-      g.fillStyle = "rgba(92,184,92,0.5)"; g.font = "9px system-ui"; g.textAlign = "left";
-      g.fillText(String(i + 1), x1 + 3, st.y + 12);
-    }
-    // content-area inset box (engine frame)
-    var fr = NCT.Scaffold.inset_frame("C", 16).layout_box(st);
-    g.strokeStyle = "rgba(92,184,92,0.4)"; g.strokeRect(fr.x, fr.y, fr.w, fr.h);
-    // layout widgets first (dashed scaffold frames), then controls on top
-    items.filter(function (it) { return it.layout && visibleChild(it); }).sort(function (a,b) { return treeAncestors(a).length - treeAncestors(b).length; }).forEach(function (it) {
-      var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
-      (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.fillStyle=m.config.fill; g.fillRect(r.x,r.y,r.w,r.h); } });
-      g.setLineDash([6, 4]);
-      g.strokeStyle = it === selected ? "#5cb85c" : "rgba(92,184,92,0.45)";
-      g.lineWidth = it === selected ? 2 : 1.5;
-      g.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1);
-      g.setLineDash([]);
-      g.fillStyle = it === selected ? "#152012" : "#15171c";
-      g.fillRect(r.x, r.y, r.w, 24);
-      K.T(g, it.label.toUpperCase() + "  ·  " + layoutSummary(it), r.x + 8, r.y + 16, 10, "#7be07b", "left", true);
-      if (it.layout.type === "window") {
-        var cr = NCTLayout.closeRect(it);
-        var cx = st.x + cr.x, cy = st.y + cr.y;
-        g.fillStyle = "#3a2020"; g.fillRect(cx, cy, cr.w, cr.h);
-        g.strokeStyle = "#7a3a3a"; g.strokeRect(cx + .5, cy + .5, cr.w - 1, cr.h - 1);
-        K.T(g, "✕", cx + cr.w / 2, cy + 13, 10, "#e08a8a", "center", true);
-      }
-      if (it.layout.type === "tabs") {
-        it.layout.tabs.forEach(function (t, i) {
-          var tr = NCTLayout.tabRect(it, i);
-          var tx = st.x + tr.x, ty = st.y + tr.y;
-          var on = i === (it.layout.tab || 0);
-          g.fillStyle = on ? "#1e3a1e" : "#202224";
-          g.beginPath(); g.roundRect(tx, ty, tr.w, tr.h, 4); g.fill();
-          if (on) { g.strokeStyle = "#5cb85c"; g.strokeRect(tx + .5, ty + .5, tr.w - 1, tr.h - 1); }
-          K.T(g, t, tx + tr.w / 2, ty + 15, 10, on ? "#7be07b" : "#8a8d90", "center");
-        });
-      }
-      drawConstruction(g, it, st);
-      (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.strokeStyle=m.config.stroke; g.lineWidth=2; g.strokeRect(r.x,r.y,r.w,r.h); } if(m.enabled && m.type==='dropArea' && m.config.enabled!==false) { g.strokeStyle='#78d7ff'; g.setLineDash([4,3]); g.strokeRect(r.x+3,r.y+3,r.w-6,r.h-6); g.setLineDash([]); } });
-      if (!it.members.length) K.T(g, "drop controls or layouts here", r.x + 8, r.y + 30 + NCTLayout.chromeH(it) + 22, 11, "#5a5c5e");
-      if (it === selected && mode === "arrange") {
-        g.fillStyle = "#5cb85c";
-        g.fillRect(r.x + r.w - 4, r.y + r.h - 4, 12, 12);
-      }
-    });
-    items.forEach(function (it) {
-      if (it.layout || !visibleChild(it)) return;
-      if (it.kind === 'emptybox') {
-        g.strokeStyle='#8ab4ff';g.setLineDash([4,4]);g.strokeRect(st.x+it.x,st.y+it.y,it.w,it.h);g.setLineDash([]);
-        K.T(g,'EMPTY BOX',st.x+it.x+8,st.y+it.y+18,10,'#8ab4ff');return;
-      }
-      if (!it.ctl) return;
-      var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
-      (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.fillStyle=m.config.fill; g.fillRect(r.x,r.y,r.w,r.h); } });
-      var PL = it.parent != null ? byId(it.parent) : null;
-      if (PL && PL.layout && PL.layout.fixed) {
-        var bb = bodyOf(PL);
-        g.save(); g.beginPath(); g.rect(st.x + bb.x, st.y + bb.y, bb.w, bb.h); g.clip();
-        it.ctl.draw(g, r);
-        g.restore();
-      } else it.ctl.draw(g, r);
-      (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.strokeStyle=m.config.stroke; g.lineWidth=2; g.strokeRect(r.x,r.y,r.w,r.h); } if(m.enabled && m.type==='dropArea' && m.config.enabled!==false) { g.strokeStyle='#78d7ff'; g.setLineDash([4,3]); g.strokeRect(r.x+3,r.y+3,r.w-6,r.h-6); g.setLineDash([]); } });
-      if (it === selected) {
-        g.strokeStyle = "#5cb85c"; g.lineWidth = 1.5;
-        g.strokeRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
-        if (mode === "arrange") {
-          g.fillStyle = "#5cb85c";
-          g.fillRect(r.x + r.w - 4, r.y + r.h - 4, 12, 12);
-        }
-      }
-    });
-    if (showCfg && mode === "arrange" && selected) drawPerim(g, selected);
-    if (dropPreview) {
-      var db = bodyOf(dropPreview.target);
-      g.fillStyle = "rgba(95, 214, 135, 0.13)"; g.fillRect(st.x+db.x, st.y+db.y, db.w, db.h);
-      g.strokeStyle = "#8cffae"; g.lineWidth = 2; g.setLineDash([7,4]);
-      g.strokeRect(st.x+db.x, st.y+db.y, db.w, db.h); g.setLineDash([]);
-      if (dropPreview.slot) {
-        var ds = dropPreview.slot;
-        g.fillStyle = "rgba(117, 232, 158, 0.22)"; g.fillRect(st.x+ds.x, st.y+ds.y, ds.w, ds.h);
-        g.strokeStyle = "#b8ffd0"; g.strokeRect(st.x+ds.x, st.y+ds.y, ds.w, ds.h);
-      }
-      K.T(g, dropPreview.slot ? "RELEASE TO ADD" : "ADD TO LAYOUT · OUTSIDE VISIBLE SLOTS", st.x+db.x+8, st.y+db.y+16, 10, "#c6ffdb", "left", true);
-    }
-    if (mode === "arrange" && selected && selected.layout && visibleChild(selected)) {
-      resizeHandles(selected).forEach(function (h) {
-        g.fillStyle = "#b8ffd0"; g.fillRect(h[1]-5,h[2]-5,10,10);
-        g.strokeStyle = "#1b6334"; g.lineWidth = 1; g.strokeRect(h[1]-5.5,h[2]-5.5,11,11);
-      });
-    }
-    // stage resize handle
-    g.fillStyle = "#3a3c3f";
-    g.fillRect(st.x + st.w - 10, st.y + st.h - 10, 10, 10);
-    // status
-    var over = items.some(function (it) {
-      if (!visibleChild(it)) return false;
-      return it.x + it.w > st.w + 1 || it.y + it.h > st.h + 1;
-    });
-    document.getElementById("status").textContent =
-      pick.profile.id + " " + pick.orientation + " · " + pick.profile.columns + " cols · " +
-      items.length + " controls · " + (over ? "OVERFLOW" : "layout ok");
+    NCTBuilderCanvasRenderer.draw({ canvas: canvas, DPR: DPR, g: g, items: items,
+      selected: selected, mode: mode, showCfg: showCfg, dropPreview: dropPreview, K: K,
+      stageRect: stageRect, device: device, visibleChild: visibleChild, treeAncestors: treeAncestors,
+      layoutSummary: layoutSummary, drawConstruction: drawConstruction, byId: byId, bodyOf: bodyOf,
+      drawPerim: drawPerim, resizeHandles: resizeHandles });
   }
 
   function toStage(p) {
@@ -1197,7 +959,14 @@
     var layouts = items.filter(function (it) { return it.layout && visibleChild(it); }).sort(function (a,b) { return treeAncestors(a).length - treeAncestors(b).length; });
     for (var i = layouts.length - 1; i >= 0; i--) {
       var L = layouts[i];
-      if (K.contains({ x: stage.x + L.x, y: stage.y + L.y, w: L.w, h: 24 }, p)) return L;
+      if (K.contains({ x: stage.x + L.x, y: stage.y + L.y, w: L.w, h: 24 }, p)) {
+        // Overlay labels must not intercept a child underneath them.
+        var covered = L.layout.type !== "window" && items.some(function(child) {
+          return child !== L && visibleChild(child) && isDescendant(child,L) &&
+            K.contains({x:stage.x+child.x,y:stage.y+child.y,w:child.w,h:child.h},p);
+        });
+        if (!covered) return L;
+      }
     }
     for (var j = items.length - 1; j >= 0; j--) {
       var it = items[j];
@@ -1228,32 +997,8 @@
     if (!geom) return null;
     return NCTLayout.columnIndexAt(geom.tracks,x);
   }
-  // positional drop reference for order-driven layouts: the member id to
-  // insert before (null = end), or undefined for slot/append layouts
-  // (columns family, tabs, window). Matrix cells map to row-major member
-  // order; flow/stack resolve reading order from live member rects.
   function slotRefAt(L, p, excludeId) {
-    if (!L || !L.layout) return undefined;
-    var t = L.layout.type;
-    var mems = memsOf(L).filter(function (m) { return m.id !== excludeId; });
-    if (t === "matrix") {
-      var b = bodyOf(L);
-      var cell = NCTLayout.matrixCellAt(L.layout, b.w, p.x - stage.x - b.x, p.y - stage.y - b.y);
-      if (!cell) return null;
-      var mi = Math.min(cell.index, mems.length);
-      return mi >= mems.length ? null : mems[mi].id;
-    }
-    if (t === "flow") {
-      var fr = mems.map(function (m) { return { x: m.x, y: m.y, w: m.w, h: m.h }; });
-      var fi = NCTLayout.flowRefIndex(fr, p.x - stage.x, p.y - stage.y);
-      return fi >= mems.length ? null : mems[fi].id;
-    }
-    if (t === "stack") {
-      var sr = mems.map(function (m) { return { y: m.y, h: m.h }; });
-      var si = NCTLayout.stackRefIndex(sr, p.y - stage.y);
-      return si >= mems.length ? null : mems[si].id;
-    }
-    return undefined;
+    return NCTBuilderDropTargets.slotRefAt(L, p, excludeId, items, stage);
   }
   // insert a member before a reference member (null = end) in both the item
   // cache and the live document children order.
@@ -1310,7 +1055,79 @@
     return p.x >= stage.x + stage.w - 14 && p.y >= stage.y + stage.h - 14;
   }
 
+  // Context actions operate on document-backed items; splitting wraps the
+  // existing box so its component, descendants and attachments keep their IDs.
+  function splitBox(it, axis) {
+    var parent = it.parent ? byId(it.parent) : null;
+    var rect = {x:it.x, y:it.y, w:it.w, h:it.h}, slot = it.columnSlot;
+    var wrapper = place("stackbox", rect.x, rect.y, rect.w, rect.h, true, {});
+    wrapper.label = "Split Layout Box";
+    wrapper.layout = {type:"split", axis:axis, fixed:true, gap:0};
+    if (parent) { adopt(wrapper, parent, it.id); wrapper.columnSlot = slot; }
+    adopt(it, wrapper);
+    var empty = place("emptybox", rect.x, rect.y, rect.w / 2, rect.h / 2, true, {parent:wrapper.id});
+    relayout(wrapper); selectItem(empty); save(); refreshInspector();
+    return empty;
+  }
+  function insertIntoBox(it, kind) {
+    var def = kindOf(kind);
+    if (!def || def.template || kind === "emptybox") return;
+    if (it.componentId || it.layout) it = splitBox(it, "horizontal");
+    var doc = currentDoc(), cid = 'component-' + it.boxId;
+    doc.addComponent({id:cid,kind:def.kind,label:def.label});
+    doc.attach(it.boxId,cid);
+    it.kind=def.kind; it.label=def.label; it.componentId=cid;
+    it.ctl=def.make ? def.make() : null;
+    if (def.layout) {
+      it.layout=JSON.parse(JSON.stringify(def.layout)); it.members=[];
+      doc.hierarchy.boxes[it.boxId].layout=JSON.parse(JSON.stringify(it.layout));
+    }
+    syncRecordFromItem(it); selectItem(it); save(); refreshInspector();
+  }
+  function neighborInDirection(it, direction) {
+    var parent = it.parent ? byId(it.parent) : null;
+    if (!parent || !parent.members) return null;
+    var x=it.x+it.w/2, y=it.y+it.h/2, best=null, score=Infinity;
+    memsOf(parent).forEach(function(other) {
+      if (other === it || !visibleChild(other)) return;
+      var dx=other.x+other.w/2-x, dy=other.y+other.h/2-y;
+      var primary=direction==='Left'?-dx:direction==='Right'?dx:direction==='Up'?-dy:dy;
+      var cross=(direction==='Left'||direction==='Right')?Math.abs(dy):Math.abs(dx);
+      if (primary <= 0 || cross > primary) return;
+      var distance=primary+cross*2; if(distance<score){score=distance;best=other;}
+    });
+    return best;
+  }
+  function moveBox(it, direction) {
+    var other=neighborInDirection(it,direction), parent=it.parent && byId(it.parent);
+    if (!other || !parent) return;
+    var order=parent.members, a=order.indexOf(it.id), b=order.indexOf(other.id);
+    order[a]=other.id; order[b]=it.id;
+    var hb=currentDoc().hierarchy.boxes[parent.boxId], ca=hb.children.indexOf(it.boxId), cb=hb.children.indexOf(other.boxId);
+    hb.children[ca]=other.boxId; hb.children[cb]=it.boxId;
+    var slot=it.columnSlot; it.columnSlot=other.columnSlot; other.columnSlot=slot;
+    relayout(parent); selectItem(it); save(); refreshInspector();
+  }
+  function expandBox(it) {
+    var parent=it.parent && byId(it.parent), bounds=parent ? bodyOf(parent) : {x:0,y:0,w:stage.w,h:stage.h};
+    var dx=bounds.x-it.x, dy=bounds.y-it.y;
+    if(it.layout) carryMembers(it,dx,dy);
+    it.x=bounds.x; it.y=bounds.y; it.w=bounds.w; it.h=bounds.h;
+    if(it.layout) NCTLayout.relayoutTree(it,{items:items});
+    selectItem(it); save(); refreshInspector();
+  }
+  var boxMenu = NCTBuilderContextMenu.create({
+    kinds:KINDS, expand:expandBox, split:splitBox, insert:insertIntoBox,
+    canMove:function(it,dir){return !!neighborInDirection(it,dir);}, move:moveBox
+  });
+  canvas.addEventListener("contextmenu",function(e){
+    if(mode !== "arrange") return;
+    var r=canvas.getBoundingClientRect(), it=hit({x:e.clientX-r.left,y:e.clientY-r.top});
+    if(!it) { boxMenu.close(); return; }
+    e.preventDefault(); drag=null; selectItem(it); refreshInspector(); boxMenu.open(it,e.clientX,e.clientY);
+  });
   canvas.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0) return;
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
     var r = canvas.getBoundingClientRect(), p = { x: e.clientX - r.left, y: e.clientY - r.top };
     hideFontCombo();
@@ -1357,7 +1174,7 @@
         if (ti2 >= 0) { t.layout.tab = ti2; selectItem(t); relayout(t); save(); refreshInspector(); }
         drag = null; return;
       }
-      if (t) { selectItem(t); drag = {t:"use",it:t,start:p,moved:false}; if (t.ctl && t.ctl.down) { t.ctl.down({ x: stage.x + t.x, y: stage.y + t.y, w: t.w, h: t.h }, p); } refreshInspector(); }
+      if (t) { selectItem(t); drag = {t:"use",it:t,start:p,moved:false}; if (t.ctl && t.ctl.down) { NCTControlPresentation.pointer(t.ctl,"down",{ x: stage.x + t.x, y: stage.y + t.y, w: t.w, h: t.h },t.presentation,p); } refreshInspector(); }
     }
   });
   canvas.addEventListener("pointermove", function (e) {
@@ -1413,7 +1230,7 @@
       save(); refreshInspector();
     } else if (drag.t === "use") {
       if (drag.start && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>6) drag.moved=true;
-      if (drag.it.ctl && drag.it.ctl.move) drag.it.ctl.move({ x: stage.x + drag.it.x, y: stage.y + drag.it.y, w: drag.it.w, h: drag.it.h }, p);
+      if (drag.it.ctl && drag.it.ctl.move) NCTControlPresentation.pointer(drag.it.ctl,"move",{ x: stage.x + drag.it.x, y: stage.y + drag.it.y, w: drag.it.w, h: drag.it.h },drag.it.presentation,p);
     }
   });
   window.addEventListener("pointerup", function (e) {
@@ -1457,67 +1274,71 @@
   // palette: click to place, drag with ghost to drop.
   // Each card shows a thumbnail preview rendered by the control's own draw().
   var pal = document.getElementById("pal"), ghost = document.getElementById("ghost"), gKind = null, gDown = null;
-  var lastGroup = "";
-  var TW = 164; // card content width in css px
-  function thumbH(d) { return Math.max(44, Math.min(96, Math.round(TW * d.dh / d.dw))); }
-  function drawLayoutThumb(c, r, layout) {
-    var t = (layout && layout.type) || "flow";
-    c.setLineDash([4, 3]);
-    c.strokeStyle = "rgba(92,184,92,0.6)"; c.lineWidth = 1;
-    c.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1);
-    c.setLineDash([]);
-    var bx = r.x + 5, by = r.y + 5, bw = r.w - 10, bh = r.h - 10;
-    function block(x, y, w, h) { c.fillStyle = "rgba(92,184,92,0.55)"; c.fillRect(bx + x * bw, by + y * bh, w * bw, h * bh); }
-    var i, j;
-    if (t === "columns") { for (i = 0; i < 3; i++) block(i / 3 + 0.02, 0, 0.29, 1); }
-    else if (t === "masonry") { block(0, 0, 0.3, 0.55); block(0.35, 0, 0.3, 0.35); block(0.7, 0, 0.3, 0.6); block(0, 0.62, 0.3, 0.38); block(0.35, 0.42, 0.3, 0.58); block(0.7, 0.67, 0.3, 0.33); }
-    else if (t === "stagger") { for (j = 0; j < 3; j++) for (i = 0; i < 4; i++) block(i / 4 + (j % 2 ? 0.05 : 0.01), j / 3 + 0.03, 0.2, 0.27); }
-    else if (t === "stack") { block(0, 0, 1, 0.2); block(0, 0.27, 1, 0.2); block(0, 0.54, 1, 0.2); block(0, 0.81, 1, 0.19); }
-    else if (t === "window") { c.fillStyle = "#1e3a1e"; c.fillRect(bx, by, bw, 8); block(0, 0.3, 0.45, 0.65); block(0.55, 0.3, 0.45, 0.65); }
-    else if (t === "tabs") {
-      for (i = 0; i < 4; i++) {
-        c.fillStyle = i === 0 ? "#1e3a1e" : "#202224";
-        var tw = bw / 4; c.fillRect(bx + i * tw + 1, by, tw - 2, 10);
-      }
-      block(0, 0.32, 1, 0.64);
-    }
-    else { block(0, 0, 0.45, 0.28); block(0.5, 0, 0.5, 0.28); block(0, 0.36, 0.3, 0.28); block(0.35, 0.36, 0.65, 0.28); block(0, 0.72, 1, 0.28); }
+  var lastGroup = "", groupHost = null;
+  var sizeParent=document.getElementById("drop-size-parent"), dropSizeKey="nctg-drop-size-parent";
+  try { sizeParent.checked=localStorage.getItem(dropSizeKey)==="true"; } catch(e) { /* default off */ }
+  sizeParent.addEventListener("change",function(){try{localStorage.setItem(dropSizeKey,String(sizeParent.checked));}catch(e){ /* session-only */ }});
+  var drawThumb = NCTPaletteThumbnails.draw;
+  function stockPresentation(d) {
+    if(!d.make)return null;
+    var p=NCTStockComponentConfig.settings(d), control=d.make();
+    return {orientation:p.orientation,labelPosition:p.labelPosition,labelText:p.labelText || '',text:p.text,aspect:p.aspect,options:p.options};
   }
-  function drawThumb(cv, d) {
-    var TH = thumbH(d);
-    cv.width = TW * 2; cv.height = TH * 2;
-    cv.style.height = TH + "px";
-    var c = cv.getContext("2d");
-    c.setTransform(2, 0, 0, 2, 0, 0);
-    c.fillStyle = "#0f0f10"; c.fillRect(0, 0, TW, TH);
-    var pad = 7;
-    var s = Math.min((TW - pad * 2) / d.dw, (TH - pad * 2) / d.dh);
-    var w = Math.max(4, d.dw * s), h = Math.max(4, d.dh * s);
-    var r = { x: (TW - w) / 2, y: (TH - h) / 2, w: w, h: h };
-    try {
-      if (d.make) d.make().draw(c, r);
-      else drawLayoutThumb(c, r, d.layout);
-    } catch (e) { /* leave the well background */ }
+  function configuredDimensions(d) {
+    var dims=NCTStockComponentConfig.dimensions(d), p=stockPresentation(d);
+    if(p && ((d.kind==='fader' && p.orientation==='horizontal') || (d.kind==='trim' && p.orientation==='vertical'))) return {dw:dims.dh,dh:dims.dw};
+    return dims;
   }
   KINDS.forEach(function (d) {
     var grp = d.group || "CONTROL PALETTE";
     if (grp !== lastGroup) {
-      var hh = document.createElement("h2"); hh.textContent = grp; pal.appendChild(hh); lastGroup = grp;
+      groupHost=document.createElement("details");groupHost.className="palette-section";groupHost.open=true;
+      var hh=document.createElement("summary");hh.textContent=grp;groupHost.appendChild(hh);pal.appendChild(groupHost);lastGroup=grp;
     }
     var el = document.createElement("div");
     el.className = "card"; el.innerHTML = "<b></b><canvas class=\"thumb\"></canvas><span></span>";
     el.querySelector("b").textContent = d.label;
     drawThumb(el.querySelector("canvas"), d);
     el.querySelector("span").textContent = d.dw + "×" + d.dh;
-    el.addEventListener("pointerdown", function (e) { gKind = d.kind; gDown = { x: e.clientX, y: e.clientY }; });
-    pal.appendChild(el);
+    if(d.make) {
+      var config=document.createElement('div');config.className='card-config';
+      function refreshThumb(){var dims=configuredDimensions(d);el.querySelector('span').textContent=dims.dw+'×'+dims.dh;drawThumb(el.querySelector('canvas'),Object.assign({},d,dims,{presentation:stockPresentation(d)}));}
+      function row(title,control){var label=document.createElement('label');var caption=document.createElement('span');caption.textContent=title;label.appendChild(caption);label.appendChild(control);config.appendChild(label);}
+      function selectSetting(title,key,values){var sel=document.createElement('select');sel.setAttribute('aria-label',d.label+' '+title);values.forEach(function(v){var opt=document.createElement('option');opt.value=v;opt.textContent=v[0].toUpperCase()+v.slice(1);sel.appendChild(opt);});sel.value=NCTStockComponentConfig.settings(d)[key] || values[0];sel.addEventListener('change',function(){NCTStockComponentConfig.set(d,key,sel.value);refreshThumb();});row(title,sel);}
+      function inputSetting(title,key,fallback,convert){var input=document.createElement('input');input.type='text';input.setAttribute('aria-label',d.label+' '+title);var v=NCTStockComponentConfig.settings(d)[key];input.value=Array.isArray(v)?v.join(', '):(v === undefined ? fallback : v);input.addEventListener('change',function(){var value=convert?convert(input.value):input.value;NCTStockComponentConfig.set(d,key,value);refreshThumb();});row(title,input);}
+      if(d.kind==='fader'||d.kind==='trim') {
+        var toggle=document.createElement('div');toggle.className='orientation';toggle.setAttribute('role','group');toggle.setAttribute('aria-label',d.label+' orientation');
+        ['vertical','horizontal'].forEach(function(value){var button=document.createElement('button');button.type='button';button.textContent=value[0].toUpperCase()+value.slice(1);button.setAttribute('aria-pressed',String(NCTStockComponentConfig.settings(d).orientation===value));button.addEventListener('click',function(){NCTStockComponentConfig.set(d,'orientation',value);Array.prototype.forEach.call(toggle.children,function(b){b.setAttribute('aria-pressed',String(b===button));});refreshThumb();});toggle.appendChild(button);});row('Orientation',toggle);
+      }
+      selectSetting('Label','labelPosition',['none','above','left','right','below']);
+      var sample=d.make();
+      inputSetting('Label text','labelText',sample.label || d.label);
+      if(sample.kind==='text')inputSetting('Text','text',sample.text);
+      if(sample.kind==='image')selectSetting('Aspect','aspect',['16:9','4:3','1:1']);
+      if(sample.kind==='seg')inputSetting('Options','options',sample.options.join(', '),function(v){return v.split(',').map(function(x){return x.trim();}).filter(Boolean).slice(0,16);});
+      config.addEventListener('pointerdown',function(e){e.stopPropagation();});config.addEventListener('click',function(e){e.stopPropagation();});config.addEventListener('contextmenu',function(e){e.stopPropagation();});el.appendChild(config);refreshThumb();
+    }
+    el.addEventListener("pointerdown", function (e) { if(e.button!==0)return; gKind = d.kind; gDown = { x: e.clientX, y: e.clientY }; });
+    el.addEventListener("contextmenu",function(e){e.preventDefault();gKind=null;gDown=null;NCTStockComponentConfig.open(d,e.clientX,e.clientY);});
+    groupHost.appendChild(el);
+  });
+  // Component themes affect both existing canvas controls and palette previews.
+  var themeSelect=document.getElementById("component-theme");
+  themeSelect.value=NCTStudioThemes.get().id;
+  document.documentElement.dataset.theme=themeSelect.value;
+  themeSelect.addEventListener("change",function(){
+    NCTStudioThemes.set(themeSelect.value);
+    document.documentElement.dataset.theme=themeSelect.value;
+    Array.prototype.forEach.call(pal.querySelectorAll(".card"),function(card,i){
+      if(KINDS[i]) drawThumb(card.querySelector("canvas"),Object.assign({},KINDS[i],configuredDimensions(KINDS[i]),{presentation:stockPresentation(KINDS[i])}));
+    });
   });
   // re-render once webfonts arrive so thumb labels use the real typefaces
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(function () {
       var cards = pal.querySelectorAll(".card");
       Array.prototype.forEach.call(cards, function (card, i) {
-        if (KINDS[i]) drawThumb(card.querySelector("canvas"), KINDS[i]);
+        if (KINDS[i]) drawThumb(card.querySelector("canvas"), Object.assign({},KINDS[i],configuredDimensions(KINDS[i]),{presentation:stockPresentation(KINDS[i])}));
       });
     });
   }
@@ -1526,11 +1347,12 @@
     if (Math.hypot(e.clientX - gDown.x, e.clientY - gDown.y) < 6) return;
     var d = KINDS.filter(function (k) { return k.kind === gKind; })[0];
     ghost.style.display = "block";
-    ghost.style.width = d.dw + "px"; ghost.style.height = d.dh + "px";
-    ghost.style.left = (e.clientX - d.dw / 2) + "px"; ghost.style.top = (e.clientY - 20) + "px";
+    var dims=configuredDimensions(d);
+    ghost.style.width = dims.dw + "px"; ghost.style.height = dims.dh + "px";
+    ghost.style.left = (e.clientX - dims.dw / 2) + "px"; ghost.style.top = (e.clientY - 20) + "px";
     var bounds = canvas.getBoundingClientRect();
     dropPreview = e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom
-      ? previewDrop({x:e.clientX-bounds.left,y:e.clientY-bounds.top}, null, d) : null;
+      ? previewDrop({x:e.clientX-bounds.left,y:e.clientY-bounds.top}, null, Object.assign({},d,dims)) : null;
   });
   window.addEventListener("pointerup", function (e) {
     if (gKind && ghost.style.display === "block") {
@@ -1538,7 +1360,8 @@
       if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
         var s = toStage({ x: e.clientX, y: e.clientY });
         var d2 = KINDS.filter(function (k) { return k.kind === gKind; })[0];
-        var it2 = place(gKind, Math.max(0, s.x - d2.dw / 2), Math.max(0, s.y - 20), d2.dw, d2.dh);
+        var dims2=configuredDimensions(d2), preview=dropPreview;
+        var it2 = place(gKind, Math.max(0, s.x - dims2.dw / 2), Math.max(0, s.y - 20), dims2.dw, dims2.dh,false,{presentation:stockPresentation(d2)});
         if (it2) {
           var pt2 = { x: e.clientX - r.left, y: e.clientY - r.top };
           var L2 = layoutAt(pt2, it2);
@@ -1546,6 +1369,18 @@
             var colP = columnAt(L2, pt2);
             if (L2.layout.type === 'columns' || L2.layout.type === 'masonry' || L2.layout.type === 'stagger') it2.columnSlot = colP;
             adopt(it2, L2, slotRefAt(L2, pt2, it2.id));
+          }
+          if(sizeParent.checked) {
+            var bounds=L2 ? bodyOf(L2) : {x:0,y:0,w:stage.w,h:stage.h};
+            if(L2 && preview && preview.target===L2 && preview.slot && /^(columns|masonry|stagger|matrix)$/.test(L2.layout.type)) {
+              bounds={x:preview.slot.x,y:bounds.y,w:preview.slot.w,h:bounds.h};
+              if(L2.layout.type==='matrix') bounds=preview.slot;
+            }
+            var dx=bounds.x-it2.x,dy=bounds.y-it2.y;
+            if(it2.layout)carryMembers(it2,dx,dy);
+            it2.x=bounds.x;it2.y=bounds.y;it2.w=bounds.w;it2.h=bounds.h;
+            if(it2.layout) NCTLayout.relayoutTree(it2,{items:items});
+            save();refreshInspector();
           }
         }
       }
@@ -1558,7 +1393,8 @@
     var idx = Array.prototype.indexOf.call(pal.querySelectorAll(".card"), card);
     var d = KINDS[idx];
     cascade = (cascade + 1) % 10;
-    place(d.kind, 24 + cascade * 20, 24 + cascade * 20, d.dw, d.dh);
+    var dims=configuredDimensions(d);
+    place(d.kind, 24 + cascade * 20, 24 + cascade * 20, dims.dw, dims.dh,false,{presentation:stockPresentation(d)});
   });
 
   /* ---- our own slider: inset well, accent fill, fader-cap thumb ---- */
@@ -1937,7 +1773,7 @@
         { text: it.ctl && it.ctl.text, aspect: it.ctl && it.ctl.aspect,
           font: it.ctl && it.ctl.font, fontSize: it.ctl && it.ctl.fontSize,
           opts: it.ctl && it.ctl.options, rows: it.ctl && it.ctl.rows, steps: it.ctl && it.ctl.steps,
-          min: it.ctl && it.ctl.min, max: it.ctl && it.ctl.max });
+          min: it.ctl && it.ctl.min, max: it.ctl && it.ctl.max, presentation:it.presentation });
       if (it.parent) { var L = byId(it.parent); if (L && L.members) adopt(c, L); }
     }],
       ["Delete", function () { deleteItem(it); }],
@@ -2047,8 +1883,7 @@
   });
 
   function setupModulePalette() {
-    var panel=document.getElementById('module-controls'), title=document.createElement('div');
-    title.textContent='MODULE ATTACHMENTS'; title.style.cssText='font-size:10px;letter-spacing:.15em;color:#8a8d90;margin-bottom:4px'; panel.appendChild(title);
+    var panel=document.getElementById('module-controls');
     Object.keys(NCTModules.definitions).forEach(function(type){
       var button=document.createElement('button');button.textContent=NCTModules.definitions[type].label;
       button.style.cssText='display:inline-block;margin:2px;background:#323335;color:#d8e2e7;border:1px solid #080909;border-radius:4px;padding:4px;cursor:grab;font-size:10px';

@@ -1,0 +1,12 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const context={};vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/control-presentation.js','utf8'),context);
+const p=context.NCTControlPresentation;
+let received;
+const ctl={kind:'fader',move(r,point){received={r,point};}};
+p.pointer(ctl,'move',{x:10,y:20,w:200,h:60},{orientation:'horizontal',labelPosition:'left'},{x:80,y:50});
+assert.equal(received.r.w,60);assert.equal(received.r.h,184);
+assert.equal(received.point.x,30);assert.equal(received.point.y,130);
+const text={kind:'text',text:''};p.apply(text,{text:'Heading'});assert.equal(text.text,'Heading');
+const image={kind:'image',aspect:'16:9'};p.apply(image,{aspect:'1:1'});assert.equal(image.aspect,'1:1');
+const seg={kind:'seg',options:[]};p.apply(seg,{options:['A','B']});assert.equal(seg.options.join(','),'A,B');
+console.log('Control presentation checks passed');

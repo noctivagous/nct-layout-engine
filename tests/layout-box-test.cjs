@@ -5,7 +5,7 @@ for(const name of ['layout-box.js','layout.js'])vm.runInNewContext(fs.readFileSy
 const item={id:2,x:0,y:0,w:20,h:30};const box=c.NCTLayoutBox.create('box-id',item,2);c.NCTLayoutBox.bind(item,box);
 item.x=7; assert.equal(box.rect.x,7);box.rect.h=40;assert.equal(item.h,40);
 const root={id:1,x:10,y:20,w:200,h:100,layout:{type:'stack',gap:8},members:[2]};
-c.NCTLayout.relayoutTree(root,{items:[root,item]});assert.equal(box.rect.x,18);assert.equal(box.rect.y,50);assert.equal(item.w,184);
+c.NCTLayout.relayoutTree(root,{items:[root,item]});assert.equal(box.rect.x,18);assert.equal(box.rect.y,28);assert.equal(item.w,184);
 assert.throws(()=>c.NCTLayoutBox.bind({id:3},box));const unbound=c.NCTLayoutBox.detach(item);assert.equal(unbound.componentId,null);assert.equal(item.x,18);
 console.log('LayoutBox ownership checks passed');
 const doc=c.NCTLayoutBox.documentModel();

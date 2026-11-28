@@ -1,5 +1,5 @@
 extends RefCounted
-## Geometry container. Attachments position a box edge on another box edge.
+## Geometry container. Attachments position an edge or fractional point on a guideline or edge.
 ## Coordinates are in the same space as bounds. The host applies clip_rect.
 
 var bounds: Rect2
@@ -76,6 +76,9 @@ func layout() -> Dictionary:
 			if edge not in vertical and edge not in horizontal:
 				warnings.append("%s: invalid edge %s" % [id, edge])
 				continue
+			if a.has("source_fraction") and (typeof(a["source_fraction"]) not in [TYPE_INT, TYPE_FLOAT] or not is_finite(float(a["source_fraction"]))):
+				warnings.append("%s: invalid source fraction" % id)
+				continue
 			if line != "":
 				if not guidelines.get(axis, {}).has(line):
 					warnings.append("%s: missing guideline %s" % [id, line])
@@ -145,7 +148,7 @@ func layout() -> Dictionary:
 				var line := str(a.get("guideline", ""))
 				var value: float = float(guidelines["v" if axis == "x" else "h"][line]) if line != "" else edge_value(boxes[a["target"]], a["target_edge"])
 				value += float(a.get("offset", 0.0))
-				var factor: float = 0.0 if a["edge"] == names[0] else (1.0 if a["edge"] == names[1] else 0.5)
+				var factor: float = float(a["source_fraction"]) if a.has("source_fraction") else (0.0 if a["edge"] == names[0] else (1.0 if a["edge"] == names[1] else 0.5))
 				constraints.append({"value": value, "factor": factor, "hard": bool(a.get("hard", false))})
 			var length: float = clampf(preferred, minimum, maximum)
 			var origin: float = rect.position.x if axis == "x" else rect.position.y

@@ -9,6 +9,9 @@ var NCTLayout = (function () {
     }).filter(Boolean);
   }
   function chromeH(L) { return (L.layout && L.layout.type === "tabs") ? 26 : 0; }
+  // Scaffold labels are editor overlays; only actual window and tab chrome
+  // consumes content space. The 8px inset is ordinary layout padding.
+  function contentTop(L) { return L.layout && L.layout.type === "window" ? 30 : 8 + chromeH(L); }
   // per-track weights for columns boxes (edited by gutter-divider drags).
   // Returns the validated array or null (→ equal tracks).
   function weights(p, cols) {
@@ -25,13 +28,13 @@ var NCTLayout = (function () {
     p.weights = w.every(function (x) { return isFinite(x) && x > 0; }) ? w : null;
   }
   function bodyOf(L) {
-    var top = 30 + chromeH(L);
+    var top = contentTop(L);
     return { x: L.x + 8, y: L.y + top, w: Math.max(40, L.w - 16), h: Math.max(40, L.h - top - 8) };
   }
   function tabRect(L, i) {
     var tabs = L.layout.tabs, n = Math.max(1, tabs.length);
     var w = (L.w - 16) / n;
-    return { x: L.x + 8 + i * w + 1, y: L.y + 31, w: w - 2, h: 22 };
+    return { x: L.x + 8 + i * w + 1, y: L.y + 8, w: w - 2, h: 22 };
   }
   function tabIndexAt(L, lx, ly) {
     var tabs = L.layout.tabs;
@@ -44,6 +47,7 @@ var NCTLayout = (function () {
   function closeRect(L) { return { x: L.x + L.w - 26, y: L.y + 3, w: 18, h: 18 }; }
   function summary(L) {
     var p = L.layout, n = (L.members || []).length;
+    if (p.type === "split") return "split · " + p.axis;
     if (p.type === "matrix") return "matrix · " + p.columns + "×" + p.rows + " · " + (p.mode || "scale");
     if (p.type === "flow") return "flow · " + p.align + " · " + n;
     if (p.type === "masonry") return "masonry · " + p.columns + "col · " + n;
@@ -118,12 +122,22 @@ var NCTLayout = (function () {
       if (!p.fixed) {
         if (p.type === "matrix") {
           var mg0 = matrixGeom(p, body.w);
-          L.h = 30 + chromeH(L) + mg0.rows * mg0.cell + (p.gap || 0) * (mg0.rows - 1) + 8;
-        } else L.h = 64 + chromeH(L);
+          L.h = contentTop(L) + mg0.rows * mg0.cell + (p.gap || 0) * (mg0.rows - 1) + 8;
+        } else L.h = contentTop(L) + 34;
       }
       return;
     }
-    if (p.type === "flow") {
+    if (p.type === "split") {
+      mems.forEach(function (m, i) {
+        var horizontal = p.axis === "horizontal", count = Math.max(2, mems.length);
+        m.x = body.x + (horizontal ? body.w * i / count : 0);
+        m.y = body.y + (horizontal ? 0 : body.h * i / count);
+        m.w = horizontal ? body.w / count : body.w;
+        m.h = horizontal ? body.h : body.h / count;
+        m._mhidden = false;
+      });
+      content = body.h;
+    } else if (p.type === "flow") {
       var fl = NCT.FlowScaffold.make_flow("F", p.gutter, p.gap, p.align);
       var bs = fl.layout_children(body, mems.map(function (m) { return { x: m.w, y: m.h }; }));
       bs.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; });
@@ -209,7 +223,7 @@ var NCTLayout = (function () {
       });
       content = yy - body.y;
     }
-    if (!p.fixed) L.h = 30 + chromeH(L) + content + 8;
+    if (!p.fixed) L.h = contentTop(L) + content + 8;
     if (env) { if (env.save) env.save(); if (env.refresh) env.refresh(); }
   }
   // Reflow descendants after their parent allocates them, then repeat when a
@@ -279,7 +293,7 @@ var NCTLayout = (function () {
     return rects.length;
   }
   return { columnIndexAt:columnIndexAt, matrixCellAt:matrixCellAt, flowRefIndex:flowRefIndex, stackRefIndex:stackRefIndex,
-    resizedRect: resizedRect, relayoutTree: relayoutTree, membersOf: membersOf, bodyOf: bodyOf, chromeH: chromeH, tabRect: tabRect,
+    resizedRect: resizedRect, relayoutTree: relayoutTree, membersOf: membersOf, bodyOf: bodyOf, chromeH: chromeH, contentTop: contentTop, tabRect: tabRect,
     tabIndexAt: tabIndexAt, closeRect: closeRect, summary: summary, relayout: relayout,
     weights: weights, syncWeights: syncWeights, matrixGeom: matrixGeom };
 })();

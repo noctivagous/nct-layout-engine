@@ -430,7 +430,7 @@ namespace NCT {
   }
 
   export type BoxEdge = "left" | "right" | "centerX" | "top" | "bottom" | "centerY";
-  export interface Attachment { edge: BoxEdge; target?: string; target_edge?: BoxEdge; guideline?: string; offset?: number; priority?: number; hard?: boolean }
+  export interface Attachment { edge: BoxEdge; target?: string; target_edge?: BoxEdge; guideline?: string; offset?: number; priority?: number; hard?: boolean; source_fraction?: number }
   export interface SizeRules { min_x?: number; max_x?: number; preferred_x?: number; min_y?: number; max_y?: number; preferred_y?: number }
   export interface ContainerItem { id: string; rect: Rect; attachments: Attachment[]; sizing: SizeRules }
   export type ContainerResult =
@@ -474,6 +474,8 @@ namespace NCT {
         for (const a of item.attachments) {
           const axis = xEdges.includes(a.edge) ? "v" : "h";
           if (!xEdges.includes(a.edge) && !yEdges.includes(a.edge)) { warnings.push(`${item.id}: invalid edge ${a.edge}`); continue; }
+          // edge selects the axis; source_fraction overrides its usual 0/0.5/1 position.
+          if (a.source_fraction !== undefined && !Number.isFinite(a.source_fraction)) { warnings.push(`${item.id}: invalid source fraction`); continue; }
           if (a.guideline) {
             if (!Object.prototype.hasOwnProperty.call(this.guidelines[axis], a.guideline)) { warnings.push(`${item.id}: missing guideline ${a.guideline}`); continue; }
           } else {
@@ -520,7 +522,7 @@ namespace NCT {
             return {ok:false, error:`${id}: invalid ${axis} sizing`, warnings};
           const constraints = valid.get(id)!.map((a, i) => ({a, i})).filter(({a}) => names.includes(a.edge))
             .sort((l, r) => Number(!!r.a.hard) - Number(!!l.a.hard) || (r.a.priority ?? 0) - (l.a.priority ?? 0) || l.i - r.i)
-            .map(({a}) => ({factor:a.edge === names[0] ? 0 : a.edge === names[1] ? 1 : 0.5,
+            .map(({a}) => ({factor:a.source_fraction ?? (a.edge === names[0] ? 0 : a.edge === names[1] ? 1 : 0.5),
               value:(a.guideline ? this.guidelines[axis === "x" ? "v" : "h"][a.guideline] : LayoutContainer.edge(boxes[a.target!], a.target_edge!)) + (a.offset ?? 0), hard:!!a.hard}));
           let length = Math.max(min, Math.min(max, preferred)), origin = rect[axis];
           if (constraints.length) {

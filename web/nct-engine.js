@@ -535,6 +535,11 @@ var NCT;
                         warnings.push(`${item.id}: invalid edge ${a.edge}`);
                         continue;
                     }
+                    // edge selects the axis; source_fraction overrides its usual 0/0.5/1 position.
+                    if (a.source_fraction !== undefined && !Number.isFinite(a.source_fraction)) {
+                        warnings.push(`${item.id}: invalid source fraction`);
+                        continue;
+                    }
                     if (a.guideline) {
                         if (!Object.prototype.hasOwnProperty.call(this.guidelines[axis], a.guideline)) {
                             warnings.push(`${item.id}: missing guideline ${a.guideline}`);
@@ -598,7 +603,7 @@ var NCT;
                         return { ok: false, error: `${id}: invalid ${axis} sizing`, warnings };
                     const constraints = valid.get(id).map((a, i) => ({ a, i })).filter(({ a }) => names.includes(a.edge))
                         .sort((l, r) => Number(!!r.a.hard) - Number(!!l.a.hard) || (r.a.priority ?? 0) - (l.a.priority ?? 0) || l.i - r.i)
-                        .map(({ a }) => ({ factor: a.edge === names[0] ? 0 : a.edge === names[1] ? 1 : 0.5,
+                        .map(({ a }) => ({ factor: a.source_fraction ?? (a.edge === names[0] ? 0 : a.edge === names[1] ? 1 : 0.5),
                         value: (a.guideline ? this.guidelines[axis === "x" ? "v" : "h"][a.guideline] : LayoutContainer.edge(boxes[a.target], a.target_edge)) + (a.offset ?? 0), hard: !!a.hard }));
                     let length = Math.max(min, Math.min(max, preferred)), origin = rect[axis];
                     if (constraints.length) {

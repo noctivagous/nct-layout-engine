@@ -1,0 +1,62 @@
+/* Builder theme tokens, adapted from the root gallery's pro-dark system.
+   Canvas controls use corresponding tokens in studio-themes.js. */
+:root {
+  --ui-base:#121214; --ui-sidebar-base:#111214; --ui-panel:#242528;
+  --ui-panel-top:#303236; --ui-panel-bottom:#1e1f21; --ui-well:#0f0f10;
+  --ui-border:#0a0a0b; --ui-border-raised:#44484d;
+  --ui-text:#d8d9da; --ui-text-muted:#9aa0a6; --ui-text-strong:#f0f2f4;
+  --ui-accent:#4a8af4; --ui-accent-dark:#224ea0; --ui-accent-text:#d9e8ff;
+  --ui-panel-fill:linear-gradient(180deg,var(--ui-panel-top),var(--ui-panel-bottom));
+  --ui-button-fill:linear-gradient(180deg,#3a3b3e,#242528);
+  --ui-accent-fill:linear-gradient(180deg,#4a8af4,#2f66c6 55%,#224ea0);
+  --ui-header-fill:linear-gradient(180deg,#343638,#222427);
+  --ui-raised-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(0,0,0,.55);
+  --ui-well-shadow:inset 0 1px 3px rgba(0,0,0,.85),0 1px 0 rgba(255,255,255,.04);
+  --ui-focus-shadow:0 0 0 2px rgba(74,138,244,.28);
+}
+:root[data-theme="flat"] {
+  --ui-base:#15191e; --ui-sidebar-base:#1a1f25; --ui-panel:#272d34;
+  --ui-panel-top:#30363e; --ui-panel-bottom:#30363e; --ui-well:#171b20;
+  --ui-border:#11161b; --ui-border-raised:#5b646e;
+  --ui-text:#e0e4e8; --ui-text-muted:#aab4be; --ui-text-strong:#f5f7f9;
+  --ui-accent:#6ba8ff; --ui-accent-dark:#315d93; --ui-accent-text:#f0f6ff;
+  --ui-panel-fill:var(--ui-panel); --ui-button-fill:#39414a; --ui-accent-fill:#315d93;
+  --ui-header-fill:#30363e; --ui-raised-shadow:none; --ui-well-shadow:none;
+  --ui-focus-shadow:0 0 0 2px rgba(107,168,255,.45);
+}
+html,body { background:var(--ui-base);color:var(--ui-text);accent-color:var(--ui-accent); }
+#bar { background:var(--ui-panel-fill);border-color:var(--ui-border);box-shadow:var(--ui-raised-shadow); }
+#bar h1 { color:var(--ui-text-strong);font-family:var(--sidebar-font-heading); }
+#bar button,#bar select,#sidebar #canvas-controls button,#sidebar #module-controls button,#insp button,.stock-dialog button {
+  background:var(--ui-button-fill);border-color:var(--ui-border);color:var(--ui-text);box-shadow:var(--ui-raised-shadow);
+}
+#bar button.on {background:var(--ui-accent-fill);color:var(--ui-accent-text);border-color:var(--ui-accent-dark);}
+#bar button:hover,#sidebar #canvas-controls button:hover,#sidebar #module-controls button:hover,#insp button:hover {border-color:var(--ui-border-raised);color:var(--ui-text-strong);}
+#bar button:focus-visible,#sidebar :focus-visible,#insp :focus-visible,.box-context-menu :focus-visible,.stock-dialog :focus-visible {outline:none;box-shadow:var(--ui-focus-shadow);}
+#status,.theme-control,.seglabel {color:var(--ui-text-muted);}
+#sidebar {--sidebar-base:var(--ui-sidebar-base);}
+#sidebar #canvas-controls input,#sidebar #canvas-controls select,#sidebar .card-config input,#sidebar .card-config select,#insp input,#insp select,.stock-dialog input {
+  background:var(--ui-well);border-color:var(--ui-border);box-shadow:var(--ui-well-shadow);color:var(--ui-text);
+}
+#sidebar .card-config button {background:var(--ui-button-fill);border-color:var(--ui-border-raised);box-shadow:var(--ui-raised-shadow);}
+#sidebar .card-config button[aria-pressed="true"] {background:var(--ui-accent-fill);border-color:var(--ui-accent);color:var(--ui-accent-text);}
+#insp {background:var(--ui-panel-bottom);border-color:var(--ui-border);color:var(--ui-text);}
+#insp h2,.hint {color:var(--ui-text-muted);}
+.acc {background:var(--ui-panel);border-color:var(--ui-border);}
+.acc-h {background:var(--ui-header-fill);color:var(--ui-text-muted);box-shadow:var(--ui-raised-shadow);}
+.acc-h:hover {color:var(--ui-text-strong);}
+.acc-b {background:var(--ui-base);}
+#insp .inspector-subsection {background:var(--ui-panel);border-color:var(--ui-border-raised);}
+#insp .inspector-subsection>summary {background:var(--ui-header-fill);color:var(--ui-text);}
+#insp .inspector-subsection>summary:hover {background:var(--ui-panel-top);color:var(--ui-text-strong);}
+.treebox {background:var(--ui-well);border-color:var(--ui-border);box-shadow:var(--ui-well-shadow);}
+.tnode {color:var(--ui-text);}.tnode:hover {background:color-mix(in srgb,var(--ui-accent),transparent 82%);}
+.tnode.sel {background:color-mix(in srgb,var(--ui-accent),transparent 74%);color:var(--ui-text-strong);box-shadow:inset 0 0 0 1px var(--ui-accent);}
+.nct-slider {background:var(--ui-well);border-color:var(--ui-border);box-shadow:var(--ui-well-shadow);}
+.nct-fill {background:var(--ui-accent-fill);box-shadow:var(--ui-raised-shadow);}
+.nct-thumb {background:var(--ui-button-fill);border-color:var(--ui-border-raised);box-shadow:var(--ui-raised-shadow);}
+.box-context-menu,.stock-menu,.stock-dialog,#presetMenu {background:var(--ui-panel);color:var(--ui-text);border-color:var(--ui-border-raised);}
+.box-context-menu button,.box-context-menu summary,.stock-menu button {color:var(--ui-text);}
+.box-context-menu button:hover,.box-context-menu summary:hover,.stock-menu button:hover {background:var(--ui-accent-dark);color:var(--ui-text-strong);}
+:root[data-theme="flat"] #sidebar>details>summary,:root[data-theme="flat"] .palette-section .card {background:var(--sidebar-3);box-shadow:none;}
+:root[data-theme="flat"] .card canvas.thumb {box-shadow:none;}
