@@ -1,0 +1,18 @@
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+const ctx={};
+vm.runInNewContext(fs.readFileSync(__dirname+'/../web/nct-engine.js','utf8'),ctx);
+vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/attachments.js','utf8'),ctx);
+const A=ctx.NCTAttachments;
+const title={id:1,x:10,y:10,w:100,h:30}, image={id:2,x:10,y:48,w:100,h:60};
+const items=[title,image];
+const near=A.candidates(items,image,16);
+assert.ok(near.some(a=>a.edge==='top' && a.target_edge==='bottom' && a.offset===8));
+assert.equal(A.attach(items,image,{edge:'top',target:1,target_edge:'bottom',offset:8}).ok,true);
+assert.equal(A.attach(items,image,{edge:'left',target:1,target_edge:'left',offset:0}).ok,true);
+title.x=25; title.y=40;
+let out=A.resolve(items); assert.equal(out.ok,true); assert.equal(out.boxes['2'].x,25); assert.equal(out.boxes['2'].y,78);
+assert.equal(A.attach(items,title,{edge:'top',target:2,target_edge:'bottom',offset:0}).ok,false);
+image.x=40; image.y=95; A.updateOffsets(items,image);
+out=A.resolve(items); assert.equal(out.boxes['2'].x,40); assert.equal(out.boxes['2'].y,95);
+image.parent=99; assert.equal(A.attach(items,image,{edge:'top',target:1,target_edge:'bottom',offset:0}).ok,false);
+console.log('Independent attachment checks passed');

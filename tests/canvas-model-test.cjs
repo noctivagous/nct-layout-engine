@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const context={};
+vm.runInNewContext(fs.readFileSync(__dirname+'/../web/nct-engine.js','utf8'),context);
+vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/canvas-model.js','utf8')+'\nthis.CanvasContainer=CanvasContainer;this.CanvasContainerLayoutScaffold=CanvasContainerLayoutScaffold;this.LayoutScaffold=LayoutScaffold;',context);
+const canvas=new context.CanvasContainer({id:'canvas-1',type:'webpage',baseLayoutScaffold:{type:'flow',gap:8}});
+assert.ok(canvas.baseLayoutScaffold instanceof context.LayoutScaffold);
+assert.equal(canvas.exportTarget,null);
+const saved=JSON.parse(JSON.stringify(canvas));
+assert.equal(saved.baseLayoutScaffold.type,'flow');
+assert.equal(new context.CanvasContainer(saved).baseLayoutScaffold.config.gap,8);
+console.log('Canvas model serialization checks passed');

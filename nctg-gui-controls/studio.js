@@ -159,6 +159,13 @@ var Studio = (function () {
     var sel = multi ? options.map(function (_, i) { return i === 0; }) : 1;
     return {
       kind: "seg", get: function () { return sel; },
+      get options() { return options.slice(); },
+      set options(o) {
+        if (!Array.isArray(o) || !o.length) return;
+        options = o.slice(0, 16);
+        if (multi) sel = options.map(function (_, i) { return !!sel[i]; });
+        else sel = Math.max(0, Math.min(options.length - 1, sel | 0));
+      },
       draw: function (g, r) {
         var bw = r.w / options.length;
         options.forEach(function (o, i) {
@@ -209,6 +216,14 @@ var Studio = (function () {
     var names = ["KCK", "SNR", "CLP", "HAT", "OPN", "TOM", "PRC", "FX"];
     return {
       kind: "tr", get head() { return head; },
+      get rows() { return rows; }, get steps() { return steps; },
+      setDims: function (nr, ns) {
+        nr = Math.max(1, Math.min(8, Math.round(nr))); ns = Math.max(4, Math.min(32, Math.round(ns)));
+        var ng = [], rr, cc;
+        for (rr = 0; rr < nr; rr++) { ng.push([]); for (cc = 0; cc < ns; cc++) ng[rr].push(grid[rr] && grid[rr][cc] ? 1 : 0); }
+        grid = ng; rows = nr; steps = ns;
+        if (head >= ns) head = 0;
+      },
       tick: function (dt) { acc += dt; if (acc > 0.16) { acc = 0; head = (head + 1) % steps; } },
       draw: function (g, r) {
         var lw = 44, cw = (r.w - lw) / steps, ch = Math.min(22, (r.h - 14) / rows);
@@ -353,6 +368,12 @@ var Studio = (function () {
     var v = (min + max) / 2, sy = 0, sv = v;
     return {
       kind: "scrub", get: function () { return v; },
+      get min() { return min; }, get max() { return max; },
+      setRange: function (a, b) {
+        a = +a; b = +b;
+        if (!isFinite(a) || !isFinite(b) || b - a < 1) return;
+        min = a; max = b; v = Math.max(a, Math.min(b, v));
+      },
       draw: function (g, r) {
         g.fillStyle = "#0f0f10";
         g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 4); g.fill();
@@ -395,14 +416,16 @@ var Studio = (function () {
   }
 
   /* ---- text block: headline or wrapped body ---- */
-  function TextBlock(text, headline) {
-    var str = text;
+  function TextBlock(text, headline, font, size) {
+    var str = text, ff = font || "Georgia, serif", fs = size || (headline ? 26 : 14);
     return {
       kind: "text", get text() { return str; }, set text(t) { str = t; },
+      get font() { return ff; }, set font(f) { ff = f || "Georgia, serif"; },
+      get fontSize() { return fs; }, set fontSize(s) { fs = Math.max(8, Math.min(72, s || 14)); },
       draw: function (g, r) {
-        var px = headline ? 26 : 14;
+        var px = fs;
         g.fillStyle = headline ? "#f0f1f2" : "#c9cbcd";
-        g.font = (headline ? "700 " : "") + px + 'px Georgia, serif';
+        g.font = (headline ? "700 " : "") + px + "px " + ff;
         g.textAlign = "left"; g.textBaseline = "alphabetic";
         var words = str.split(" "), line = "", y = r.y + px + 2, lh = px * 1.35;
         words.forEach(function (w, i) {

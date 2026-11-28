@@ -380,3 +380,13 @@ Provide `guidelines` as `{from,to}` endpoint pairs in host coordinates. Set
 corners and guideline endpoints; it does not draw visual AABBs. Adapter
 `hit_test(id, host_point)` returns a hit and diagnostic for singular matrices.
 This is an explicit host-coordinate query; callers still own event dispatch.
+
+## Independent box hierarchy
+
+`web/box-hierarchy.js` and `godot/box_hierarchy.gd` provide a reusable
+box hierarchy with optional externally owned component IDs, single-attachment
+checks, reparenting, and cycle prevention. The web version can serialize and
+restore its hierarchy; Godot currently exposes a snapshot but not restoration.
+This model is not yet integrated with the builder's saved canvas tree or its
+scaffold placement: the builder still creates a box alongside each item. Empty
+boxes and separate component attachment are not yet available in its UI.
