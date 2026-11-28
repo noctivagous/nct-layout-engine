@@ -77,6 +77,7 @@
     NCTLayoutBox.bind(it, proxy);
     it.box = proxy;
     it.boxId = boxId;
+    Object.defineProperty(it,'columnSlot',{configurable:true,enumerable:true,get:function(){return hb.columnSlot;},set:function(value){if(value == null) delete hb.columnSlot; else hb.columnSlot=value;}});
     return it;
   }
   // component records live in the document, separate from boxes. The runtime
@@ -1053,6 +1054,14 @@
     }
     if (dst.members.indexOf(item.id) < 0) dst.members.push(item.id);
     item.parent = dst.id;
+    item.columnSlot = columnAt(target,p);
+    // order-driven layouts resolve the same member position on the copies
+    var pref = slotRefAt(target, p, dragged ? dragged.id : -1);
+    if (pref !== undefined) {
+      var cpm = dst.members.filter(function (id) { return id !== item.id; });
+      var pai = (pref == null || cpm.indexOf(pref) < 0) ? cpm.length : cpm.indexOf(pref);
+      cpm.splice(pai, 0, item.id); dst.members = cpm;
+    }
     item._mhidden = false;
     item.tabPage = dst.layout.type === "tabs" ? (dst.layout.tab || 0) : 0;
     if (!dragged) copies.push(item);
@@ -1213,6 +1222,54 @@
     }
     return false;
   }
+  function columnAt(L, p) {
+    if (!L || !L.layout || (L.layout.type !== 'columns' && L.layout.type !== 'masonry' && L.layout.type !== 'stagger')) return null;
+    var geom=trackGeom(L), x=p.x-stage.x;
+    if (!geom) return null;
+    return NCTLayout.columnIndexAt(geom.tracks,x);
+  }
+  // positional drop reference for order-driven layouts: the member id to
+  // insert before (null = end), or undefined for slot/append layouts
+  // (columns family, tabs, window). Matrix cells map to row-major member
+  // order; flow/stack resolve reading order from live member rects.
+  function slotRefAt(L, p, excludeId) {
+    if (!L || !L.layout) return undefined;
+    var t = L.layout.type;
+    var mems = memsOf(L).filter(function (m) { return m.id !== excludeId; });
+    if (t === "matrix") {
+      var b = bodyOf(L);
+      var cell = NCTLayout.matrixCellAt(L.layout, b.w, p.x - stage.x - b.x, p.y - stage.y - b.y);
+      if (!cell) return null;
+      var mi = Math.min(cell.index, mems.length);
+      return mi >= mems.length ? null : mems[mi].id;
+    }
+    if (t === "flow") {
+      var fr = mems.map(function (m) { return { x: m.x, y: m.y, w: m.w, h: m.h }; });
+      var fi = NCTLayout.flowRefIndex(fr, p.x - stage.x, p.y - stage.y);
+      return fi >= mems.length ? null : mems[fi].id;
+    }
+    if (t === "stack") {
+      var sr = mems.map(function (m) { return { y: m.y, h: m.h }; });
+      var si = NCTLayout.stackRefIndex(sr, p.y - stage.y);
+      return si >= mems.length ? null : mems[si].id;
+    }
+    return undefined;
+  }
+  // insert a member before a reference member (null = end) in both the item
+  // cache and the live document children order.
+  function setMemberBefore(L, it, refId) {
+    if (!L || !L.members) return;
+    var mems = L.members.filter(function (id) { return id !== it.id; });
+    var at = (refId == null || mems.indexOf(refId) < 0) ? mems.length : mems.indexOf(refId);
+    mems.splice(at, 0, it.id); L.members = mems;
+    var hb = currentDoc().hierarchy.boxes[L.boxId];
+    if (hb) {
+      var refBox = refId == null ? null : (byId(refId) || {}).boxId || null;
+      var ch = hb.children.filter(function (id) { return id !== it.boxId; });
+      var at2 = (refBox == null || ch.indexOf(refBox) < 0) ? ch.length : ch.indexOf(refBox);
+      ch.splice(at2, 0, it.boxId); hb.children = ch;
+    }
+  }
   function layoutAt(p, exclude) {
     var best = null, bestDepth = -1;
     items.forEach(function (L) {
@@ -1226,8 +1283,10 @@
     return best;
   }
   // nesting operates on the document: the box reparents in the hierarchy
-  // first (cycle-guarded), then the item cache follows.
-  function adopt(it, L) {
+  // first (cycle-guarded), then the item cache follows. ref positions the
+  // member for order-driven layouts (member id to insert before, null end,
+  // undefined append); column-family slots ride on columnSlot instead.
+  function adopt(it, L, ref) {
     if (L && (!L.layout || isDescendant(L, it))) return false;
     try {
       currentDoc().hierarchy.reparent(it.boxId, L ? L.boxId : null);
@@ -1239,6 +1298,8 @@
     it.tabPage = L && L.layout.type === "tabs" ? (L.layout.tab || 0) : 0;
     it._mhidden = false;
     if (L && L.members.indexOf(it.id) < 0) L.members.push(it.id);
+    if (!L || !/^(columns|masonry|stagger)$/.test(L.layout.type)) it.columnSlot = null;
+    if (L && ref !== undefined) setMemberBefore(L, it, ref);
     if (old) relayout(old);
     if (L) relayout(L);
     applyBaseScaffold();
@@ -1367,7 +1428,24 @@
       var r = canvas.getBoundingClientRect();
       var p = { x: (e.clientX || 0) - r.left, y: (e.clientY || 0) - r.top };
       var L = layoutAt(p, drag.it);
-      if (L && L.id !== drag.it.parent) adopt(drag.it, L);
+      if (L && L.id !== drag.it.parent) {
+        // cross-box drop: the subnode under the pointer selects the slot —
+        // a retained column for the column family, a member position for
+        // order-driven layouts. Nested layout boxes drop the same way.
+        // A gutter (null) clears the slot exactly like the columns update.
+        var col = columnAt(L,p);
+        if (L.layout.type === 'columns' || L.layout.type === 'masonry' || L.layout.type === 'stagger') drag.it.columnSlot = col;
+        adopt(drag.it, L, slotRefAt(L, p, drag.it.id));
+      }
+      else if (L && L.id === drag.it.parent) {
+        var col2 = columnAt(L,p);
+        if (col2 !== null) { drag.it.columnSlot=col2; relayout(L); save(); refreshInspector(); }
+        else {
+          var ref2 = slotRefAt(L, p, drag.it.id);
+          if (ref2 !== undefined) setMemberBefore(L, drag.it, ref2);
+          relayout(L); save(); refreshInspector();
+        }
+      }
       else if (!L && drag.it.parent) adopt(drag.it, null);
       else if (drag.it.parent) { var PL = byId(drag.it.parent); if (PL) { relayout(PL); save(); refreshInspector(); } }
     }
@@ -1462,8 +1540,13 @@
         var d2 = KINDS.filter(function (k) { return k.kind === gKind; })[0];
         var it2 = place(gKind, Math.max(0, s.x - d2.dw / 2), Math.max(0, s.y - 20), d2.dw, d2.dh);
         if (it2) {
-          var L2 = layoutAt({ x: e.clientX - r.left, y: e.clientY - r.top }, it2);
-          if (L2) adopt(it2, L2);
+          var pt2 = { x: e.clientX - r.left, y: e.clientY - r.top };
+          var L2 = layoutAt(pt2, it2);
+          if (L2) {
+            var colP = columnAt(L2, pt2);
+            if (L2.layout.type === 'columns' || L2.layout.type === 'masonry' || L2.layout.type === 'stagger') it2.columnSlot = colP;
+            adopt(it2, L2, slotRefAt(L2, pt2, it2.id));
+          }
         }
       }
     }

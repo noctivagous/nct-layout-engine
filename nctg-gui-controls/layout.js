@@ -131,34 +131,74 @@ var NCTLayout = (function () {
     } else if (p.type === "masonry") {
       var cols = Math.max(1, p.columns),
         colW = (body.w - p.gutter * (cols - 1)) / cols;
-      var mas = NCT.MasonryScaffold.make_masonry("M", cols, p.gutter, p.gap);
-      var ms = mas.layout_children(body, mems.map(function (m) {
-        return { x: colW, y: m.h * colW / Math.max(1, m.w) };
-      }));
-      ms.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; mems[i].w = r.w; mems[i].h = r.h; });
-      content = mas.content_height;
+      var explicitSlots = mems.some(function (m) { return Number.isInteger(m.columnSlot); });
+      if (!explicitSlots) {
+        var mas = NCT.MasonryScaffold.make_masonry("M", cols, p.gutter, p.gap);
+        var ms = mas.layout_children(body, mems.map(function (m) {
+          return { x: colW, y: m.h * colW / Math.max(1, m.w) };
+        }));
+        ms.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; mems[i].w = r.w; mems[i].h = r.h; });
+        content = mas.content_height;
+      } else {
+        // slotted members pin to their drop column, the rest keep the
+        // engine's shortest-column flow (same column math, direct rects).
+        var mny = [];
+        for (var mk = 0; mk < cols; mk++) mny.push(body.y);
+        mems.forEach(function (m) {
+          var bc = Number.isInteger(m.columnSlot) ? Math.max(0, Math.min(cols - 1, m.columnSlot)) : mny.indexOf(Math.min.apply(null, mny));
+          var mhh = m.h * colW / Math.max(1, m.w);
+          m.x = body.x + bc * (colW + p.gutter); m.y = mny[bc]; m.w = colW; m.h = mhh;
+          mny[bc] += mhh + p.gap;
+        });
+        content = Math.max.apply(null, mny) - body.y - p.gap;
+      }
     } else if (p.type === "stagger") {
       var c2 = Math.max(1, p.columns),
         cw = (body.w - p.gutter * (c2 - 1)) / c2;
       var spans = mems.map(function (m) { return Math.max(1, Math.min(c2, Math.round(m.w / cw))); });
-      var st = NCT.StaggeredScaffold.make_staggered("S", c2, p.gutter, p.gap);
-      var ss = st.layout_children(body,
-        mems.map(function (m) { return { x: m.w, y: m.h }; }), spans);
-      ss.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; mems[i].w = r.w; mems[i].h = r.h; });
-      content = st.content_height;
+      var staggeredSlots = mems.some(function (m) { return Number.isInteger(m.columnSlot); });
+      if (!staggeredSlots) {
+        var st = NCT.StaggeredScaffold.make_staggered("S", c2, p.gutter, p.gap);
+        var ss = st.layout_children(body,
+          mems.map(function (m) { return { x: m.w, y: m.h }; }), spans);
+        ss.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; mems[i].w = r.w; mems[i].h = r.h; });
+        content = st.content_height;
+      } else {
+        // slotted members pin their span's start column, the rest keep the
+        // engine's row flow (same cursor math, direct rects).
+        var sy = 0, scol = 0, srowH = 0;
+        mems.forEach(function (m, k) {
+          var span = spans[k], pin = Number.isInteger(m.columnSlot) ? Math.max(0, Math.min(c2 - 1, m.columnSlot)) : null;
+          if (pin !== null) {
+            if (scol > pin || pin + span > c2) { sy += srowH + p.gap; scol = 0; srowH = 0; }
+            if (pin + span <= c2) scol = pin;
+            else if (scol + span > c2) { sy += srowH + p.gap; scol = 0; srowH = 0; }
+          } else if (scol + span > c2) { sy += srowH + p.gap; scol = 0; srowH = 0; }
+          m.x = body.x + scol * (cw + p.gutter); m.y = body.y + sy;
+          m.w = cw * span + p.gutter * (span - 1);
+          scol += span; srowH = Math.max(srowH, m.h);
+          if (scol >= c2) { sy += srowH + p.gap; scol = 0; srowH = 0; }
+        });
+        content = sy + srowH - (scol === 0 ? p.gap : 0);
+      }
     } else if (p.type === "columns") {
       var c3 = Math.max(1, p.columns), wts = weights(p, c3), ws = wts ? wts.slice() : [];
       while (ws.length < c3) ws.push(1);
       var sc = NCT.Scaffold.create("C").split_columns("c", ws, p.gutter / Math.max(1, body.w));
-      var rr = sc.resolve(body), y = body.y, col = 0, rowH = 0;
-      var slotFit = p.mode === "slots" && p.fit !== false;
-      mems.forEach(function (m, k) {
-        if (col >= c3) { y += rowH + p.gap; col = 0; rowH = 0; }
-        m.x = rr.v["c" + col + ".left"]; m.y = y;
+      var rr = sc.resolve(body), nextY = Array(c3).fill(body.y);
+      var explicitSlots=mems.some(function(m){return Number.isInteger(m.columnSlot);});
+      var slotFit = (p.mode === "slots" || explicitSlots) && p.fit !== false;
+      if (!explicitSlots) {
+        var rowY=body.y,rowH=0;
+        mems.forEach(function(m,k){var col=k%c3;if(col===0 && k){rowY+=rowH+p.gap;rowH=0;}m.x=rr.v["c"+col+".left"];m.y=rowY;if(slotFit)m.w=Math.max(40,Math.round(rr.v["c"+col+".right"]-m.x));rowH=Math.max(rowH,m.h);});
+        content=rowY-body.y+rowH;
+      } else mems.forEach(function (m, k) {
+        var col = Number.isInteger(m.columnSlot) ? Math.max(0, Math.min(c3-1,m.columnSlot)) : k % c3;
+        m.x = rr.v["c" + col + ".left"]; m.y = nextY[col];
         if (slotFit) m.w = Math.max(40, Math.round(rr.v["c" + col + ".right"] - rr.v["c" + col + ".left"]));
-        rowH = Math.max(rowH, m.h); col++;
+        nextY[col] += m.h + p.gap;
       });
-      content = (y - body.y) + rowH;
+      if(explicitSlots) content = Math.max.apply(null,nextY) - body.y - (mems.length ? p.gap : 0);
     } else if (p.type === "matrix") {
       var mg = matrixGeom(p, body.w);
       content = matrixRelayout(L, body, mems, p, mg);
@@ -205,7 +245,41 @@ var NCTLayout = (function () {
     if (handle.indexOf("s") >= 0) bottom=Math.max(top+40, snap(rect.y+rect.h+dy));
     return {x:left,y:top,w:right-left,h:bottom-top};
   }
-  return { resizedRect: resizedRect, relayoutTree: relayoutTree, membersOf: membersOf, bodyOf: bodyOf, chromeH: chromeH, tabRect: tabRect,
+  function columnIndexAt(tracks,x) {
+    for (var i=0;i<tracks.length;i++) if(x>=tracks[i].l && x<=tracks[i].r) return i;
+    return null;
+  }
+  // matrix cell under a body-relative point: {r, c, index} into the row-major
+  // member order, or null on gutters/outside. Unions shift the final landing
+  // cell; the drop preview runs the same placement so the cue stays truthful.
+  function matrixCellAt(p, bodyW, x, y) {
+    if (!p || p.type !== "matrix") return null;
+    var g = matrixGeom(p, bodyW), gut = p.gutter || 0, gap = p.gap || 0;
+    var c = Math.floor(x / (g.cell + gut)), r = Math.floor(y / (g.cell + gap));
+    if (r < 0 || c < 0 || r >= g.rows || c >= g.cols) return null;
+    if (x - c * (g.cell + gut) > g.cell || y - r * (g.cell + gap) > g.cell) return null;
+    return { r: r, c: c, index: r * g.cols + c };
+  }
+  // reading-order insertion index over member rects (layout coords, member
+  // order): first member whose row contains the point and whose center is
+  // past it, else the first member of a later row, else the end.
+  function flowRefIndex(rects, x, y) {
+    for (var i = 0; i < rects.length; i++) {
+      var m = rects[i];
+      if (y <= m.y + m.h * 0.5) {
+        if (y >= m.y - m.h * 0.5) { if (x < m.x + m.w / 2) return i; else continue; }
+        return i;
+      }
+    }
+    return rects.length;
+  }
+  // vertical insertion index over member rects for stack boxes.
+  function stackRefIndex(rects, y) {
+    for (var i = 0; i < rects.length; i++) if (y < rects[i].y + rects[i].h / 2) return i;
+    return rects.length;
+  }
+  return { columnIndexAt:columnIndexAt, matrixCellAt:matrixCellAt, flowRefIndex:flowRefIndex, stackRefIndex:stackRefIndex,
+    resizedRect: resizedRect, relayoutTree: relayoutTree, membersOf: membersOf, bodyOf: bodyOf, chromeH: chromeH, tabRect: tabRect,
     tabIndexAt: tabIndexAt, closeRect: closeRect, summary: summary, relayout: relayout,
     weights: weights, syncWeights: syncWeights, matrixGeom: matrixGeom };
 })();

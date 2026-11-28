@@ -13,3 +13,7 @@ assert.equal(result.moved,'title');assert.equal(result.displaced,'image');
 assert.equal(restored.hierarchy.boxes.a.componentId,'title');assert.equal(restored.hierarchy.boxes.b.componentId,'image');
 assert.equal(c.NCTBoxDocument.create(JSON.parse(JSON.stringify(restored.snapshot()))).hierarchy.boxes.b.componentId,'image');
 console.log('Box document component transfer checks passed');
+restored.hierarchy.boxes.b.columnSlot=2;
+const again=c.NCTBoxDocument.create(JSON.parse(JSON.stringify(restored.snapshot())));
+assert.equal(again.hierarchy.boxes.b.columnSlot,2);
+console.log('Column placement persistence checks passed');

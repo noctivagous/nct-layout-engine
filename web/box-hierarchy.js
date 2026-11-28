@@ -46,12 +46,12 @@ var NCTBoxHierarchy = (function () {
     }
     // layout config rides on the box record so the document snapshot stays
     // authoritative for scaffold geometry without a side channel.
-    function serialize() { return Object.keys(boxes).map(function(id){var b=boxes[id];var out={id:b.id,rect:Object.assign({},b.rect),parentId:b.parentId,children:b.children.slice(),componentId:b.componentId};if(b.layout!==undefined)out.layout=JSON.parse(JSON.stringify(b.layout));return out;}); }
+    function serialize() { return Object.keys(boxes).map(function(id){var b=boxes[id];var out={id:b.id,rect:Object.assign({},b.rect),parentId:b.parentId,children:b.children.slice(),componentId:b.componentId};if(b.layout!==undefined)out.layout=JSON.parse(JSON.stringify(b.layout));if(Number.isInteger(b.columnSlot))out.columnSlot=b.columnSlot;return out;}); }
     if(snapshot) {
       var pending=snapshot.slice();
       while(pending.length) {
         var progress=false;
-        pending=pending.filter(function(b){if(b.parentId!=null&&!boxes[b.parentId])return true;var box=addBox(b.id,b.rect,b.parentId);if(b.layout!==undefined)box.layout=JSON.parse(JSON.stringify(b.layout));if(b.componentId!=null)attach(box.id,b.componentId);progress=true;return false;});
+        pending=pending.filter(function(b){if(b.parentId!=null&&!boxes[b.parentId])return true;var box=addBox(b.id,b.rect,b.parentId);if(b.layout!==undefined)box.layout=JSON.parse(JSON.stringify(b.layout));if(Number.isInteger(b.columnSlot))box.columnSlot=b.columnSlot;if(b.componentId!=null)attach(box.id,b.componentId);progress=true;return false;});
         if(!progress) throw new Error('Invalid or cyclic LayoutBox hierarchy');
       }
       snapshot.forEach(function(b){if(b.children){var existing=boxes[b.id].children;if(b.children.length!==existing.length||new Set(b.children).size!==existing.length||b.children.some(function(id){return existing.indexOf(id)<0;}))throw new Error('Invalid LayoutBox child order');boxes[b.id].children=b.children.slice();}});

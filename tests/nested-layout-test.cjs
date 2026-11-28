@@ -30,3 +30,19 @@ const first={id:10,x:0,y:0,w:30,h:20}, second={id:11,x:0,y:0,w:30,h:20};
 ctx.NCTLayout.relayoutTree(canvasFrame,{items:[first,second]});
 assert.equal(first.x,0); assert.ok(Math.abs(second.x-155)<1e-8); assert.equal(first.w,145);
 console.log('Nested layout, canvas scaffold, and resize checks passed');
+
+const cols={id:20,x:0,y:0,w:316,h:200,layout:{type:'columns',columns:3,gutter:0,gap:5,fixed:true},members:[21,22]};
+const a={id:21,x:0,y:0,w:500,h:20,columnSlot:2},b={id:22,x:0,y:0,w:500,h:30,columnSlot:0};
+ctx.NCTLayout.relayout(cols,{items:[cols,a,b]});
+assert.equal(a.x,208);assert.equal(a.w,100);assert.equal(b.x,8);assert.equal(b.w,100);
+console.log('Explicit column placement checks passed');
+const container={id:30,x:0,y:0,w:316,h:300,layout:{type:'columns',columns:3,gutter:0,gap:8,fixed:true},members:[31]};
+const nested={id:31,x:0,y:0,w:400,h:120,columnSlot:1,layout:{type:'stack',gap:4},members:[32]};
+const nestedChild={id:32,x:0,y:0,w:50,h:20};
+ctx.NCTLayout.relayoutTree(container,{items:[container,nested,nestedChild]});
+assert.equal(nested.x,108); assert.equal(nested.w,100);
+assert.equal(nestedChild.x,116); assert.equal(nestedChild.w,84);
+console.log('Nested scaffold in selected column checks passed');
+
+assert.equal(ctx.NCTLayout.columnIndexAt([{l:0,r:90},{l:100,r:200}],150),1);
+assert.equal(ctx.NCTLayout.columnIndexAt([{l:0,r:90},{l:100,r:200}],95),null);
