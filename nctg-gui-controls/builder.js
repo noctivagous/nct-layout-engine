@@ -66,8 +66,20 @@
         if (d.aspect !== undefined && it.ctl) it.ctl.aspect = d.aspect;
         fresh.push(it);
       });
+      // children grouped by parent, placed in reading order so the reflow
+      // reproduces the saved arrangement instead of document order
+      var kids = [];
       arr.forEach(function (d, i) {
         if (!kindOf(d.kind) || d.parentIdx == null || d.parentIdx < 0) return;
+        kids.push({ d: d, i: i });
+      });
+      kids.sort(function (a, b) {
+        if (a.d.parentIdx !== b.d.parentIdx) return a.d.parentIdx - b.d.parentIdx;
+        if ((a.d.y || 0) !== (b.d.y || 0)) return (a.d.y || 0) - (b.d.y || 0);
+        return (a.d.x || 0) - (b.d.x || 0);
+      });
+      kids.forEach(function (k) {
+        var d = k.d;
         var L = fresh[d.parentIdx];
         if (!L || !L.members) return;
         var nc = place(d.kind, d.x, d.y, d.w, d.h, true, { parent: L.id, text: d.text, aspect: d.aspect });
@@ -101,6 +113,78 @@
     var L = byId(it.parent);
     if (!L || !L.layout || L.layout.type !== "tabs") return true;
     return (it.tabPage || 0) === (L.layout.tab || 0);
+  }
+  // scene trees: collapsed state, top-level items, ancestor chain
+  var collapsedTree = {};
+  function treeRoots() { return items.filter(function (it) { return it.parent == null; }); }
+  function treeAncestors(it) {
+    var chain = [], cur = it;
+    while (cur && cur.parent != null) { cur = byId(cur.parent); if (cur) chain.unshift(cur.id); else break; }
+    return chain;
+  }
+  function treeNodeEl(it, depth) {
+    var kids = it.layout ? memsOf(it) : [];
+    var row = document.createElement("div");
+    row.className = "tnode" + (selected === it ? " sel" : "") + (visibleChild(it) ? "" : " dim");
+    row.style.paddingLeft = (4 + depth * 14) + "px";
+    var tw = document.createElement("span");
+    tw.className = "tw"; tw.textContent = kids.length ? (collapsedTree[it.id] ? "▸" : "▾") : "·";
+    if (kids.length) {
+      tw.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (collapsedTree[it.id]) delete collapsedTree[it.id]; else collapsedTree[it.id] = 1;
+        refreshInspector();
+      });
+    }
+    row.appendChild(tw);
+    var lb = document.createElement("span"); lb.className = "tlabel"; lb.textContent = it.label; row.appendChild(lb);
+    var kd = document.createElement("span"); kd.className = "tkind";
+    kd.textContent = it.tabPage ? it.kind + " ·p" + it.tabPage : it.kind;
+    row.appendChild(kd);
+    row.addEventListener("click", function () { selected = it; refreshInspector(); });
+    return { row: row, kids: kids };
+  }
+  function appendTree(box, list, depth, forceOpen) {
+    list.forEach(function (it) {
+      var n = treeNodeEl(it, depth);
+      box.appendChild(n.row);
+      if (n.kids.length && (forceOpen || !collapsedTree[it.id])) appendTree(box, n.kids, depth + 1, forceOpen);
+    });
+  }
+  function refreshScene() {
+    var alive = {};
+    items.forEach(function (it) { alive[it.id] = 1; });
+    Object.keys(collapsedTree).forEach(function (id) { if (!alive[id]) delete collapsedTree[id]; });
+    if (selected) treeAncestors(selected).forEach(function (id) { delete collapsedTree[id]; });
+    var sec = document.createElement("div");
+    sec.innerHTML = "<h2>SCENE</h2>";
+    var lab = document.createElement("label");
+    lab.innerHTML = "<span style='width:44px'>Canvas</span>";
+    var sel = document.createElement("select");
+    PRESETS.forEach(function (P) {
+      var o = document.createElement("option");
+      o.value = P.id; o.textContent = P.label; if (P.id === presetId) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener("change", function () { if (sel.value !== presetId) switchPreset(sel.value); });
+    lab.appendChild(sel); sec.appendChild(lab);
+    var h1 = document.createElement("div"); h1.className = "tsub"; h1.textContent = "CANVAS TREE"; sec.appendChild(h1);
+    var box1 = document.createElement("div"); box1.className = "treebox";
+    appendTree(box1, treeRoots(), 0, false);
+    sec.appendChild(box1);
+    var h2 = document.createElement("div"); h2.className = "tsub"; h2.textContent = "OBJECT TREE"; sec.appendChild(h2);
+    var box2 = document.createElement("div"); box2.className = "treebox";
+    if (!selected) {
+      var em = document.createElement("div"); em.className = "hint";
+      em.textContent = "No selection — select a control or layout to see its tree.";
+      box2.appendChild(em);
+    } else if (selected.layout) {
+      appendTree(box2, memsOf(selected), 0, true);
+    } else {
+      box2.appendChild(treeNodeEl(selected, 0).row);
+    }
+    sec.appendChild(box2);
+    insp.appendChild(sec);
   }
   function deleteItem(it) {
     if (it.layout) memsOf(it).forEach(function (m) { m.parent = null; });
@@ -141,6 +225,110 @@
   /* ---- layout widgets live in layout.js (NCTLayout); thin local wrappers ---- */
   function bodyOf(L) { return NCTLayout.bodyOf(L); }
   function memsOf(L) { return NCTLayout.membersOf(items, L); }
+  // moving a layout frame carries its contents along by the same delta
+  function carryMembers(L, dx, dy) {
+    if (!dx && !dy) return;
+    memsOf(L).forEach(function (m) {
+      m.x = Math.max(0, m.x + dx); m.y = Math.max(0, m.y + dy);
+      if (m.layout) carryMembers(m, dx, dy);
+    });
+  }
+  // shared track geometry for columnar boxes (layout coords).
+  // columns tracks come from the scaffold (honors weights); masonry/stagger are uniform.
+  function trackGeom(L) {
+    var p = L.layout;
+    if (p.type !== "columns" && p.type !== "masonry" && p.type !== "stagger") return null;
+    var b = bodyOf(L), cols = Math.max(1, p.columns || 1), gut = p.gutter || 0;
+    var tracks = [], guts = [], k;
+    if (p.type === "columns") {
+      var wts = NCTLayout.weights(p, cols), ws = wts ? wts.slice() : [];
+      while (ws.length < cols) ws.push(1);
+      var rr = NCT.Scaffold.create("C").split_columns("c", ws, gut / Math.max(1, b.w)).resolve(b);
+      for (k = 0; k < cols; k++) tracks.push({ l: rr.v["c" + k + ".left"], r: rr.v["c" + k + ".right"] });
+    } else {
+      var cw = (b.w - gut * (cols - 1)) / cols;
+      for (k = 0; k < cols; k++) tracks.push({ l: b.x + k * (cw + gut), r: b.x + k * (cw + gut) + cw });
+    }
+    for (k = 1; k < cols; k++) {
+      var gl = tracks[k - 1].r, gr = tracks[k].l;
+      guts.push({ l: gl, r: gr, c: (gl + gr) / 2 });
+    }
+    return { body: b, tracks: tracks, guts: guts };
+  }
+  // gutter divider under a canvas point? → {k (1-based), } or null
+  function dividerAt(L, p) {
+    var g = trackGeom(L);
+    if (!g) return null;
+    var b = g.body;
+    if (p.y < stage.y + b.y || p.y > stage.y + b.y + b.h) return null;
+    for (var k = 0; k < g.guts.length; k++) {
+      if (Math.abs(p.x - stage.x - g.guts[k].c) <= 5) return { k: k + 1 };
+    }
+    return null;
+  }
+  // drag a gutter divider: columns adjusts neighbor track weights,
+  // masonry/stagger adjust the shared gutter.
+  function dragDivider(d, p) {
+    var L = d.it, lp = L.layout, tg = trackGeom(L);
+    if (!tg) return;
+    var X = p.x - stage.x - tg.body.x; // body-rel target for the divider center
+    if (lp.type === "columns") {
+      var cols = tg.tracks.length, gut = lp.gutter || 0, k = d.k, i;
+      var ws0 = tg.tracks.map(function (t) { return t.r - t.l; });
+      var W = tg.body.w - gut * (cols - 1), sumL = 0;
+      for (i = 0; i < k; i++) sumL += ws0[i];
+      var minW = 24;
+      var lo = (k - 1) * gut + gut / 2 + minW * k;
+      var hi = tg.body.w - (cols - k - 1) * gut - gut / 2 - minW * (cols - k);
+      X = Math.max(lo, Math.min(hi, X));
+      var wantL = X - (k - 1) * gut - gut / 2, wantR = W - wantL;
+      var s0 = wantL / sumL, s1 = wantR / (W - sumL);
+      lp.weights = ws0.map(function (w, j) { return Math.max(8, Math.round(w * (j < k ? s0 : s1))); });
+    } else {
+      var cur = tg.guts[d.k - 1], g0 = lp.gutter || 0;
+      var g1 = Math.max(0, Math.min(40, Math.round(g0 + (X - (cur.c - tg.body.x)))));
+      if (g1 === g0) return;
+      lp.gutter = g1;
+    }
+    relayout(L); save();
+  }
+  // interior construction lines: what this box allows, drawn under members.
+  // columnar boxes show track dividers + gutter bands; flow/stack show slot cells.
+  function drawConstruction(g, it, st) {
+    var b = bodyOf(it);
+    var p = it.layout, k;
+    g.save(); g.beginPath(); g.rect(st.x + b.x, st.y + b.y, b.w, b.h); g.clip();
+    if (p.type === "columns" || p.type === "masonry" || p.type === "stagger") {
+      var tg = trackGeom(it);
+      if (tg) {
+        for (k = 0; k < tg.tracks.length; k++) {
+          g.fillStyle = "rgba(92,184,92,0.06)";
+          g.fillRect(st.x + tg.tracks[k].l, st.y + b.y, tg.tracks[k].r - tg.tracks[k].l, b.h);
+        }
+        g.setLineDash([4, 3]);
+        for (k = 0; k < tg.guts.length; k++) {
+          var gu = tg.guts[k];
+          g.fillStyle = "rgba(92,184,92,0.10)";
+          g.fillRect(st.x + gu.l, st.y + b.y, Math.max(0, gu.r - gu.l), b.h);
+          g.strokeStyle = "rgba(123,224,123,0.55)"; g.lineWidth = 1;
+          g.beginPath(); g.moveTo(st.x + gu.c + .5, st.y + b.y); g.lineTo(st.x + gu.c + .5, st.y + b.y + b.h); g.stroke();
+          g.strokeStyle = "rgba(92,184,92,0.35)";
+          g.beginPath(); g.moveTo(st.x + gu.r + .5, st.y + b.y); g.lineTo(st.x + gu.r + .5, st.y + b.y + b.h); g.stroke();
+        }
+        g.setLineDash([]);
+      }
+    } else if (p.type === "flow" || p.type === "stack") {
+      var gap = p.gap || 0;
+      g.setLineDash([4, 3]);
+      g.strokeStyle = "rgba(92,184,92,0.45)"; g.lineWidth = 1;
+      memsOf(it).forEach(function (m) {
+        if (m.layout) return;
+        g.strokeRect(st.x + m.x - gap / 2 + .5, st.y + m.y - gap / 2 + .5, m.w + gap - 1, m.h + gap - 1);
+      });
+      g.setLineDash([]);
+    }
+    g.restore();
+  }
   function layoutSummary(L) { return NCTLayout.summary(L); }
   function relayout(L) { NCTLayout.relayout(L, { items: items }); }
 
@@ -204,6 +392,7 @@
           K.T(g, t, tx + tr.w / 2, ty + 15, 10, on ? "#7be07b" : "#8a8d90", "center");
         });
       }
+      drawConstruction(g, it, st);
       if (!it.members.length) K.T(g, "drop controls here — they auto-arrange", r.x + 8, r.y + 30 + NCTLayout.chromeH(it) + 22, 11, "#5a5c5e");
       if (it === selected && mode === "arrange") {
         g.fillStyle = "#5cb85c";
@@ -213,7 +402,13 @@
     items.forEach(function (it) {
       if (it.layout || !it.ctl || !visibleChild(it)) return;
       var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
-      it.ctl.draw(g, r);
+      var PL = it.parent != null ? byId(it.parent) : null;
+      if (PL && PL.layout && PL.layout.fixed) {
+        var bb = bodyOf(PL);
+        g.save(); g.beginPath(); g.rect(st.x + bb.x, st.y + bb.y, bb.w, bb.h); g.clip();
+        it.ctl.draw(g, r);
+        g.restore();
+      } else it.ctl.draw(g, r);
       if (it === selected) {
         g.strokeStyle = "#5cb85c"; g.lineWidth = 1.5;
         g.strokeRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
@@ -308,8 +503,9 @@
         if (p.x >= ir.x + ir.w - 4 && p.y >= ir.y + ir.h - 4) {
           drag = { t: "resize", it: it };
         } else if (it.layout) {
-          drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y,
-            members: memsOf(it).map(function (m) { return { m: m, x: m.x, y: m.y }; }) };
+          var dv = dividerAt(it, p);
+          if (dv) drag = { t: "divider", it: it, k: dv.k };
+          else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y };
         } else drag = { t: "move", it: it, dx: p.x - ir.x, dy: p.y - ir.y };
       } else { selected = null; drag = null; }
       refreshInspector();
@@ -324,13 +520,24 @@
     }
   });
   canvas.addEventListener("pointermove", function (e) {
-    if (!drag) return;
     var r = canvas.getBoundingClientRect(), p = { x: e.clientX - r.left, y: e.clientY - r.top };
+    if (!drag) {
+      if (mode !== "arrange") { canvas.style.cursor = ""; return; }
+      var hov = false;
+      for (var hi = 0; hi < items.length; hi++) {
+        if (items[hi].layout && dividerAt(items[hi], p)) { hov = true; break; }
+      }
+      canvas.style.cursor = hov ? "ew-resize" : "";
+      return;
+    }
+    if (drag.t === "divider") { dragDivider(drag, p); return; }
     if (drag.t === "stage") {
       stage.w = Math.max(320, sn(p.x - stage.x)); stage.h = Math.max(240, sn(p.y - stage.y)); fit(); save();
     } else if (drag.t === "move") {
-      drag.it.x = Math.max(0, sn(p.x - stage.x - drag.dx));
-      drag.it.y = Math.max(0, sn(p.y - stage.y - drag.dy)); save(); refreshInspector();
+      var nx = Math.max(0, sn(p.x - stage.x - drag.dx));
+      var ny = Math.max(0, sn(p.y - stage.y - drag.dy));
+      if (drag.it.layout) carryMembers(drag.it, nx - drag.it.x, ny - drag.it.y);
+      drag.it.x = nx; drag.it.y = ny; save(); refreshInspector();
     } else if (drag.t === "resize") {
       drag.it.w = Math.max(60, sn(p.x - stage.x - drag.it.x));
       if (!drag.it.layout) drag.it.h = Math.max(40, sn(p.y - stage.y - drag.it.y));
@@ -350,24 +557,77 @@
       else if (!L && drag.it.parent) adopt(drag.it, null);
       else if (drag.it.parent) { var PL = byId(drag.it.parent); if (PL) { relayout(PL); save(); refreshInspector(); } }
     }
+    if (drag && drag.t === "divider") { save(); refreshInspector(); }
     drag = null; document.getElementById("ghost").style.display = "none";
   });
 
-  // palette: click to place, drag with ghost to drop
+  // palette: click to place, drag with ghost to drop.
+  // Each card shows a thumbnail preview rendered by the control's own draw().
   var pal = document.getElementById("pal"), ghost = document.getElementById("ghost"), gKind = null, gDown = null;
   var lastGroup = "";
+  var TW = 164; // card content width in css px
+  function thumbH(d) { return Math.max(44, Math.min(96, Math.round(TW * d.dh / d.dw))); }
+  function drawLayoutThumb(c, r, layout) {
+    var t = (layout && layout.type) || "flow";
+    c.setLineDash([4, 3]);
+    c.strokeStyle = "rgba(92,184,92,0.6)"; c.lineWidth = 1;
+    c.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1);
+    c.setLineDash([]);
+    var bx = r.x + 5, by = r.y + 5, bw = r.w - 10, bh = r.h - 10;
+    function block(x, y, w, h) { c.fillStyle = "rgba(92,184,92,0.55)"; c.fillRect(bx + x * bw, by + y * bh, w * bw, h * bh); }
+    var i, j;
+    if (t === "columns") { for (i = 0; i < 3; i++) block(i / 3 + 0.02, 0, 0.29, 1); }
+    else if (t === "masonry") { block(0, 0, 0.3, 0.55); block(0.35, 0, 0.3, 0.35); block(0.7, 0, 0.3, 0.6); block(0, 0.62, 0.3, 0.38); block(0.35, 0.42, 0.3, 0.58); block(0.7, 0.67, 0.3, 0.33); }
+    else if (t === "stagger") { for (j = 0; j < 3; j++) for (i = 0; i < 4; i++) block(i / 4 + (j % 2 ? 0.05 : 0.01), j / 3 + 0.03, 0.2, 0.27); }
+    else if (t === "stack") { block(0, 0, 1, 0.2); block(0, 0.27, 1, 0.2); block(0, 0.54, 1, 0.2); block(0, 0.81, 1, 0.19); }
+    else if (t === "window") { c.fillStyle = "#1e3a1e"; c.fillRect(bx, by, bw, 8); block(0, 0.3, 0.45, 0.65); block(0.55, 0.3, 0.45, 0.65); }
+    else if (t === "tabs") {
+      for (i = 0; i < 4; i++) {
+        c.fillStyle = i === 0 ? "#1e3a1e" : "#202224";
+        var tw = bw / 4; c.fillRect(bx + i * tw + 1, by, tw - 2, 10);
+      }
+      block(0, 0.32, 1, 0.64);
+    }
+    else { block(0, 0, 0.45, 0.28); block(0.5, 0, 0.5, 0.28); block(0, 0.36, 0.3, 0.28); block(0.35, 0.36, 0.65, 0.28); block(0, 0.72, 1, 0.28); }
+  }
+  function drawThumb(cv, d) {
+    var TH = thumbH(d);
+    cv.width = TW * 2; cv.height = TH * 2;
+    cv.style.height = TH + "px";
+    var c = cv.getContext("2d");
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.fillStyle = "#0f0f10"; c.fillRect(0, 0, TW, TH);
+    var pad = 7;
+    var s = Math.min((TW - pad * 2) / d.dw, (TH - pad * 2) / d.dh);
+    var w = Math.max(4, d.dw * s), h = Math.max(4, d.dh * s);
+    var r = { x: (TW - w) / 2, y: (TH - h) / 2, w: w, h: h };
+    try {
+      if (d.make) d.make().draw(c, r);
+      else drawLayoutThumb(c, r, d.layout);
+    } catch (e) { /* leave the well background */ }
+  }
   KINDS.forEach(function (d) {
     var grp = d.group || "CONTROL PALETTE";
     if (grp !== lastGroup) {
       var hh = document.createElement("h2"); hh.textContent = grp; pal.appendChild(hh); lastGroup = grp;
     }
     var el = document.createElement("div");
-    el.className = "card"; el.innerHTML = "<b></b><span></span>";
+    el.className = "card"; el.innerHTML = "<b></b><canvas class=\"thumb\"></canvas><span></span>";
     el.querySelector("b").textContent = d.label;
+    drawThumb(el.querySelector("canvas"), d);
     el.querySelector("span").textContent = d.dw + "×" + d.dh;
     el.addEventListener("pointerdown", function (e) { gKind = d.kind; gDown = { x: e.clientX, y: e.clientY }; });
     pal.appendChild(el);
   });
+  // re-render once webfonts arrive so thumb labels use the real typefaces
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () {
+      var cards = pal.querySelectorAll(".card");
+      Array.prototype.forEach.call(cards, function (card, i) {
+        if (KINDS[i]) drawThumb(card.querySelector("canvas"), KINDS[i]);
+      });
+    });
+  }
   window.addEventListener("pointermove", function (e) {
     if (!gKind || !gDown) return;
     if (Math.hypot(e.clientX - gDown.x, e.clientY - gDown.y) < 6) return;
@@ -443,12 +703,17 @@
   var insp = document.getElementById("insp");
   function refreshInspector() {
     insp.innerHTML = "<h2>INSPECTOR</h2>";
+    refreshScene();
     if (!selected) {
-      insp.innerHTML += "<div class='hint'>Arrange: drag controls to move, corner to resize, stage handle to grow the window.<br><br>Play: use the controls for real.<br><br>Click a palette card to place.</div>";
+      var hm = document.createElement("div"); hm.className = "hint";
+      hm.innerHTML = "Arrange: drag controls to move, corner to resize, stage handle to grow the window.<br><br>Play: use the controls for real.<br><br>Click a palette card to place.";
+      insp.appendChild(hm);
       return;
     }
     var it = selected;
-    insp.innerHTML += "<div style='font-weight:700;margin-bottom:4px'>" + it.label + "</div>";
+    var ttl = document.createElement("div");
+    ttl.style.cssText = "font-weight:700;margin-bottom:4px"; ttl.textContent = it.label;
+    insp.appendChild(ttl);
     function numRow(labelText, min, max, get, set) {
       var lab = document.createElement("label");
       lab.innerHTML = "<span style='width:44px'>" + labelText + "</span>";
@@ -463,7 +728,49 @@
       numRow("Y", 0, 900, function () { return it.y; }, function (v) { var d = v - it.y; it.y = v; memsOf(it).forEach(function (m) { m.y += d; }); });
       numRow("W", 120, 1200, function () { return it.w; }, function (v) { it.w = v; relayout(it); });
       var p = it.layout;
-      insp.innerHTML += "<div class='hint'>" + layoutSummary(it) + " · auto height</div>";
+      var sm = document.createElement("div"); sm.className = "hint";
+      sm.textContent = layoutSummary(it) + (p.fixed ? " · fixed height" : " · auto height");
+      insp.appendChild(sm);
+      var labM = document.createElement("label");
+      labM.innerHTML = "<span style='width:44px'>Mode</span>";
+      var segM = document.createElement("div"); segM.style.cssText = "display:flex;flex:1;gap:2px";
+      [["stack", "Stack"], ["slots", "Slots"]].forEach(function (a) {
+        var b = document.createElement("button");
+        b.textContent = a[1]; b.style.cssText = "flex:1;padding:4px 0;font-size:10px;" + ((p.mode || "stack") === a[0] ? "background:#5cb85c;color:#fff;" : "");
+        b.addEventListener("click", function () {
+          p.mode = a[0];
+          if (a[0] === "slots") { p.fixed = true; if (p.fit === undefined) p.fit = true; }
+          else { p.fixed = false; }
+          if (p.type === "columns") NCTLayout.syncWeights(p);
+          relayout(it); save(); refreshInspector();
+        });
+        segM.appendChild(b);
+      });
+      labM.appendChild(segM); insp.appendChild(labM);
+      var labS = document.createElement("label");
+      labS.innerHTML = "<span style='width:44px'>Size</span>";
+      var segS = document.createElement("div"); segS.style.cssText = "display:flex;flex:1;gap:2px";
+      [["auto", "Auto"], ["fixed", "Fixed"]].forEach(function (a) {
+        var b2 = document.createElement("button");
+        var isF = a[0] === "fixed";
+        b2.textContent = a[1]; b2.style.cssText = "flex:1;padding:4px 0;font-size:10px;" + (!!p.fixed === isF ? "background:#5cb85c;color:#fff;" : "");
+        b2.addEventListener("click", function () { p.fixed = isF; relayout(it); save(); refreshInspector(); });
+        segS.appendChild(b2);
+      });
+      labS.appendChild(segS); insp.appendChild(labS);
+      if ((p.mode || "stack") === "slots") {
+        var labF = document.createElement("label");
+        labF.innerHTML = "<span style='width:44px'>Fit</span>";
+        var segF = document.createElement("div"); segF.style.cssText = "display:flex;flex:1;gap:2px";
+        [["fit", "Fit"], ["free", "Free"]].forEach(function (a) {
+          var b3 = document.createElement("button");
+          var isFit = a[0] === "fit";
+          b3.textContent = a[1]; b3.style.cssText = "flex:1;padding:4px 0;font-size:10px;" + ((p.fit !== false) === isFit ? "background:#5cb85c;color:#fff;" : "");
+          b3.addEventListener("click", function () { p.fit = isFit; relayout(it); save(); refreshInspector(); });
+          segF.appendChild(b3);
+        });
+        labF.appendChild(segF); insp.appendChild(labF);
+      }
       if (p.type === "window") {
         var labT = document.createElement("label");
         labT.innerHTML = "<span style='width:44px'>Title</span>";
@@ -487,7 +794,8 @@
         });
         labTabs.appendChild(txTabs); insp.appendChild(labTabs);
       }
-      if (p.columns !== undefined && p.type !== "window" && p.type !== "stack") numRow("Cols", 1, 6, function () { return p.columns; }, function (v) { p.columns = v; relayout(it); });
+      if (p.columns !== undefined && p.type !== "window" && p.type !== "stack") numRow("Cols", 1, 6, function () { return p.columns; }, function (v) { p.columns = v; NCTLayout.syncWeights(p); relayout(it); });
+      if (p.fixed) numRow("H", 80, 1200, function () { return it.h; }, function (v) { it.h = v; relayout(it); });
       if (p.type !== "window" && p.type !== "stack") numRow("Gutter", 0, 32, function () { return p.gutter || 0; }, function (v) { p.gutter = v; relayout(it); });
       numRow("Gap", 0, 32, function () { return p.gap || 0; }, function (v) { p.gap = v; relayout(it); });
       if (p.type === "flow" || p.type === "tabs") {

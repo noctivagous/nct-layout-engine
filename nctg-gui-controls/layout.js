@@ -9,6 +9,21 @@ var NCTLayout = (function () {
     }).filter(Boolean);
   }
   function chromeH(L) { return (L.layout && L.layout.type === "tabs") ? 26 : 0; }
+  // per-track weights for columns boxes (edited by gutter-divider drags).
+  // Returns the validated array or null (→ equal tracks).
+  function weights(p, cols) {
+    if (!p.weights || !Array.isArray(p.weights) || p.weights.length !== cols) return null;
+    for (var i = 0; i < cols; i++) if (!isFinite(p.weights[i]) || p.weights[i] <= 0) return null;
+    return p.weights;
+  }
+  // keep weights aligned with the column count (pad with 1s / truncate)
+  function syncWeights(p) {
+    var cols = Math.max(1, p.columns || 1);
+    if (!p.weights) return;
+    var w = p.weights.slice(0, cols);
+    while (w.length < cols) w.push(1);
+    p.weights = w.every(function (x) { return isFinite(x) && x > 0; }) ? w : null;
+  }
   function bodyOf(L) {
     var top = 30 + chromeH(L);
     return { x: L.x + 8, y: L.y + top, w: Math.max(40, L.w - 16), h: Math.max(40, L.h - top - 8) };
@@ -43,7 +58,7 @@ var NCTLayout = (function () {
       var cur = (typeof p.tab === "number") ? p.tab : 0;
       mems = mems.filter(function (m) { return (m.tabPage || 0) === cur; });
     }
-    if (!mems.length) { L.h = 64 + chromeH(L); return; }
+    if (!mems.length) { if (!p.fixed) L.h = 64 + chromeH(L); return; }
     if (p.type === "flow") {
       var fl = NCT.FlowScaffold.make_flow("F", p.gutter, p.gap, p.align);
       var bs = fl.layout_children(body, mems.map(function (m) { return { x: m.w, y: m.h }; }));
@@ -68,13 +83,16 @@ var NCTLayout = (function () {
       ss.forEach(function (b, i) { var r = b.layout(body); mems[i].x = r.x; mems[i].y = r.y; mems[i].w = r.w; mems[i].h = r.h; });
       content = st.content_height;
     } else if (p.type === "columns") {
-      var c3 = Math.max(1, p.columns), ws = [];
-      for (var i = 0; i < c3; i++) ws.push(1);
+      var c3 = Math.max(1, p.columns), wts = weights(p, c3), ws = wts ? wts.slice() : [];
+      while (ws.length < c3) ws.push(1);
       var sc = NCT.Scaffold.create("C").split_columns("c", ws, p.gutter / Math.max(1, body.w));
       var rr = sc.resolve(body), y = body.y, col = 0, rowH = 0;
+      var slotFit = p.mode === "slots" && p.fit !== false;
       mems.forEach(function (m, k) {
         if (col >= c3) { y += rowH + p.gap; col = 0; rowH = 0; }
-        m.x = rr.v["c" + col + ".left"]; m.y = y; rowH = Math.max(rowH, m.h); col++;
+        m.x = rr.v["c" + col + ".left"]; m.y = y;
+        if (slotFit) m.w = Math.max(40, Math.round(rr.v["c" + col + ".right"] - rr.v["c" + col + ".left"]));
+        rowH = Math.max(rowH, m.h); col++;
       });
       content = (y - body.y) + rowH;
     } else { // stack: exact running offset, full-width members
@@ -84,9 +102,10 @@ var NCTLayout = (function () {
       });
       content = yy - body.y;
     }
-    L.h = 30 + chromeH(L) + content + 8;
+    if (!p.fixed) L.h = 30 + chromeH(L) + content + 8;
     if (env) { if (env.save) env.save(); if (env.refresh) env.refresh(); }
   }
   return { membersOf: membersOf, bodyOf: bodyOf, chromeH: chromeH, tabRect: tabRect,
-    tabIndexAt: tabIndexAt, closeRect: closeRect, summary: summary, relayout: relayout };
+    tabIndexAt: tabIndexAt, closeRect: closeRect, summary: summary, relayout: relayout,
+    weights: weights, syncWeights: syncWeights };
 })();

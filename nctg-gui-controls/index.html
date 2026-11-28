@@ -18,6 +18,17 @@
   #pal h2{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:8px 4px 6px}
   .card{background:linear-gradient(180deg,#323335,#1f2022);border:1px solid #000;border-radius:6px;padding:8px;margin:0 0 8px;cursor:grab;user-select:none}
   .card:hover{border-color:#4a8af4}.card b{display:block;font-size:12px}.card span{font-size:10px;color:#5a5c5e;font-family:ui-monospace,monospace}
+  .card canvas.thumb{width:100%;display:block;background:#0f0f10;border:1px solid #000;border-radius:4px;margin:6px 0 4px;box-shadow:inset 0 1px 3px rgba(0,0,0,.9);pointer-events:none}
+  .treebox{background:#0f0f10;border:1px solid #000;border-radius:4px;margin:0 0 8px;padding:4px;box-shadow:inset 0 1px 3px rgba(0,0,0,.9)}
+  .tsub{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:8px 4px 4px}
+  .tnode{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:3px;cursor:pointer;font-size:12px;color:#c2c3c4;white-space:nowrap}
+  .tnode:hover{background:#1e3a1e}
+  .tnode.sel{background:#1e3a1e;color:#fff;box-shadow:inset 0 0 0 1px #5cb85c}
+  .tnode.dim{opacity:.45}
+  .tnode .tw{width:14px;color:#5cb85c;font-size:10px;text-align:center;flex:none}
+  .tnode .tlabel{overflow:hidden;text-overflow:ellipsis}
+  .tnode .tkind{margin-left:auto;font-size:9px;color:#5a5c5e;font-family:ui-monospace,monospace;flex:none}
+  #insp select{flex:1;min-width:0;background:#0f0f10;border:1px solid #000;border-radius:3px;color:#e8e8e8;padding:4px 6px;font-size:12px;box-shadow:inset 0 1px 3px #000}
   #wrap{flex:1;position:relative;overflow:auto}
   #presetWrap{position:relative}
   #presetMenu{position:absolute;top:30px;left:0;z-index:60;background:#1e1f21;border:1px solid #000;border-radius:6px;overflow:hidden;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.7)}
@@ -38,6 +49,15 @@
   .nct-thumb::after{content:"";position:absolute;left:3px;right:3px;top:9px;height:2px;background:#111;border-radius:1px}
   #insp button{width:100%;margin:4px 0;background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:6px;cursor:pointer}
   .hint{font-size:11px;color:#8a8d90;line-height:1.6}
+  /* Custom scrollbars — palette, stage wrap, inspector. Theme: dark inset well
+     track, raised thumb, blue glow on hover. */
+  #pal,#insp,#wrap{scrollbar-width:thin;scrollbar-color:#3a3b3e #0f0f10}
+  #pal::-webkit-scrollbar,#insp::-webkit-scrollbar,#wrap::-webkit-scrollbar{width:10px;height:10px}
+  #pal::-webkit-scrollbar-track,#insp::-webkit-scrollbar-track,#wrap::-webkit-scrollbar-track{background:#0f0f10;box-shadow:inset 0 1px 3px rgba(0,0,0,.9)}
+  #pal::-webkit-scrollbar-thumb,#insp::-webkit-scrollbar-thumb,#wrap::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#3a3b3e 0%,#242528 100%);border:2px solid #0f0f10;border-radius:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(0,0,0,.6);min-height:32px}
+  #pal::-webkit-scrollbar-thumb:hover,#insp::-webkit-scrollbar-thumb:hover,#wrap::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#4a8af4 0%,#2a5ab5 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 0 8px rgba(74,138,244,.45)}
+  #pal::-webkit-scrollbar-thumb:active,#insp::-webkit-scrollbar-thumb:active,#wrap::-webkit-scrollbar-thumb:active{background:linear-gradient(180deg,#2f66c6 0%,#224ea0 100%)}
+  #pal::-webkit-scrollbar-corner,#insp::-webkit-scrollbar-corner,#wrap::-webkit-scrollbar-corner{background:#0f0f10}
 </style>
 </head>
 <body>
