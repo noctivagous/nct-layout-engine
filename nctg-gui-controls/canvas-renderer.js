@@ -1,5 +1,6 @@
 /* Canvas painting for the GUI builder. */
 var NCTBuilderCanvasRenderer = (function () {
+  var inactiveControls = new WeakMap();
   function draw(env) {
     var canvas = env.canvas, DPR = env.DPR, g = env.g, items = env.items;
     var selected = env.selected, mode = env.mode, showCfg = env.showCfg, dropPreview = env.dropPreview, K = env.K;
@@ -10,10 +11,55 @@ var NCTBuilderCanvasRenderer = (function () {
     g.setTransform(DPR, 0, 0, DPR, 0, 0);
     var theme = NCTStudioThemes.get();
     g.fillStyle = theme.canvas; g.fillRect(0, 0, W, H);
-    // dotted backdrop
-    g.fillStyle = "rgba(255,255,255,0.05)";
-    for (var dx = 8; dx < W; dx += 24) for (var dy = 8; dy < H; dy += 24) g.fillRect(dx, dy, 1, 1);
+    // Workspace grid: small dots every 24 units and brighter major dots at
+    // 120 units. It sits behind canvases and scales with the workspace.
+    for (var dx = 0; dx < W; dx += 24) for (var dy = 0; dy < H; dy += 24) {
+      var major = dx % 120 === 0 && dy % 120 === 0;
+      g.fillStyle = major ? "rgba(196,213,205,0.22)" : "rgba(196,213,205,0.09)";
+      g.fillRect(dx, dy, major ? 2 : 1, major ? 2 : 1);
+    }
+    (env.inactiveCanvases || []).forEach(function(c) {
+      var s=c.stage, x=s.x, y=s.y;
+      g.save();g.fillStyle=theme.stage;g.fillRect(x,y,s.w,s.h);
+      g.fillStyle='#293633';g.fillRect(x,y-44,s.w,24);g.strokeStyle='#56745d';g.strokeRect(x+.5,y-43.5,s.w-1,23);
+      g.fillStyle='#d4e8d6';g.font='600 11px system-ui, sans-serif';g.textAlign='left';g.textBaseline='middle';g.fillText(c.name || 'Canvas',x+9,y-32);
+      if(mode==='arrange' && env.rulerEnabled) {
+        g.fillStyle='rgba(29,33,33,.94)';g.fillRect(x,y-20,s.w,20);g.fillRect(x-24,y,24,s.h);
+        g.strokeStyle='rgba(154,190,164,.65)';g.fillStyle='#a7b8ad';g.font='9px ui-monospace, monospace';g.textBaseline='alphabetic';
+        for(var ix=0;ix<=s.w;ix+=10){g.beginPath();g.moveTo(x+ix+.5,y);g.lineTo(x+ix+.5,y-(ix%100===0?9:ix%50===0?6:3));g.stroke();if(ix%100===0)g.fillText(String(ix),x+ix+2,y-10);}
+        for(var iy=0;iy<=s.h;iy+=10){g.beginPath();g.moveTo(x,y+iy+.5);g.lineTo(x-(iy%100===0?9:iy%50===0?6:3),y+iy+.5);g.stroke();if(iy%100===0){g.save();g.translate(x-11,y+iy+2);g.rotate(-Math.PI/2);g.fillText(String(iy),0,0);g.restore();}}
+      }
+      g.strokeStyle='rgba(123,224,123,.4)';g.setLineDash([4,3]);g.strokeRect(x+.5,y+.5,s.w,s.h);g.setLineDash([]);
+      var cached=inactiveControls.get(c);
+      if(!cached || cached.items!==c.items) {cached={items:c.items,controls:[]};inactiveControls.set(c,cached);}
+      (c.items || []).forEach(function(it,index) {
+        var def=(env.canvasKinds || []).find(function(k){return k.kind===it.kind;});
+        var rect={x:x+it.x,y:y+it.y,w:it.w,h:it.h};
+        if(it.props || it.kind==='emptybox') {g.strokeStyle='rgba(123,224,123,.5)';g.setLineDash([6,4]);g.strokeRect(rect.x,rect.y,rect.w,rect.h);g.setLineDash([]);}
+        else if(def && def.make) {
+          var ctl=cached.controls[index];
+          if(!ctl) {
+            ctl=def.make();if(!ctl)return;
+            if(it.text!==undefined)ctl.text=it.text;if(it.opts && ctl.options)ctl.options=it.opts.slice();
+            var rec=c.document && c.document.components && c.document.components.find(function(record){return record.id===it.componentId;});
+            if(rec && rec.rows!==undefined && ctl.setDims)ctl.setDims(rec.rows,rec.steps);
+            if(rec && rec.min!==undefined && ctl.kind==='scrub' && ctl.setRange)ctl.setRange(rec.min,rec.max);
+            if(rec && rec.galleryState && ctl.restore)ctl.restore(rec.galleryState);
+            cached.controls[index]=ctl;
+          }
+          NCTControlPresentation.draw(g,ctl,rect,it.presentation,it.label || def.label);
+        }
+      });
+      g.restore();
+    });
     var st = stageRect(), pick = device();
+    if (mode === 'arrange') {
+      g.save();g.fillStyle='#293633';g.fillRect(st.x,st.y-44,st.w,24);
+      g.strokeStyle='#56745d';g.lineWidth=1;g.strokeRect(st.x+.5,st.y-43.5,Math.max(0,st.w-1),23);
+      g.beginPath();g.rect(st.x,st.y-44,st.w,24);g.clip();
+      g.fillStyle='#d4e8d6';g.font='600 11px system-ui, sans-serif';g.textAlign='left';g.textBaseline='middle';
+      g.fillText(env.canvasName || 'Canvas',st.x+9,st.y-32);g.restore();
+    }
     // stage body
     g.fillStyle = theme.stage; g.fillRect(st.x, st.y, st.w, st.h);
     if (mode === 'arrange' && env.dotGridEnabled && !env.canvasScaffold) {

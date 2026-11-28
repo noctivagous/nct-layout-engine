@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Icon Samples — 512px masters</title>
+<style>
+  html,body{margin:0;padding:24px;background:#0c0c0c;color:#e8e8e8;font:14px system-ui}
+  h1{font-size:15px;letter-spacing:.1em}
+  .row{display:flex;flex-wrap:wrap;gap:24px}
+  figure{margin:0;text-align:center}
+  figcaption{margin-top:8px;color:#8a8d90;font-size:12px}
+  canvas{width:512px;height:512px;display:block;background:#0f0f10;border:1px solid #000;border-radius:8px}
+</style>
+</head>
+<body>
+<h1>ICON SAMPLES · 512×512 masters</h1>
+<div class="row">
+  <figure><canvas id="s-knob" width="512" height="512"></canvas><figcaption>1 · Knob (Studio render)</figcaption></figure>
+  <figure><canvas id="s-fader" width="512" height="512"></canvas><figcaption>2 · Tall Fader (Studio render)</figcaption></figure>
+  <figure><canvas id="s-pad" width="512" height="512"></canvas><figcaption>3 · Drum Pad (Studio render)</figcaption></figure>
+  <figure><canvas id="s-tr" width="512" height="512"></canvas><figcaption>4 · TR Sequencer (Studio render)</figcaption></figure>
+  <figure><canvas id="s-layout" width="512" height="512"></canvas><figcaption>5 · LAYOUT section chip (new painter)</figcaption></figure>
+</div>
+<script src="../web/nct-engine.js"></script>
+<script src="studio-themes.js"></script>
+<script src="studio.js"></script>
+<script>
+(function () {
+  var S = 512, PAD = 28;
+  function well(cv) {
+    var c = cv.getContext("2d");
+    c.fillStyle = "#0f0f10"; c.fillRect(0, 0, S, S);
+    c.strokeStyle = "rgba(0,0,0,.9)"; c.lineWidth = 2;
+    c.strokeRect(1, 1, S - 2, S - 2);
+    return c;
+  }
+  function fitDraw(cv, ctl, dw, dh) {
+    var c = well(cv);
+    var s = Math.min((S - PAD * 2) / dw, (S - PAD * 2) / dh);
+    var w = Math.max(4, dw * s), h = Math.max(4, dh * s);
+    ctl.draw(c, { x: (S - w) / 2, y: (S - h) / 2, w: w, h: h });
+  }
+  var K = window.Studio || window.NCTStudio || Studio;
+  fitDraw(document.getElementById("s-knob"),
+    K.Knob("CUTOFF", function (v) { return Math.round(v * 127); }, 0), 110, 140);
+  fitDraw(document.getElementById("s-fader"),
+    K.Fader("GAIN", function (v) { return v < 0.03 ? "-inf" : (v * 80 - 60).toFixed(1); }), 90, 270);
+  fitDraw(document.getElementById("s-pad"), K.Pad("KICK"), 110, 130);
+  fitDraw(document.getElementById("s-tr"), K.TR(6, 16), 520, 220);
+  // 5 · section chip prototype: raised shaded chip + green grid motif,
+  // same gradient language as .card (.treebox well behind it).
+  (function () {
+    var cv = document.getElementById("s-layout"), c = well(cv);
+    var x = 56, y = 56, w = S - 112, h = S - 112;
+    var g = c.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, "#3a3d40"); g.addColorStop(0.5, "#2a2d30"); g.addColorStop(1, "#1f2022");
+    c.fillStyle = g;
+    c.beginPath(); c.roundRect(x, y, w, h, 48); c.fill();
+    c.strokeStyle = "#000"; c.lineWidth = 3; c.stroke();
+    c.strokeStyle = "rgba(255,255,255,.14)"; c.lineWidth = 2;
+    c.beginPath(); c.roundRect(x + 3, y + 3, w - 6, h - 6, 44); c.stroke();
+    c.strokeStyle = "#5cb85c"; c.lineWidth = 10; c.setLineDash([]);
+    c.shadowColor = "rgba(123,224,123,.45)"; c.shadowBlur = 24;
+    var gx = x + 88, gy = y + 88, gw = w - 176, gh = h - 176, n = 3;
+    for (var i = 0; i <= n; i++) {
+      var lx = gx + gw * i / n, ly = gy + gh * i / n;
+      c.beginPath(); c.moveTo(lx, gy); c.lineTo(lx, gy + gh); c.stroke();
+      c.beginPath(); c.moveTo(gx, ly); c.lineTo(gx + gw, ly); c.stroke();
+    }
+    c.shadowBlur = 0;
+  })();
+})();
+</script>
+</body>
+</html>

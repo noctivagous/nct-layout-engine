@@ -8,12 +8,15 @@
   @font-face{font-family:"Inter";src:url("fonts/inter-var.woff2") format("woff2");font-weight:100 900;font-display:swap}
   @font-face{font-family:"JetBrains Mono";src:url("fonts/jetbrains-mono-var.woff2") format("woff2");font-weight:100 800;font-display:swap}
   html,body{margin:0;padding:0;height:100%;background:#0c0c0c;color:#e8e8e8;font:13px/1.4 "Inter","IBM Plex Sans",Arial,sans-serif;overflow:hidden}
-  #bar{height:44px;display:flex;gap:8px;align-items:center;padding:0 12px;background:#1e1f22;border-bottom:1px solid #000}
+  #bar{height:44px;display:flex;align-items:stretch;background:#1e1f22;border-bottom:1px solid #000;position:relative;z-index:20}
+  .header-segment{box-sizing:border-box;display:flex;align-items:center;min-width:0;padding:0 8px;border-right:1px solid #080909}.header-segment.library,.header-segment.inspector{flex:none}.header-segment.inspector{border-right:0}.header-segment.workspace{flex:1;gap:6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}.header-segment.workspace::-webkit-scrollbar{height:4px}.header-segment.workspace>*,.header-segment.inspector>*{flex:none;white-space:nowrap}
   #bar h1{font-size:13px;margin:0;letter-spacing:.12em}
   #bar button{background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:5px 10px;cursor:pointer;font-size:12px}
   #bar button.on{background:#4a8af4;color:#fff}
   #status{margin-left:auto;font:11px ui-monospace,monospace;color:#8a8d90}
-  #main{display:flex;height:calc(100% - 44px)}
+  #main{display:flex;height:calc(100% - 67px)}
+  #footer{display:flex;height:22px;box-sizing:border-box;border-top:1px solid #080909;background:linear-gradient(#292c2e,#191b1c);color:#aeb9bf;font:10px "Inter",Arial,sans-serif}
+  #footer>div{box-sizing:border-box;min-width:0;border-right:1px solid #080909;padding:3px 8px;line-height:15px}#footer-workspace{flex:1}#footer-inspector{border-right:0}#workspace-zoom{font-family:"JetBrains Mono",monospace;color:#c5d2d8}
   #pal{width:196px;background:#1a1b1d;border-right:1px solid #000;overflow-y:auto;padding:8px}
   #canvas-controls{padding:8px;border-bottom:1px solid #000;background:#1a1b1d} #canvas-controls h2{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:0 0 6px} #canvas-controls button,#canvas-controls select,#canvas-controls input{box-sizing:border-box;width:100%;margin:3px 0;background:#25272a;color:#dbe5ed;border:1px solid #080909;border-radius:4px;padding:5px;font-size:11px} #pal h2{font-size:10px;letter-spacing:.15em;color:#8a8d90;margin:8px 4px 6px}
   .card{background:linear-gradient(180deg,#323335,#1f2022);border:1px solid #000;border-radius:6px;padding:8px;margin:0 0 8px;cursor:grab;user-select:none}
@@ -70,7 +73,11 @@
   .tnode .tlabel{overflow:hidden;text-overflow:ellipsis}
   .tnode .tkind{margin-left:auto;font-size:9px;color:#5a5c5e;font-family:ui-monospace,monospace;flex:none}
   #insp select{flex:1;min-width:0;background:#0f0f10;border:1px solid #000;border-radius:3px;color:#e8e8e8;padding:4px 6px;font-size:12px;box-shadow:inset 0 1px 3px #000}
-  #wrap{flex:1;position:relative;overflow:auto}
+  #workspace-shell{flex:1;min-width:0;min-height:0;position:relative;overflow:hidden}
+  #wrap{width:100%;height:100%;min-width:0;min-height:0;position:relative;overflow:scroll;overscroll-behavior:contain;box-sizing:border-box}
+  .workspace-ruler{position:absolute;left:0;right:10px;height:18px;z-index:8;pointer-events:none}.workspace-ruler.top{top:0}.workspace-ruler.bottom{bottom:10px}
+  .workspace-ruler.left{left:0;top:0;bottom:10px;right:auto;width:22px;height:auto}.workspace-ruler[hidden]{display:none}
+  .ruler-settings{position:relative}.ruler-settings summary{cursor:pointer;background:#292b2e;border:1px solid #080909;border-radius:4px;padding:6px;color:#dbe5ed;white-space:nowrap;list-style:none}.ruler-settings summary::-webkit-details-marker{display:none}.ruler-settings-panel{position:fixed;z-index:100;background:#202326;border:1px solid #555;border-radius:4px;box-shadow:0 4px 12px #000a;padding:8px;min-width:180px}.ruler-settings-panel label{display:flex;align-items:center;gap:6px;padding:3px;white-space:nowrap;font-size:11px}
   #presetWrap{position:relative}
   .theme-control{display:inline-flex;align-items:center;gap:5px;color:#aeb6bd;font-size:10px;white-space:nowrap}.theme-control select{background:#25282c;color:#e1e5e8;border:1px solid #080909;border-radius:4px;padding:4px;font-size:11px}
   .segctl{display:inline-flex;align-items:center;gap:6px}
@@ -78,7 +85,7 @@
   .segctl button{border-radius:0;margin-left:-9px}
   .segctl button:first-of-type{border-radius:4px 0 0 4px}
   .segctl button:last-of-type{border-radius:0 4px 4px 0}
-  #presetMenu{position:absolute;top:30px;left:0;z-index:60;background:#1e1f21;border:1px solid #000;border-radius:6px;overflow:hidden;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.7)}
+  #presetMenu{position:fixed;z-index:60;background:#1e1f21;border:1px solid #000;border-radius:6px;overflow:hidden;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.7)}
   #presetMenu button{display:block;width:100%;text-align:left;background:none;border:none;border-bottom:1px solid #111;color:#c2c3c4;padding:9px 12px;cursor:pointer;font-size:12px}
   #presetMenu button:last-child{border-bottom:none}
   #presetMenu button:hover{background:#2a4a7a;color:#fff}
@@ -142,55 +149,60 @@
   .nct-thumb::after{content:"";position:absolute;left:3px;right:3px;top:9px;height:2px;background:#111;border-radius:1px}
   #insp button{width:100%;margin:4px 0;background:#323335;color:#c2c3c4;border:1px solid #000;border-radius:4px;padding:6px;cursor:pointer}
   .hint{font-size:11px;color:#8a8d90;line-height:1.6}
-  /* Custom scrollbars — palette, stage wrap, inspector. Theme: dark inset well
-     track, raised thumb, blue glow on hover. */
-  #pal,#insp,#wrap,.inspector-tree-scroll{scrollbar-width:thin;scrollbar-color:#3a3b3e #0f0f10}
-  #pal::-webkit-scrollbar,#insp::-webkit-scrollbar,#wrap::-webkit-scrollbar{width:10px;height:10px}
-  #pal::-webkit-scrollbar-track,#insp::-webkit-scrollbar-track,#wrap::-webkit-scrollbar-track{background:#0f0f10;box-shadow:inset 0 1px 3px rgba(0,0,0,.9)}
-  #pal::-webkit-scrollbar-thumb,#insp::-webkit-scrollbar-thumb,#wrap::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#3a3b3e 0%,#242528 100%);border:2px solid #0f0f10;border-radius:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(0,0,0,.6);min-height:32px}
-  #pal::-webkit-scrollbar-thumb:hover,#insp::-webkit-scrollbar-thumb:hover,#wrap::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#4a8af4 0%,#2a5ab5 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 0 8px rgba(74,138,244,.45)}
-  #pal::-webkit-scrollbar-thumb:active,#insp::-webkit-scrollbar-thumb:active,#wrap::-webkit-scrollbar-thumb:active{background:linear-gradient(180deg,#2f66c6 0%,#224ea0 100%)}
-  #pal::-webkit-scrollbar-corner,#insp::-webkit-scrollbar-corner,#wrap::-webkit-scrollbar-corner{background:#0f0f10}
+  /* A shared dark scrollbar treatment for both axes in all app panels. */
+  *{scrollbar-width:thin;scrollbar-color:#3a3b3e #0f0f10}
+  *::-webkit-scrollbar{width:10px;height:10px}
+  *::-webkit-scrollbar-track{background:#0f0f10;box-shadow:inset 0 1px 3px rgba(0,0,0,.9)}
+  *::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#3a3b3e 0%,#242528 100%);border:2px solid #0f0f10;border-radius:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(0,0,0,.6);min-height:32px;min-width:32px}
+  *::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#4a8af4 0%,#2a5ab5 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 0 8px rgba(74,138,244,.45)}
+  *::-webkit-scrollbar-thumb:active{background:linear-gradient(180deg,#2f66c6 0%,#224ea0 100%)}
+  *::-webkit-scrollbar-corner{background:#0f0f10}
 </style>
 <link rel="stylesheet" href="builder-theme.css">
 </head>
 <body>
 <div id="bar">
+ <div class="header-segment library" id="header-library">
   <h1>NCTG GUI BUILDER</h1>
-  <button id="mArrange" class="on">Arrange</button>
-  <button id="mPlay">Play</button>
+ </div><div class="header-segment workspace" id="header-workspace">
+  <button id="mArrange" class="on"><img class="ui-ico" src="icons/arrange.png" alt="">Arrange</button>
+  <button id="mPlay"><img class="ui-ico" src="icons/play.png" alt="">Play</button>
   <button id="bReset">Reset</button>
   <button id="bClear">Clear</button>
   <button id="bExport">Export</button>
   <button id="bImport">Import</button>
   <label class="theme-control">Theme <select id="component-theme" aria-label="Theme"><option value="shaded">Shaded</option><option value="flat">Flat</option></select></label>
   <span class="segctl"><span class="seglabel">CONFIG</span><button id="cfgHide">Hide</button><button id="cfgShow" class="on">Show</button></span>
-  <button id="alignment-guides" class="on" aria-pressed="true" title="Show alignment guides in free placement">Alignment guides</button>
+  <button id="alignment-guides" class="on" aria-pressed="true" title="Show alignment guides in free placement"><img class="ui-ico" src="icons/alignment-guides.png" alt="">Alignment guides</button>
   <button id="edge-construction" class="on" aria-pressed="true" title="Show box edge construction lines in free placement">Edge lines</button>
-  <button id="canvas-dot-grid" class="on" aria-pressed="true" title="Show the free-placement dot grid">Dot grid</button>
-  <button id="canvas-ruler" class="on" aria-pressed="true" title="Show the canvas perimeter ruler">Ruler</button>
+  <button id="canvas-dot-grid" class="on" aria-pressed="true" title="Show the free-placement dot grid"><img class="ui-ico" src="icons/dot-grid.png" alt="">Dot grid</button>
+  <button id="canvas-ruler" class="on" aria-pressed="true" title="Show the canvas perimeter ruler"><img class="ui-ico" src="icons/ruler.png" alt="">Ruler</button>
+  <details class="ruler-settings"><summary>Ruler settings ▾</summary><div class="ruler-settings-panel"><label><input type="checkbox" id="ruler-top-visible">Top ruler</label><label><input type="checkbox" id="ruler-top-numbers">Top numbers</label><label><input type="checkbox" id="ruler-bottom-visible">Bottom ruler</label><label><input type="checkbox" id="ruler-bottom-numbers">Bottom numbers</label><label><input type="checkbox" id="ruler-left-visible">Left ruler</label><label><input type="checkbox" id="ruler-left-numbers">Left numbers</label></div></details>
   <div id="presetWrap"><button id="presetBtn">Load: Starter ▾</button><div id="presetMenu" hidden></div></div>
   <input type="file" id="fImport" accept=".json" hidden>
+ </div><div class="header-segment inspector" id="header-inspector">
   <span id="status"></span>
+ </div>
 </div>
 <div id="main">
   <aside id="sidebar" aria-label="Builder library">
-    <details><summary>CANVAS CONTAINERS</summary><section id="canvas-controls"></section></details>
-    <details><summary>MODULE ATTACHMENTS</summary><section id="module-controls" style="padding:8px"></section></details>
-    <details class="library" open><summary>COMPONENT LIBRARY</summary>
+    <details><summary><img class="ui-ico" src="icons/canvas-containers.png" alt="">CANVAS CONTAINERS</summary><section id="canvas-controls"></section></details>
+    <details><summary><img class="ui-ico" src="icons/module-attachments.png" alt="">MODULE ATTACHMENTS</summary><section id="module-controls" style="padding:8px"></section></details>
+    <details class="library" open><summary><img class="ui-ico" src="icons/component-library.png" alt="">COMPONENT LIBRARY</summary>
       <div class="library-body">
         <div id="library-filters">
           <label><span>Category</span><select id="library-category" aria-label="Component category"><option value="all">All categories</option></select></label>
-          <label><span>Search</span><input id="library-search" type="search" placeholder="Filter components" aria-label="Filter components" autocomplete="off"></label>
+          <label><span><img class="ui-ico" src="icons/search.png" alt="">Search</span><input id="library-search" type="search" placeholder="Filter components" aria-label="Filter components" autocomplete="off"></label>
         </div>
         <div id="drop-config"><strong>ON DROP</strong><label><input id="drop-size-parent" type="checkbox"> Size to Parent Bounds</label></div>
         <div id="pal"></div>
       </div>
     </details>
   </aside>
-  <div id="wrap"><canvas id="stage"></canvas><label id="canvas-perimeter" hidden>Canvas layout <select id="canvas-perimeter-scaffold" aria-label="Canvas perimeter layout scaffold"><option value="none">Free placement</option><option value="flow">Flow scaffold</option><option value="stack">Stack scaffold</option><option value="columns">Columns scaffold</option></select></label><div id="ghost"></div></div>
+  <div id="workspace-shell"><div id="wrap" title="Scroll to zoom. Drag the canvas title or empty canvas to move it. Drag outside the canvas, or hold Space and drag, to pan."><canvas id="stage"></canvas><label id="canvas-perimeter" hidden>Canvas layout <select id="canvas-perimeter-scaffold" aria-label="Canvas perimeter layout scaffold"><option value="none">Free placement</option><option value="flow">Flow scaffold</option><option value="stack">Stack scaffold</option><option value="columns">Columns scaffold</option></select></label><div id="ghost"></div></div><canvas class="workspace-ruler top" id="workspace-ruler-top" aria-hidden="true"></canvas><canvas class="workspace-ruler bottom" id="workspace-ruler-bottom" aria-hidden="true"></canvas><canvas class="workspace-ruler left" id="workspace-ruler-left" aria-hidden="true"></canvas></div>
   <div id="insp"></div>
 </div>
+<footer id="footer" aria-label="Application status"><div id="footer-library"></div><div id="footer-workspace"><span>Zoom </span><output id="workspace-zoom" aria-label="Workspace magnification">100%</output></div><div id="footer-inspector"></div></footer>
 <script src="../web/nct-engine.js"></script>
 <script src="studio-themes.js"></script>
 <script src="studio.js"></script>

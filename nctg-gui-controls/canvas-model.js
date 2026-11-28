@@ -23,3 +23,15 @@ class CanvasContainer {
     return {x:x, y:y, w:Math.max(0, width - 2*x), h:Math.max(0, height - 2*y)};
   }
 }
+// New canvases follow reading order, two per row. Existing positions are
+// retained so manually arranged canvases do not jump when another is added.
+function canvasWorkspacePosition(canvases) {
+  var index=canvases.length, col=index%2, row=Math.floor(index/2), gap=100;
+  var x=40, y=56;
+  for(var r=0;r<row;r++) {
+    var rowEntries=canvases.slice(r*2,r*2+2);
+    y=Math.max(y,Math.max.apply(null,rowEntries.map(function(c){return (Number.isFinite(c.stage.y)?c.stage.y:56)+c.stage.h;}))+gap);
+  }
+  if(col) {var left=canvases[index-1].stage;x=(Number.isFinite(left.x)?left.x:40)+left.w+gap;}
+  return {x:x,y:y};
+}

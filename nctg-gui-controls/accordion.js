@@ -53,6 +53,7 @@ var NCTBuilderAccordion = (function () {
       var h = document.createElement("div"); h.className = "acc-h";
       var tw = document.createElement("span"); tw.className = "tw"; tw.textContent = isOpen ? "▾" : "▸";
       h.appendChild(tw);
+      if (s.icon) { var ic = document.createElement("img"); ic.className = "ui-ico"; ic.src = s.icon; ic.alt = ""; h.appendChild(ic); }
       var t = document.createElement("span"); t.className = "atitle"; t.textContent = s.title; h.appendChild(t);
       if (s.summary) { var sm = document.createElement("span"); sm.className = "asum"; sm.textContent = s.summary; h.appendChild(sm); }
       h.addEventListener("click", function () { accToggle(sections, s.id, mode, opts.onToggle); });
