@@ -15,6 +15,7 @@
   var workspaceZoom = 1, spacePan = false, workspacePan = null;
   var items = [], selected = null, mode = "arrange", snap = true, uid = 0;
   var selection = new Set();
+  var canvasSelected=false;
   var drag = null, cascade = 0, showCfg = true, dropPreview = null;
   var alignmentEnabled = true, alignmentGuides = [], alignmentTimer = null;
   var edgeConstructionEnabled = true;
@@ -50,6 +51,7 @@
   }
   // selection always resolves onto a live document box (null clears)
   function selectItem(it) {
+    canvasSelected=false;
     selected = (it && docBoxOf(it)) ? it : null;
     selection.clear();if(selected)selection.add(selected.id);
     return selected;
@@ -121,11 +123,11 @@
   }
   function currentCanvas() { return projectCanvases.find(function(c) { return c.id === activeCanvasId; }); }
   function normalizeProject(doc) {
-    if (doc && Array.isArray(doc.canvases) && doc.canvases.length) {
+    if (doc && Array.isArray(doc.canvases)) {
       projectCanvases = doc.canvases.map(function(c){return new CanvasContainer(c);});
       projectCanvases.forEach(function(c,i){if(!Number.isFinite(c.stage.x)||!Number.isFinite(c.stage.y)){var pos=canvasWorkspacePosition(projectCanvases.slice(0,i));c.stage.x=pos.x;c.stage.y=pos.y;}});
       canvasCounter = projectCanvases.reduce(function(max,c) { var m = /^canvas-(\d+)$/.exec(c.id || ""); return Math.max(max,m ? +m[1] : 0); },0);
-      activeCanvasId = projectCanvases.some(function(c){return c.id===doc.activeCanvasId;}) ? doc.activeCanvasId : projectCanvases[0].id;
+      activeCanvasId = projectCanvases.some(function(c){return c.id===doc.activeCanvasId;}) ? doc.activeCanvasId : (projectCanvases[0] && projectCanvases[0].id || null);
     } else {
       var c = newCanvas("window");
       c.stage = doc && doc.stage || c.stage;
@@ -140,7 +142,7 @@
     p.fixed = true;
     var root = {id:"__canvas__", x:-8, y:-8, w:stage.w+16, h:stage.h+16, layout:p,
       _contentBounds:current.contentBounds(stage.w,stage.h),
-      members:items.filter(function(it){return !it.parent;}).map(function(it){return it.id;})};
+      members:items.filter(function(it){return !it.parent && !it.workspaceItem;}).map(function(it){return it.id;})};
     NCTLayout.relayoutTree(root, {items:items});
     resolveAttachments();
   }
@@ -165,7 +167,7 @@
   document.getElementById('canvas-perimeter-scaffold').addEventListener('change',function(e){setCanvasScaffold(e.target.value);});
   function renderCanvasControls() {
     var host=document.getElementById("canvas-controls"), c=currentCanvas();
-    if (!host || !c) return;
+    if (!host) return;
     host.replaceChildren();
     var select=document.createElement("select"); select.setAttribute("aria-label","Current canvas");
     projectCanvases.forEach(function(entry){ var o=document.createElement("option");o.value=entry.id;o.textContent=entry.name+" · "+(entry.type==="webpage"?"Web Page":"Window");o.selected=entry.id===activeCanvasId;select.appendChild(o); });
@@ -175,6 +177,7 @@
       var maxBottom=Math.max.apply(null,projectCanvases.map(function(c){return c.stage.y+c.stage.h;}));
       workspaceZoom=Math.max(.25,Math.min(workspaceZoom,(wrap.clientWidth-30)/(maxRight+30),(wrap.clientHeight-30)/(maxBottom+60)));fit();wrap.scrollLeft=0;wrap.scrollTop=0;
     });host.appendChild(b); });
+    if(!c){syncCanvasPerimeter();return;}
     var name=document.createElement("input"); name.value=c.name;name.setAttribute("aria-label","Canvas name");name.addEventListener("change",function(){c.name=name.value.trim()||"Canvas";save();renderCanvasControls();refreshInspector();});host.appendChild(name);
     var base=document.createElement("select");base.setAttribute("aria-label","Canvas base layout scaffold");
     [["none","Free placement"],["flow","Flow scaffold"],["stack","Stack scaffold"],["columns","Columns scaffold"]].forEach(function(pair){var o=document.createElement("option");o.value=pair[0];o.textContent=pair[1];o.selected=(c.baseLayoutScaffold ? c.baseLayoutScaffold.config.type : "none")===pair[0];base.appendChild(o);});
@@ -198,7 +201,7 @@
       var doc = JSON.parse(localStorage.getItem(storeKey()) || "null");
       if (!doc) return false;
       normalizeProject(doc);
-      return restoreCanvas(currentCanvas());
+      return currentCanvas() ? restoreCanvas(currentCanvas()) : true;
     } catch (e) { return false; }
   }
   function restoreCanvas(canvasDoc) {
@@ -327,7 +330,7 @@
       ctl: null,
       layout: def.layout ? JSON.parse(JSON.stringify(def.layout)) : null,
       members: def.layout ? [] : null,
-      parent: extra.parent || null };
+      parent: extra.parent || null, workspaceItem:!!extra.workspaceItem };
     var boxId = extra.boxId || ('box-' + (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)));
     // creation operates on the live document: register the box (reused when
     // restoring a snapshot), carrying this box's layout config with it.
@@ -362,7 +365,7 @@
     if (it.componentId) syncRecordFromItem(it);
     items.push(it); selectItem(it);
     if (it.parent) { var L = byId(it.parent); if (L && L.members) { L.members.push(it.id); relayout(L); } }
-    if (!quiet) { if (!it.parent) applyBaseScaffold(); save(); }
+    if (!quiet) { if (!it.parent && !it.workspaceItem) applyBaseScaffold(); save(); }
     refreshInspector();
     return it;
   }
@@ -490,7 +493,7 @@
     try {
       var idx = {}; items.forEach(function (it, i) { idx[it.id] = i; });
       var c = currentCanvas();
-      if (!c) return;
+      if (!c) {localStorage.setItem(storeKey(),JSON.stringify({version:2,activeCanvasId:null,canvases:projectCanvases}));return;}
       var doc = currentDoc();
       c.stage = { x: stage.x, y: stage.y, w: stage.w, h: stage.h };
       c.dataFields = dataStore.snapshot();
@@ -1036,6 +1039,7 @@
   function draw() {
     NCTBuilderCanvasRenderer.draw({ canvas: canvas, DPR: DPR * workspaceZoom, g: g, items: items,
       selected: selected, mode: mode, showCfg: showCfg, dropPreview: dropPreview, K: K,
+      canvasSelected:canvasSelected,hasCanvas:!!currentCanvas(),
       selection: selection,
       alignmentGuides: alignmentGuides,
       edgeConstructionEnabled: edgeConstructionEnabled,
@@ -1292,7 +1296,8 @@
     if (mode === "arrange") {
       var inactive=projectCanvases.slice().reverse().find(function(c){var s=c.stage;return c.id!==activeCanvasId && p.x>=s.x && p.x<=s.x+s.w && p.y>=s.y-44 && p.y<=s.y+s.h;});
       if(inactive) switchCanvas(inactive.id);
-      if(onCanvasTitle(p)) {drag={t:'canvas-move',dx:p.x-stage.x,dy:p.y-stage.y};canvas.style.cursor='grabbing';return;}
+      if(!currentCanvas()){startWorkspacePan(e);return;}
+      if(onCanvasTitle(p)) {selectItem(null);canvasSelected=true;refreshInspector();drag={t:'canvas-move',dx:p.x-stage.x,dy:p.y-stage.y};canvas.style.cursor='grabbing';return;}
       var attachChip = showCfg && selected && attachmentChipAt(selected,p);
       if (attachChip) { activateAttachment(selected,attachChip); return; }
       var handle = resizeHandleAt(selected, p);
@@ -1332,6 +1337,7 @@
         // Empty canvas belongs to the container; only the surrounding
         // workspace starts a pan. Space/middle-drag still pans anywhere.
         if (p.x >= stage.x && p.x <= stage.x + stage.w && p.y >= stage.y && p.y <= stage.y + stage.h) {
+          canvasSelected=true;
           drag={t:'canvas-move',dx:p.x-stage.x,dy:p.y-stage.y};canvas.style.cursor='grabbing';
         } else { drag=null;startWorkspacePan(e); }
       }
@@ -1365,7 +1371,7 @@
       canvas.style.cursor = hov;
       return;
     }
-    if (drag.t === 'canvas-move') {var previousX=stage.x,previousY=stage.y;stage.x=Math.max(24,Math.round(p.x-drag.dx));stage.y=Math.max(44,Math.round(p.y-drag.dy));items.filter(function(it){return it.workspaceItem;}).forEach(function(it){it.x-=stage.x-previousX;it.y-=stage.y-previousY;});fit();return;}
+    if (drag.t === 'canvas-move') {var previousX=stage.x,previousY=stage.y;stage.x=Math.max(24,Math.round(p.x-drag.dx));stage.y=Math.max(44,Math.round(p.y-drag.dy));items.filter(function(it){return it.workspaceItem;}).forEach(function(it){var dx=previousX-stage.x,dy=previousY-stage.y;it.x+=dx;it.y+=dy;if(it.layout)carryMembers(it,dx,dy);});fit();return;}
     if (drag.t === "divider") { dragDivider(drag, p); return; }
     if (drag.t === "stage") {
       stage.w = Math.max(320, sn(p.x - stage.x)); stage.h = Math.max(240, sn(p.y - stage.y)); applyBaseScaffold(); fit(); save();
@@ -1591,8 +1597,9 @@
     ghost.style.width = dims.dw + "px"; ghost.style.height = dims.dh + "px";
     ghost.style.left = (e.clientX - dims.dw / 2) + "px"; ghost.style.top = (e.clientY - 20) + "px";
     var bounds = canvas.getBoundingClientRect();
-    dropPreview = e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom
-      ? previewDrop({x:(e.clientX-bounds.left)/workspaceZoom,y:(e.clientY-bounds.top)/workspaceZoom}, null, Object.assign({},d,dims)) : null;
+    var previewPoint={x:(e.clientX-bounds.left)/workspaceZoom,y:(e.clientY-bounds.top)/workspaceZoom};
+    dropPreview = e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom && K.contains(stageRect(),previewPoint)
+      ? previewDrop(previewPoint, null, Object.assign({},d,dims)) : null;
   });
   window.addEventListener("pointerup", function (e) {
     if (gKind && ghost.style.display === "block") {
@@ -1602,6 +1609,12 @@
         var d2 = KINDS.filter(function (k) { return k.kind === gKind; })[0];
         var dims2=configuredDimensions(d2), preview=dropPreview;
         var point={x:(e.clientX-r.left)/workspaceZoom,y:(e.clientY-r.top)/workspaceZoom};
+        var onWorkspace=!K.contains(stageRect(),point);
+        if(onWorkspace && currentCanvas()) {
+          var workspaceItem=place(gKind,s.x-dims2.dw/2,s.y-20,dims2.dw,dims2.dh,true,{presentation:stockPresentation(d2),workspaceItem:true});
+          if(workspaceItem){workspaceItem.workspaceItem=true;save();refreshInspector();}
+          gKind=null;gDown=null;dropPreview=null;ghost.style.display='none';return;
+        }
         var slot=d2.make && !d2.template ? emptySlotAt(point,null) : null;
         if(slot) {
           insertIntoBox(slot,gKind,stockPresentation(d2));
@@ -2172,6 +2185,11 @@
     var tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
     if(e.code==='Space' && tag!=='BUTTON') {spacePan=true;e.preventDefault();return;}
+    if(mode==='arrange' && canvasSelected && (e.key==='Delete'||e.key==='Backspace')) {
+      e.preventDefault();var removed=activeCanvasId,index=projectCanvases.findIndex(function(c){return c.id===removed;});if(index<0)return;
+      projectCanvases.splice(index,1);delete canvasDocs[removed];items=[];selected=null;selection.clear();canvasSelected=false;activeCanvasId=null;
+      var next=projectCanvases[Math.min(index,projectCanvases.length-1)];if(next){activeCanvasId=next.id;uid=0;restoreCanvas(next);}save();fit();renderCanvasControls();refreshInspector();return;
+    }
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       deleteItem(selected);

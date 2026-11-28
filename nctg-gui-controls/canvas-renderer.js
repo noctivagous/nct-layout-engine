@@ -62,9 +62,10 @@ var NCTBuilderCanvasRenderer = (function () {
       g.restore();
     });
     var st = stageRect(), pick = device();
+    if(!env.hasCanvas){document.getElementById('status').textContent='No canvas';return;}
     if (mode === 'arrange') {
       g.save();g.fillStyle='#293633';g.fillRect(st.x,st.y-44,st.w,24);
-      g.strokeStyle='#56745d';g.lineWidth=1;g.strokeRect(st.x+.5,st.y-43.5,Math.max(0,st.w-1),23);
+      g.strokeStyle=env.canvasSelected?'#b8ffd0':'#56745d';g.lineWidth=env.canvasSelected?2:1;g.strokeRect(st.x+.5,st.y-43.5,Math.max(0,st.w-1),23);
       g.beginPath();g.rect(st.x,st.y-44,st.w,24);g.clip();
       g.fillStyle='#d4e8d6';g.font='600 11px system-ui, sans-serif';g.textAlign='left';g.textBaseline='middle';
       g.fillText(env.canvasName || 'Canvas',st.x+9,st.y-32);g.restore();
