@@ -16,18 +16,25 @@ var NCTBuilderCanvasRenderer = (function () {
     var st = stageRect(), pick = device();
     // stage body
     g.fillStyle = theme.stage; g.fillRect(st.x, st.y, st.w, st.h);
-    // engine column overlay: columns preset resolved on the stage rect
-    var cols = NCT.Scaffold.columns("G", pick.profile.columns);
-    var rr = cols.resolve(st);
-    for (var i = 0; i < pick.profile.columns; i++) {
-      var x1 = rr.v["c" + i], x2 = rr.v["c" + (i + 1)];
-      g.fillStyle = "rgba(92,184,92,0.07)"; g.fillRect(x1, st.y, x2 - x1, st.h);
-      g.fillStyle = "rgba(92,184,92,0.5)"; g.font = "9px system-ui"; g.textAlign = "left";
-      g.fillText(String(i + 1), x1 + 3, st.y + 12);
+    // Rulers sit outside the canvas, with zero at its top-left corner.
+    if (mode === 'arrange' && env.rulerEnabled) {
+      g.save();
+      g.fillStyle='rgba(29,33,33,.94)';
+      g.fillRect(st.x,st.y-20,st.w,20); g.fillRect(st.x-24,st.y,24,st.h);
+      g.fillStyle='#a7b8ad'; g.strokeStyle='rgba(154,190,164,.65)';
+      g.lineWidth=1; g.font='9px ui-monospace, monospace'; g.textAlign='left'; g.textBaseline='alphabetic';
+      for(var rx=0;rx<=st.w;rx+=10) {
+        var majorX=rx%100===0, mediumX=rx%50===0;
+        g.beginPath();g.moveTo(st.x+rx+.5,st.y);g.lineTo(st.x+rx+.5,st.y-(majorX?9:mediumX?6:3));g.stroke();
+        if(majorX)g.fillText(String(rx),st.x+rx+2,st.y-10);
+      }
+      for(var ry=0;ry<=st.h;ry+=10) {
+        var majorY=ry%100===0, mediumY=ry%50===0;
+        g.beginPath();g.moveTo(st.x,st.y+ry+.5);g.lineTo(st.x-(majorY?9:mediumY?6:3),st.y+ry+.5);g.stroke();
+        if(majorY) { g.save();g.translate(st.x-11,st.y+ry+2);g.rotate(-Math.PI/2);g.fillText(String(ry),0,0);g.restore(); }
+      }
+      g.restore();
     }
-    // content-area inset box (engine frame)
-    var fr = NCT.Scaffold.inset_frame("C", 16).layout_box(st);
-    g.strokeStyle = "rgba(92,184,92,0.4)"; g.strokeRect(fr.x, fr.y, fr.w, fr.h);
     // layout widgets first (dashed scaffold frames), then controls on top
     items.filter(function (it) { return it.layout && visibleChild(it); }).sort(function (a,b) { return treeAncestors(a).length - treeAncestors(b).length; }).forEach(function (it) {
       var r = { x: st.x + it.x, y: st.y + it.y, w: it.w, h: it.h };
@@ -60,7 +67,6 @@ var NCTBuilderCanvasRenderer = (function () {
           K.T(g, t, tx + tr.w / 2, ty + 15, 10, on ? theme.accentText : theme.muted, "center");
         });
       }
-      drawConstruction(g, it, st);
       (it.modules || []).forEach(function(m) { if(m.enabled && m.type==='style') { g.strokeStyle=m.config.stroke; g.lineWidth=2; g.strokeRect(r.x,r.y,r.w,r.h); } if(m.enabled && m.type==='dropArea' && m.config.enabled!==false) { g.strokeStyle='#78d7ff'; g.setLineDash([4,3]); g.strokeRect(r.x+3,r.y+3,r.w-6,r.h-6); g.setLineDash([]); } });
       if (!it.members.length) K.T(g, "drop controls or layouts here", r.x + 8, r.y + NCTLayout.contentTop(it) + 22, 11, "#5a5c5e");
       if (it === selected && mode === "arrange") {
@@ -96,6 +102,32 @@ var NCTBuilderCanvasRenderer = (function () {
         }
       }
     });
+    // Construction is an editor overlay: keep it visible above opaque controls
+    // and draw the actual canvas scaffold using the same geometry as layout.
+    if (mode === "arrange") {
+      var cb = env.canvasBounds || {x:0,y:0,w:st.w,h:st.h};
+      g.save(); g.strokeStyle="rgba(123,224,123,0.65)"; g.lineWidth=1; g.setLineDash([4,3]);
+      g.strokeRect(st.x+cb.x+.5,st.y+cb.y+.5,cb.w,cb.h);
+      g.setLineDash([]); g.beginPath();
+      [cb.x, cb.x+cb.w].forEach(function(x) { g.moveTo(st.x+x+.5,st.y+cb.y-5);g.lineTo(st.x+x+.5,st.y+cb.y+5); });
+      [cb.y, cb.y+cb.h].forEach(function(y) { g.moveTo(st.x+cb.x-5,st.y+y+.5);g.lineTo(st.x+cb.x+5,st.y+y+.5); });
+      g.stroke(); g.restore();
+      if (env.canvasScaffold) {
+        var root = { id: "__canvas__", x: -8, y: -8, w: st.w + 16, h: st.h + 16,
+          _contentBounds: cb,
+          layout: JSON.parse(JSON.stringify(env.canvasScaffold)),
+          members: items.filter(function(it) { return it.parent == null; }).map(function(it) { return it.id; }) };
+        drawConstruction(g, root, st);
+      }
+      items.filter(function(it) { return it.layout && visibleChild(it); })
+        .sort(function(a,b) { return treeAncestors(a).length - treeAncestors(b).length; })
+        .forEach(function(it) { drawConstruction(g, it, st); });
+      g.save(); g.strokeStyle = "rgba(123,224,123,0.42)"; g.lineWidth = 1; g.setLineDash([4, 3]);
+      items.filter(visibleChild).forEach(function(it) {
+        g.strokeRect(st.x + it.x + .5, st.y + it.y + .5, Math.max(0, it.w - 1), Math.max(0, it.h - 1));
+      });
+      g.restore();
+    }
     // Scaffold names are translucent editor overlays, painted after contents.
     if (showCfg && mode === "arrange") items.filter(function(it) {
       return it.layout && it.layout.type !== "window" && visibleChild(it);
@@ -108,6 +140,14 @@ var NCTBuilderCanvasRenderer = (function () {
       g.restore();
     });
     if (showCfg && mode === "arrange" && selected) drawPerim(g, selected);
+    if (mode === 'arrange' && env.alignmentGuides && env.alignmentGuides.length) {
+      g.save(); g.strokeStyle='#ffcf66'; g.lineWidth=1; g.setLineDash([4,3]);
+      env.alignmentGuides.forEach(function(guide) { g.beginPath();
+        if (guide.axis==='x') { g.moveTo(st.x+guide.position+.5,st.y+guide.from-8); g.lineTo(st.x+guide.position+.5,st.y+guide.to+8); }
+        else { g.moveTo(st.x+guide.from-8,st.y+guide.position+.5); g.lineTo(st.x+guide.to+8,st.y+guide.position+.5); }
+        g.stroke();
+      }); g.restore();
+    }
     if (dropPreview) {
       var db = dropPreview.empty ? dropPreview.slot : bodyOf(dropPreview.target);
       g.fillStyle = "rgba(95, 214, 135, 0.13)"; g.fillRect(st.x+db.x, st.y+db.y, db.w, db.h);

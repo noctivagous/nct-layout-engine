@@ -1,0 +1,11 @@
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const context = {};
+vm.runInNewContext(fs.readFileSync(__dirname + '/../nctg-gui-controls/alignment-guides.js', 'utf8'), context);
+const find = context.NCTAlignmentGuides.find;
+let guides = find({x:97,y:20,w:50,h:40}, [{x:0,y:20,w:100,h:30}], 4);
+assert.equal(guides.find(g => g.axis === 'x').delta, 3);
+assert.equal(guides.find(g => g.axis === 'y').delta, 0);
+assert.equal(find({x:106,y:80,w:50,h:40}, [{x:0,y:0,w:100,h:30}], 4).length, 0);
+guides = find({x:40,y:100,w:20,h:20}, [{x:0,y:0,w:100,h:20}], 0);
+assert.equal(guides[0].position, 50);
+console.log('Alignment guide checks passed');

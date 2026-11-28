@@ -165,14 +165,16 @@
   <button id="bImport">Import</button>
   <label class="theme-control">Theme <select id="component-theme" aria-label="Theme"><option value="shaded">Shaded</option><option value="flat">Flat</option></select></label>
   <span class="segctl"><span class="seglabel">CONFIG</span><button id="cfgHide">Hide</button><button id="cfgShow" class="on">Show</button></span>
+  <button id="alignment-guides" class="on" aria-pressed="true" title="Show alignment guides in free placement">Alignment guides</button>
+  <button id="canvas-ruler" class="on" aria-pressed="true" title="Show the canvas perimeter ruler">Ruler</button>
   <div id="presetWrap"><button id="presetBtn">Load: Starter ▾</button><div id="presetMenu" hidden></div></div>
   <input type="file" id="fImport" accept=".json" hidden>
   <span id="status"></span>
 </div>
 <div id="main">
   <aside id="sidebar" aria-label="Builder library">
-    <details open><summary>CANVAS CONTAINERS</summary><section id="canvas-controls"></section></details>
-    <details open><summary>MODULE ATTACHMENTS</summary><section id="module-controls" style="padding:8px"></section></details>
+    <details><summary>CANVAS CONTAINERS</summary><section id="canvas-controls"></section></details>
+    <details><summary>MODULE ATTACHMENTS</summary><section id="module-controls" style="padding:8px"></section></details>
     <details class="library" open><summary>COMPONENT LIBRARY</summary>
       <div class="library-body">
         <div id="library-filters">
@@ -210,6 +212,7 @@
 <script src="palette-thumbnails.js"></script>
 <script src="drop-targets.js"></script>
 <script src="construction-renderer.js"></script>
+<script src="alignment-guides.js"></script>
 <script src="layout-surface.js"></script>
 <script src="canvas-renderer.js"></script>
 <script src="context-menu.js"></script>

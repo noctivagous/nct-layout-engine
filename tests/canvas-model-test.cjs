@@ -5,7 +5,12 @@ vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/canvas-model
 const canvas=new context.CanvasContainer({id:'canvas-1',type:'webpage',baseLayoutScaffold:{type:'flow',gap:8}});
 assert.ok(canvas.baseLayoutScaffold instanceof context.LayoutScaffold);
 assert.equal(canvas.exportTarget,null);
+assert.equal(canvas.inset,0);
+assert.deepEqual(JSON.parse(JSON.stringify(canvas.contentBounds(200,100))),{x:0,y:0,w:200,h:100});
+canvas.inset=12;
+assert.deepEqual(JSON.parse(JSON.stringify(canvas.contentBounds(200,100))),{x:12,y:12,w:176,h:76});
 const saved=JSON.parse(JSON.stringify(canvas));
 assert.equal(saved.baseLayoutScaffold.type,'flow');
 assert.equal(new context.CanvasContainer(saved).baseLayoutScaffold.config.gap,8);
+assert.equal(new context.CanvasContainer(saved).inset,12);
 console.log('Canvas model serialization checks passed');

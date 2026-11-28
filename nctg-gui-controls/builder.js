@@ -14,6 +14,17 @@
   var stage = { x: 40, y: 30, w: 900, h: 640 };
   var items = [], selected = null, mode = "arrange", snap = true, uid = 0;
   var drag = null, cascade = 0, showCfg = true, dropPreview = null;
+  var alignmentEnabled = true, alignmentGuides = [], alignmentTimer = null;
+  var rulerEnabled = true;
+  try { alignmentEnabled = localStorage.getItem('nctg-alignment-guides') !== 'off'; } catch (e) {}
+  try { rulerEnabled = localStorage.getItem('nctg-canvas-ruler') !== 'off'; } catch (e) {}
+  function updateAlignment(item) {
+    var current=currentCanvas();
+    if (!alignmentEnabled || mode !== 'arrange' || !current || current.baseLayoutScaffold) { alignmentGuides=[]; return; }
+    alignmentGuides=NCTAlignmentGuides.find(item,items.filter(function(other) {
+      return other !== item && other !== item._source && (other.parent || null) === (item.parent || null) && visibleChild(other);
+    }),4);
+  }
   var projectCanvases = [], activeCanvasId = null, canvasCounter = 0, loadingCanvas = false, dataStore = NCTDataStore.create();
   // Each canvas owns a live NCTBoxDocument: boxes carry geometry + nesting,
   // component records carry control state. Items are the runtime view bound
@@ -116,6 +127,7 @@
     var p = JSON.parse(JSON.stringify(current.baseLayoutScaffold));
     p.fixed = true;
     var root = {id:"__canvas__", x:-8, y:-8, w:stage.w+16, h:stage.h+16, layout:p,
+      _contentBounds:current.contentBounds(stage.w,stage.h),
       members:items.filter(function(it){return !it.parent;}).map(function(it){return it.id;})};
     NCTLayout.relayoutTree(root, {items:items});
     resolveAttachments();
@@ -151,6 +163,10 @@
     var base=document.createElement("select");base.setAttribute("aria-label","Canvas base layout scaffold");
     [["none","Free placement"],["flow","Flow scaffold"],["stack","Stack scaffold"],["columns","Columns scaffold"]].forEach(function(pair){var o=document.createElement("option");o.value=pair[0];o.textContent=pair[1];o.selected=(c.baseLayoutScaffold ? c.baseLayoutScaffold.config.type : "none")===pair[0];base.appendChild(o);});
     base.addEventListener("change",function(){setCanvasScaffold(base.value);});host.appendChild(base);
+    var insetLabel=document.createElement("label");insetLabel.textContent="Canvas inset (px)";
+    var inset=document.createElement("input");inset.type="number";inset.min="0";inset.step="1";inset.value=c.inset;inset.setAttribute("aria-label","Canvas inset in pixels");
+    inset.addEventListener("change",function(){var value=Number(inset.value);c.inset=Number.isFinite(value)?Math.max(0,value):0;inset.value=c.inset;applyBaseScaffold();save();draw();refreshInspector();});
+    insetLabel.appendChild(inset);host.appendChild(insetLabel);
     var target=document.createElement("input");target.placeholder="Export target (optional)";target.setAttribute("aria-label","Canvas export target");target.value=c.exportTarget || "";target.addEventListener("change",function(){c.exportTarget=target.value.trim()||null;save();});host.appendChild(target);
     syncCanvasPerimeter();
   }
@@ -976,6 +992,10 @@
   function draw() {
     NCTBuilderCanvasRenderer.draw({ canvas: canvas, DPR: DPR, g: g, items: items,
       selected: selected, mode: mode, showCfg: showCfg, dropPreview: dropPreview, K: K,
+      alignmentGuides: alignmentGuides,
+      rulerEnabled: rulerEnabled,
+      canvasScaffold: currentCanvas() && currentCanvas().baseLayoutScaffold,
+      canvasBounds: currentCanvas() && currentCanvas().contentBounds(stage.w,stage.h),
       stageRect: stageRect, device: device, visibleChild: visibleChild, treeAncestors: treeAncestors,
       layoutSummary: layoutSummary, drawConstruction: drawConstruction, drawLayoutSurface: drawLayoutSurface, byId: byId, bodyOf: bodyOf,
       drawPerim: drawPerim, resizeHandles: resizeHandles });
@@ -1240,6 +1260,8 @@
     } else if (drag.t === "move") {
       var nx = Math.max(0, sn(p.x - stage.x - drag.dx));
       var ny = Math.max(0, sn(p.y - stage.y - drag.dy));
+      updateAlignment({x:nx,y:ny,w:drag.it.w,h:drag.it.h,parent:drag.it.parent, _source:drag.it});
+      alignmentGuides.forEach(function(guide) { if (guide.axis==='x') nx=Math.max(0,nx+guide.delta); else ny=Math.max(0,ny+guide.delta); });
       if (nx !== drag.it.x || ny !== drag.it.y) drag.moved = true;
       if (drag.it.layout) carryMembers(drag.it, nx - drag.it.x, ny - drag.it.y);
       drag.it.x = nx; drag.it.y = ny;
@@ -1300,7 +1322,7 @@
         NCTLayoutBox.transfer(items,source,empty);
         if(oldParent)relayout(oldParent);
         selectItem(empty);save();refreshInspector();
-        drag=null;dropPreview=null;document.getElementById("ghost").style.display="none";
+        drag=null;dropPreview=null;alignmentGuides=[];document.getElementById("ghost").style.display="none";
         return;
       }
       var L = layoutAt(p, drag.it);
@@ -1327,7 +1349,7 @@
     }
     if (drag && (drag.t === "move" || drag.t === "resize") && currentCanvas() && currentCanvas().baseLayoutScaffold) { applyBaseScaffold(); save(); refreshInspector(); }
     if (drag && drag.t === "divider") { save(); refreshInspector(); }
-    drag = null; dropPreview = null; document.getElementById("ghost").style.display = "none";
+    drag = null; dropPreview = null; alignmentGuides = []; document.getElementById("ghost").style.display = "none";
   });
 
   // palette: click to place, drag with ghost to drop.
@@ -1900,6 +1922,14 @@
   }
 
   // bar
+  var alignmentButton=document.getElementById('alignment-guides');
+  function syncAlignmentButton() { alignmentButton.classList.toggle('on',alignmentEnabled); alignmentButton.setAttribute('aria-pressed',String(alignmentEnabled)); }
+  syncAlignmentButton();
+  alignmentButton.addEventListener('click',function(){alignmentEnabled=!alignmentEnabled;alignmentGuides=[];syncAlignmentButton();try { localStorage.setItem('nctg-alignment-guides',alignmentEnabled?'on':'off'); } catch(e) {}});
+  var rulerButton=document.getElementById('canvas-ruler');
+  function syncRulerButton() { rulerButton.classList.toggle('on',rulerEnabled); rulerButton.setAttribute('aria-pressed',String(rulerEnabled)); }
+  syncRulerButton();
+  rulerButton.addEventListener('click',function(){rulerEnabled=!rulerEnabled;syncRulerButton();try { localStorage.setItem('nctg-canvas-ruler',rulerEnabled?'on':'off'); } catch(e) {}});
   function setMode(m) {
     mode = m;
     document.getElementById("mArrange").classList.toggle("on", m === "arrange");
@@ -1977,17 +2007,20 @@
   });
   window.addEventListener("keydown", function (e) {
     var tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       deleteItem(selected);
-    } else if (e.key.indexOf("Arrow") === 0) {
+    } else if (mode === 'arrange' && e.key.indexOf("Arrow") === 0) {
       e.preventDefault();
+      var oldX=selected.x,oldY=selected.y;
       var d = e.shiftKey ? 8 : 1;
       if (e.key === "ArrowLeft") selected.x = Math.max(0, selected.x - d);
       if (e.key === "ArrowRight") selected.x += d;
       if (e.key === "ArrowUp") selected.y = Math.max(0, selected.y - d);
       if (e.key === "ArrowDown") selected.y += d;
+      if(selected.layout) carryMembers(selected,selected.x-oldX,selected.y-oldY);
+      updateAlignment(selected); clearTimeout(alignmentTimer); alignmentTimer=setTimeout(function(){alignmentGuides=[];},900);
       save(); refreshInspector();
     }
   });

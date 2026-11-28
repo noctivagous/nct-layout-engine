@@ -28,6 +28,7 @@ var NCTLayout = (function () {
     p.weights = w.every(function (x) { return isFinite(x) && x > 0; }) ? w : null;
   }
   function bodyOf(L) {
+    if (L._contentBounds) return L._contentBounds;
     var top = contentTop(L);
     return { x: L.x + 8, y: L.y + top, w: Math.max(40, L.w - 16), h: Math.max(40, L.h - top - 8) };
   }
