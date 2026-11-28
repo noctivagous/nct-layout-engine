@@ -54,7 +54,8 @@ var Studio = (function () {
   function Fader(label, fmt) {
     var v = 0.7;
     return {
-      kind: "fader", label: label, get: function () { return v; }, set: function (n) { v = n; },
+      kind: "fader", label: label, get: function () { return v; }, set: function (n) { if(Number.isFinite(n))v=Math.max(0,Math.min(1,n)); },
+      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))this.set(s.value);},
       draw: function (g, r) {
         var t=theme(), sx=r.x+r.w/2, width=Math.min(36,Math.max(14,r.w*.55));
         var track={x:sx-width/2,y:r.y+2,w:width,h:Math.max(0,r.h-4)};
@@ -72,13 +73,15 @@ var Studio = (function () {
   }
 
   /* ---- knob: vertical drag rotary ---- */
-  function Knob(label, fmt, detents) {
+  function Knob(label, fmt, detents, endless) {
     var v = 0.65;
     return {
       kind: "knob", label: label, get: function () { return v; },
+      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))v=endless?s.value:Math.max(0,Math.min(1,s.value));},
       draw: function (g, r) {
         var t=theme(), c={x:r.x+r.w/2,y:r.y+r.h/2-6},rad=Math.max(2,Math.min(r.w,r.h-24)/2-3);
-        var vv=detents?Math.round(v*detents)/detents:v;
+        var normalized=endless?((v%1)+1)%1:v;
+        var vv=detents?Math.round(normalized*detents)/detents:normalized;
         if(t.dimensional){g.save();g.shadowColor='rgba(0,0,0,.65)';g.shadowBlur=7;g.shadowOffsetY=3;}
         var fill=t.surface;
         if(t.dimensional){fill=g.createRadialGradient(c.x-rad*.35,c.y-rad*.4,1,c.x,c.y,rad*1.3);fill.addColorStop(0,'#555c63');fill.addColorStop(.45,'#303438');fill.addColorStop(1,'#191b1d');}
@@ -89,7 +92,7 @@ var Studio = (function () {
         T(g,label,c.x,r.y+r.h-12,9,t.muted,'center');valueText(g,fmt(vv),c.x,r.y+r.h);
       },
       down: function (r, p) { this._y = p.y; this._v = v; return true; },
-      move: function (r, p) { v = Math.max(0, Math.min(1, this._v + (this._y - p.y) / 160)); }
+      move: function (r, p) { var next=this._v+(this._y-p.y)/160;v=endless?next:Math.max(0,Math.min(1,next)); }
     };
   }
 
@@ -122,6 +125,7 @@ var Studio = (function () {
     var cols = { S: "#f2c94c", M: "#9a9c9e", R: "#ff4a3d" };
     return {
       kind: "smr", get: function () { return s; },
+      snapshot:function(){return {S:s.S,M:s.M,R:s.R};},restore:function(v){if(v && ['S','M','R'].every(function(k){return typeof v[k]==='boolean';}))s={S:v.S,M:v.M,R:v.R};},
       draw: function (g, r) {
         var bw = r.w / 3;
         ["S", "M", "R"].forEach(function (k, i) {
@@ -144,6 +148,7 @@ var Studio = (function () {
     var v = 0.5;
     return {
       kind: "trim", label: label, get: function () { return v; },
+      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))v=Math.max(0,Math.min(1,s.value));},
       draw: function (g, r) {
         var t=theme(), y=r.y+r.h/2, x=r.x+8, w=Math.max(0,r.w-16);
         well(g,{x:x,y:y-3,w:w,h:6});
@@ -161,6 +166,8 @@ var Studio = (function () {
     var sel = multi ? options.map(function (_, i) { return i === 0; }) : 1;
     return {
       kind: "seg", get: function () { return sel; },
+      snapshot:function(){return {selection:Array.isArray(sel)?sel.slice():sel};},
+      restore:function(s){if(!s)return;if(multi && Array.isArray(s.selection))sel=options.map(function(_,i){return !!s.selection[i];});else if(!multi && Number.isInteger(s.selection))sel=Math.max(0,Math.min(options.length-1,s.selection));},
       get options() { return options.slice(); },
       set options(o) {
         if (!Array.isArray(o) || !o.length) return;
@@ -215,6 +222,8 @@ var Studio = (function () {
     var names = ["KCK", "SNR", "CLP", "HAT", "OPN", "TOM", "PRC", "FX"];
     return {
       kind: "tr", get head() { return head; },
+      snapshot:function(){return {rows:rows,steps:steps,grid:grid.map(function(row){return row.slice();})};},
+      restore:function(s){if(!s || !Number.isInteger(s.rows) || !Number.isInteger(s.steps) || s.rows<1 || s.rows>8 || s.steps<4 || s.steps>32 || !Array.isArray(s.grid) || s.grid.length!==s.rows || !s.grid.every(function(row){return Array.isArray(row)&&row.length===s.steps;}))return;this.setDims(s.rows,s.steps);grid=s.grid.map(function(row){return row.map(function(v){return v?1:0;});});},
       get rows() { return rows; }, get steps() { return steps; },
       setDims: function (nr, ns) {
         nr = Math.max(1, Math.min(8, Math.round(nr))); ns = Math.max(4, Math.min(32, Math.round(ns)));
@@ -252,6 +261,8 @@ var Studio = (function () {
     var drag = -1;
     return {
       kind: "adsr",
+      snapshot:function(){return {points:pts.map(function(p){return {x:p.x,y:p.y};})};},
+      restore:function(s){if(s && Array.isArray(s.points) && s.points.length===5 && s.points.every(function(p,i){return p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1&&(!i || p.x>=s.points[i-1].x);}))pts=s.points.map(function(p){return {x:p.x,y:p.y};});},
       draw: function (g, r) {
         g.fillStyle = "#0f0f10"; g.fillRect(r.x, r.y, r.w, r.h);
         g.strokeStyle = "#1e1f21";
@@ -298,6 +309,8 @@ var Studio = (function () {
     var drag = -1;
     return {
       kind: "eq",
+      snapshot:function(){return {nodes:nodes.map(function(p){return {x:p.x,y:p.y};})};},
+      restore:function(s){if(s && Array.isArray(s.nodes) && s.nodes.length===4 && s.nodes.every(function(p){return p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;}))nodes=s.nodes.map(function(p){return {x:p.x,y:p.y};});},
       draw: function (g, r) {
         g.fillStyle = "#0f0f10"; g.fillRect(r.x, r.y, r.w, r.h);
         g.strokeStyle = "#2a2c2e";
@@ -344,6 +357,7 @@ var Studio = (function () {
     for (var i = 0; i < 90; i++) buf.push(Math.sin(i * 0.55) * 0.7 * Math.sin(i * 0.11 + 1) + Math.sin(i * 1.7) * 0.15);
     return {
       kind: "wave",
+      snapshot:function(){return {position:pos};},restore:function(s){if(s && Number.isFinite(s.position))pos=Math.max(0,Math.min(1,s.position));},
       draw: function (g, r) {
         g.fillStyle = "#0f0f10"; g.fillRect(r.x, r.y, r.w, r.h);
         g.strokeStyle = "#3a4a5a"; g.lineWidth = 1.2; g.beginPath();
@@ -366,6 +380,7 @@ var Studio = (function () {
     var v = (min + max) / 2, sy = 0, sv = v;
     return {
       kind: "scrub", label: label, get: function () { return v; },
+      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))v=Math.max(min,Math.min(max,s.value));},
       get min() { return min; }, get max() { return max; },
       setRange: function (a, b) {
         a = +a; b = +b;
@@ -388,6 +403,7 @@ var Studio = (function () {
     var a = 0, last = 0, cx = 0, cy = 0;
     return {
       kind: "jog",
+      snapshot:function(){return {angle:a};},restore:function(s){if(s && Number.isFinite(s.angle))a=s.angle;},
       draw: function (g, r) {
         var c = { x: r.x + r.w / 2, y: r.y + r.h / 2 }, rad = Math.min(r.w, r.h) / 2 - 2;
         g.fillStyle = "#1a1b1d"; g.beginPath(); g.arc(c.x, c.y, rad, 0, 7); g.fill();

@@ -63,7 +63,12 @@ var NCTConstructionRenderer = (function () {
         g.strokeRect(st.x + b.x + u.c * (mg.cell + gut) + .5, st.y + b.y + u.r * (mg.cell + gapm) + .5,
           u.cs * mg.cell + (u.cs - 1) * gut - 1, u.rs * mg.cell + (u.rs - 1) * gapm - 1);
       });
-    } else if (p.type === "flow" || p.type === "stack") {
+    } else if (p.type === "baseline") {
+      var interval=Number.isFinite(p.interval)&&p.interval>0?p.interval:16;
+      g.strokeStyle='rgba(115,167,245,.32)';g.lineWidth=1;g.setLineDash([2,3]);g.beginPath();
+      for(var by=0;by<=b.h;by+=interval){g.moveTo(st.x+b.x,st.y+b.y+by+.5);g.lineTo(st.x+b.x+b.w,st.y+b.y+by+.5);}
+      g.stroke();g.setLineDash([]);
+    } else if (p.type === "flow" || p.type === "stack" || p.type === "hstack" || p.type === "zstack") {
       var gap = p.gap || 0;
       g.setLineDash(cs.dash);
       g.strokeStyle = cs.slot; g.lineWidth = 1;

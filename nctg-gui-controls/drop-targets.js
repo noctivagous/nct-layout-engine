@@ -20,7 +20,12 @@ var NCTBuilderDropTargets = (function () {
       var fi = NCTLayout.flowRefIndex(fr, p.x - stage.x, p.y - stage.y);
       return fi >= mems.length ? null : mems[fi].id;
     }
-    if (t === "stack") {
+    if (t === "hstack") {
+      var x=p.x-stage.x;
+      for(var i=0;i<mems.length;i++) if(x<mems[i].x+mems[i].w/2)return mems[i].id;
+      return null;
+    }
+    if (t === "stack" || t === "baseline") {
       var sr = mems.map(function (m) { return { y: m.y, h: m.h }; });
       var si = NCTLayout.stackRefIndex(sr, p.y - stage.y);
       return si >= mems.length ? null : mems[si].id;
@@ -38,5 +43,12 @@ var NCTBuilderDropTargets = (function () {
     });
     return best;
   }
-  return {slotRefAt:slotRefAt,emptySlotAt:emptySlotAt};
+  function headerAt(layouts,p,stage,mode,showCfg) {
+    for(var i=layouts.length-1;i>=0;i--) {
+      var it=layouts[i], height=it.layout.type==='window'?24:(mode==='arrange' && showCfg?20:0);
+      if(height && p.x>=stage.x+it.x && p.x<=stage.x+it.x+it.w && p.y>=stage.y+it.y && p.y<=stage.y+it.y+height)return it;
+    }
+    return null;
+  }
+  return {slotRefAt:slotRefAt,emptySlotAt:emptySlotAt,headerAt:headerAt};
 })();

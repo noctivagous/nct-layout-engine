@@ -27,7 +27,7 @@ var NCTLayoutSurface = (function () {
       var grid=NCTLayout.matrixGeom(p,b.w), gutter=p.gutter||0, gap=p.gap||0;
       for(var row=0;row<grid.rows;row++) for(var col=0;col<grid.cols;col++)
         cell(x+col*(grid.cell+gutter),y+row*(grid.cell+gap),grid.cell,grid.cell,row+col);
-    } else if(p.type==='flow'||p.type==='stack'||p.type==='split') {
+    } else if(p.type==='flow'||p.type==='stack'||p.type==='baseline'||p.type==='hstack'||p.type==='zstack'||p.type==='split') {
       env.memsOf(it).forEach(function(child,i){if(!child._mhidden)cell(stage.x+child.x,stage.y+child.y,child.w,child.h,i);});
     }
     g.restore();

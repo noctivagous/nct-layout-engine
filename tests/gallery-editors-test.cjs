@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const c={localStorage:{getItem(){return null},setItem(){}}};
+for(const file of ['studio-themes.js','gallery-editors.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+file,'utf8'),c);
+const E=c.NCTGalleryEditors,r={x:0,y:0,w:160,h:80};
+const piano=E.create('pianoRoll');piano.down(r,{x:15,y:15});assert(piano.snapshot().cells[17]);
+const restored=E.create('pianoRoll');restored.restore(piano.snapshot());assert(restored.snapshot().cells[17]);
+const clips=E.create('clipLauncher');clips.down(r,{x:50,y:20});assert.equal(clips.snapshot().selected,5);
+const auto=E.create('automation');auto.down(r,{x:56,y:24});auto.move(r,{x:60,y:40});assert.equal(auto.snapshot().points[1].x,.375);auto.down(r,{x:47.2,y:52});auto.move(r,{x:40,y:48});assert.notEqual(auto.snapshot().points[1].hx,-.08);const auto2=E.create('automation');auto2.restore(auto.snapshot());assert.equal(auto2.snapshot().points[1].hx,auto.snapshot().points[1].hx);
+const lfo=E.create('lfo');lfo.down(r,{x:150,y:10});assert.equal(lfo.snapshot().shape,'free');lfo.down(r,{x:80,y:40});lfo.move(r,{x:100,y:50});assert.notEqual(lfo.snapshot().samples[24],.5);
+const knob=E.create('rotaryBipolar');knob.down(r,{x:80,y:40});knob.move(r,{x:80,y:0});assert.equal(knob.snapshot().value,.5);
+const g=new Proxy({},{get(o,k){return k in o?o[k]:()=>{};},set(o,k,v){o[k]=v;return true;}});for(const kind of E.kinds)E.create(kind).draw(g,r);
+console.log('Gallery editors checks passed');

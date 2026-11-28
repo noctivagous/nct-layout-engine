@@ -48,6 +48,9 @@ var NCTLayout = (function () {
   function summary(L) {
     var p = L.layout, n = (L.members || []).length;
     if (p.type === "split") return "split · " + p.axis;
+    if (p.type === "baseline") return "baseline · " + (p.interval || 16) + "px · " + n;
+    if (p.type === "hstack") return "horizontal stack · " + n;
+    if (p.type === "zstack") return "overlay stack · " + n;
     if (p.type === "matrix") return "matrix · " + p.columns + "×" + p.rows + " · " + (p.mode || "scale");
     if (p.type === "flow") return "flow · " + p.align + " · " + n;
     if (p.type === "masonry") return "masonry · " + p.columns + "col · " + n;
@@ -127,7 +130,24 @@ var NCTLayout = (function () {
       }
       return;
     }
-    if (p.type === "split") {
+    if (p.type === "baseline") {
+      var interval=Number.isFinite(p.interval) && p.interval>0 ? p.interval : 16, cursor=body.y;
+      mems.forEach(function(m) {
+        // Canvas text uses this baseline; controls without text use box center.
+        var baseline=m.ctl && m.ctl.kind==='text' ? m.ctl.fontSize+2+(m.presentation && m.presentation.labelPosition==='above' ? 16 : 0) : m.h/2;
+        var line=body.y+Math.ceil((cursor+baseline-body.y)/interval)*interval;
+        m.x=body.x;m.y=line-baseline;m.w=body.w;m._mhidden=false;
+        cursor=m.y+m.h+(p.gap||0);
+      });
+      content=Math.max(0,cursor-body.y-(p.gap||0));
+    } else if (p.type === "hstack") {
+      var xx=body.x;
+      mems.forEach(function(m,i){m.x=xx;m.y=body.y;xx+=m.w+(i<mems.length-1?(p.gap||0):0);m._mhidden=false;});
+      content=Math.max.apply(null,mems.map(function(m){return m.h;}));
+    } else if (p.type === "zstack") {
+      mems.forEach(function(m){m.x=body.x;m.y=body.y;m._mhidden=false;});
+      content=Math.max.apply(null,mems.map(function(m){return m.h;}));
+    } else if (p.type === "split") {
       mems.forEach(function (m, i) {
         var horizontal = p.axis === "horizontal", count = Math.max(2, mems.length);
         m.x = body.x + (horizontal ? body.w * i / count : 0);

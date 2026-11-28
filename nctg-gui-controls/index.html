@@ -95,6 +95,12 @@
   #sidebar>details.library>summary{height:31px;box-sizing:border-box}
   .library-body{position:absolute;inset:31px 0 0;display:flex;flex-direction:column;min-height:0}
   #sidebar>details:not([open]) .library-body{display:none}
+  #library-filters{flex:none;display:grid;gap:6px;padding:8px;background:var(--sidebar-1);border-bottom:1px solid #000}
+  #library-filters label{display:grid;grid-template-columns:54px minmax(0,1fr);gap:5px;align-items:center;color:var(--sidebar-text-2);font:500 10px var(--sidebar-font-body)}
+  #library-filters input,#library-filters select{min-width:0;width:100%;padding:5px;border:1px solid var(--ui-border,#080909);border-radius:4px;background:var(--ui-well,#0f0f10);color:var(--sidebar-text-3);font:11px var(--sidebar-font-body)}
+  #library-filters input::placeholder{color:var(--sidebar-text-muted)}
+  #library-empty{padding:12px 6px;color:var(--sidebar-text-2);font:11px/1.5 var(--sidebar-font-body)}
+  #library-empty[hidden]{display:none}
   #drop-config{flex:none;padding:8px;background:#222427;border-bottom:1px solid #000;font-size:11px} #drop-config label{display:flex;gap:6px;align-items:center}
   #pal{flex:1 1 auto;min-height:0;box-sizing:border-box;width:100%}.palette-section{margin-bottom:6px}.palette-section>summary{margin-bottom:6px;border-radius:4px}
   /* The sidebar becomes lighter and its type more prominent at each level. */
@@ -121,6 +127,8 @@
   #insp input[type=number],#insp .tkind,#insp .asum{font-family:var(--sidebar-font-data)}
   .stock-menu{position:fixed;z-index:110;background:#202225;border:1px solid #555;border-radius:5px;padding:4px;box-shadow:0 8px 24px #000a}.stock-menu[hidden]{display:none}.stock-menu button{background:none;color:#eee;border:0;padding:8px;cursor:pointer}.stock-menu button:hover{background:#345f94}
   .stock-dialog{background:#202225;color:#eee;border:1px solid #666;border-radius:7px;padding:20px;min-width:280px}.stock-dialog::backdrop{background:#000a}.stock-dialog label{display:flex;justify-content:space-between;gap:16px;margin:12px 0}.stock-dialog input{width:85px;background:#111;color:#eee;border:1px solid #666;padding:5px}.stock-dialog button{padding:7px;margin:4px;background:#323335;color:#eee;border:1px solid #555;border-radius:4px}
+  #canvas-perimeter{position:absolute;z-index:5;display:flex;align-items:center;gap:5px;padding:3px 5px;border:1px solid #4b7d58;border-radius:4px;background:rgba(21,32,23,.92);box-shadow:0 2px 8px #0009;color:#b7dfbf;font:10px var(--sidebar-font-body);white-space:nowrap}
+  #canvas-perimeter[hidden]{display:none} #canvas-perimeter select{max-width:145px;background:var(--ui-well,#0f0f10);color:var(--ui-text,#eee);border:1px solid #415a48;border-radius:3px;padding:3px;font:10px var(--sidebar-font-body)}
   #stage{position:absolute;inset:0;touch-action:none}
   #ghost{position:fixed;pointer-events:none;background:rgba(74,138,244,.25);border:1px solid #4a8af4;border-radius:4px;display:none;z-index:50}
   #insp{width:216px;background:#1a1b1d;border-left:1px solid #000;overflow-y:auto;padding:10px}
@@ -167,18 +175,24 @@
     <details open><summary>MODULE ATTACHMENTS</summary><section id="module-controls" style="padding:8px"></section></details>
     <details class="library" open><summary>COMPONENT LIBRARY</summary>
       <div class="library-body">
+        <div id="library-filters">
+          <label><span>Category</span><select id="library-category" aria-label="Component category"><option value="all">All categories</option></select></label>
+          <label><span>Search</span><input id="library-search" type="search" placeholder="Filter components" aria-label="Filter components" autocomplete="off"></label>
+        </div>
         <div id="drop-config"><strong>ON DROP</strong><label><input id="drop-size-parent" type="checkbox"> Size to Parent Bounds</label></div>
         <div id="pal"></div>
       </div>
     </details>
   </aside>
-  <div id="wrap"><canvas id="stage"></canvas><div id="ghost"></div></div>
+  <div id="wrap"><canvas id="stage"></canvas><label id="canvas-perimeter" hidden>Canvas layout <select id="canvas-perimeter-scaffold" aria-label="Canvas perimeter layout scaffold"><option value="none">Free placement</option><option value="flow">Flow scaffold</option><option value="stack">Stack scaffold</option><option value="columns">Columns scaffold</option></select></label><div id="ghost"></div></div>
   <div id="insp"></div>
 </div>
 <script src="../web/nct-engine.js"></script>
 <script src="studio-themes.js"></script>
 <script src="studio.js"></script>
 <script src="combination-controls.js"></script>
+<script src="gallery-controls.js"></script>
+<script src="gallery-editors.js"></script>
 <script src="layout.js"></script>
 <script src="presets.js"></script>
 <script src="attachments.js"></script>
@@ -201,6 +215,7 @@
 <script src="context-menu.js"></script>
 <script src="stock-component-config.js"></script>
 <script src="control-presentation.js"></script>
+<script src="library-filter.js"></script>
 <script src="builder.js"></script>
 </body>
 </html>
