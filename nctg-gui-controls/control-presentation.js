@@ -11,6 +11,7 @@ var NCTControlPresentation = (function () {
   function rotated(ctl,p){return p && ((ctl.kind==='fader' && p.orientation==='horizontal') || (ctl.kind==='trim' && p.orientation==='vertical'));}
   function localRect(b){return {x:0,y:0,w:b.h,h:b.w};}
   function draw(g,ctl,r,p,label) {
+    if(p && p.style && !p._drawingStyle) return NCTStudioThemes.withTheme(p.style,function(){draw(g,ctl,r,Object.assign({},p,{_drawingStyle:true}),label);});
     if(!p){ctl.draw(g,r);return;}
     var b=inner(r,p), hide=ctl.label;
     g.save();g.__nctHiddenLabel=hide || '';

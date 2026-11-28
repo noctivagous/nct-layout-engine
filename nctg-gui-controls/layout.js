@@ -118,6 +118,7 @@ var NCTLayout = (function () {
   }
   function relayout(L, env) {
     var body = bodyOf(L), mems = membersOf(env.items, L), p = L.layout, content = 0;
+    if(p.type==='free')return;
     if (p.type === "tabs") {
       var cur = (typeof p.tab === "number") ? p.tab : 0;
       mems = mems.filter(function (m) { return (m.tabPage || 0) === cur; });

@@ -15,6 +15,7 @@ var NCTBuilderContextMenu = (function () {
     }
     function open(it,x,y) {
       menu.replaceChildren();
+      if(actions.hasSelection && actions.hasSelection())button(menu,'Wrap Selected Objects in Layout Box',actions.wrapSelected,!actions.canWrap());
       button(menu,'Expand to Parent Bounds',function(){actions.expand(it);});
       var split=section(menu,'Subdivide');
       button(split,'Horizontally',function(){actions.split(it,'horizontal');});

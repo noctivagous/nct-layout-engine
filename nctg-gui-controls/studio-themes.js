@@ -8,5 +8,6 @@ var NCTStudioThemes = (function () {
   try { var saved=localStorage.getItem(key);if(themes[saved])current=saved; } catch(e) { /* session default */ }
   function get(){return themes[current];}
   function set(id){if(!themes[id])return false;current=id;try{localStorage.setItem(key,id);}catch(e){ /* session only */ }return true;}
-  return {themes:themes,get:get,set:set};
+  function withTheme(id,fn){var previous=current;if(themes[id])current=id;try{return fn();}finally{current=previous;}}
+  return {themes:themes,get:get,set:set,withTheme:withTheme};
 }());
