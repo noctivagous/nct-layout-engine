@@ -1,11 +1,12 @@
 /* Matching edges and centers in the canvas's coordinate space. */
 var NCTAlignmentGuides = (function () {
-  function find(item, candidates, threshold) {
+  function find(item, candidates, threshold, resizeHandle) {
     var best = {x:null,y:null};
     candidates.forEach(function(other) {
       ['x','y'].forEach(function(axis) {
+        if (resizeHandle && !(axis==='x' ? /[ew]/ : /[ns]/).test(resizeHandle)) return;
         var size=axis==='x'?'w':'h', cross=axis==='x'?'y':'x', crossSize=axis==='x'?'h':'w';
-        var a=[item[axis],item[axis]+item[size]/2,item[axis]+item[size]];
+        var a=resizeHandle ? [item[axis] + ((axis==='x' ? /e/ : /s/).test(resizeHandle) ? item[size] : 0)] : [item[axis],item[axis]+item[size]/2,item[axis]+item[size]];
         var b=[other[axis],other[axis]+other[size]/2,other[axis]+other[size]];
         a.forEach(function(v) { b.forEach(function(target) {
           var delta=target-v;

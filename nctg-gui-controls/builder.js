@@ -15,15 +15,19 @@
   var items = [], selected = null, mode = "arrange", snap = true, uid = 0;
   var drag = null, cascade = 0, showCfg = true, dropPreview = null;
   var alignmentEnabled = true, alignmentGuides = [], alignmentTimer = null;
+  var edgeConstructionEnabled = true;
+  var dotGridEnabled = true;
   var rulerEnabled = true;
   try { alignmentEnabled = localStorage.getItem('nctg-alignment-guides') !== 'off'; } catch (e) {}
+  try { edgeConstructionEnabled = localStorage.getItem('nctg-edge-construction') !== 'off'; } catch (e) {}
+  try { dotGridEnabled = localStorage.getItem('nctg-dot-grid') !== 'off'; } catch (e) {}
   try { rulerEnabled = localStorage.getItem('nctg-canvas-ruler') !== 'off'; } catch (e) {}
-  function updateAlignment(item) {
+  function updateAlignment(item, resizeHandle) {
     var current=currentCanvas();
     if (!alignmentEnabled || mode !== 'arrange' || !current || current.baseLayoutScaffold) { alignmentGuides=[]; return; }
     alignmentGuides=NCTAlignmentGuides.find(item,items.filter(function(other) {
       return other !== item && other !== item._source && (other.parent || null) === (item.parent || null) && visibleChild(other);
-    }),4);
+    }),4,resizeHandle);
   }
   var projectCanvases = [], activeCanvasId = null, canvasCounter = 0, loadingCanvas = false, dataStore = NCTDataStore.create();
   // Each canvas owns a live NCTBoxDocument: boxes carry geometry + nesting,
@@ -993,6 +997,8 @@
     NCTBuilderCanvasRenderer.draw({ canvas: canvas, DPR: DPR, g: g, items: items,
       selected: selected, mode: mode, showCfg: showCfg, dropPreview: dropPreview, K: K,
       alignmentGuides: alignmentGuides,
+      edgeConstructionEnabled: edgeConstructionEnabled,
+      dotGridEnabled: dotGridEnabled,
       rulerEnabled: rulerEnabled,
       canvasScaffold: currentCanvas() && currentCanvas().baseLayoutScaffold,
       canvasBounds: currentCanvas() && currentCanvas().contentBounds(stage.w,stage.h),
@@ -1294,6 +1300,7 @@
         if (rp) relayout(ri);
         else if (ri.parent) { var owner=byId(ri.parent); if(owner) relayout(owner); }
       }
+      updateAlignment(ri,drag.handle || 'se');
       save(); refreshInspector();
     } else if (drag.t === "use") {
       if (drag.start && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>6) drag.moved=true;
@@ -1926,6 +1933,14 @@
   function syncAlignmentButton() { alignmentButton.classList.toggle('on',alignmentEnabled); alignmentButton.setAttribute('aria-pressed',String(alignmentEnabled)); }
   syncAlignmentButton();
   alignmentButton.addEventListener('click',function(){alignmentEnabled=!alignmentEnabled;alignmentGuides=[];syncAlignmentButton();try { localStorage.setItem('nctg-alignment-guides',alignmentEnabled?'on':'off'); } catch(e) {}});
+  var edgeButton=document.getElementById('edge-construction');
+  function syncEdgeButton() { edgeButton.classList.toggle('on',edgeConstructionEnabled); edgeButton.setAttribute('aria-pressed',String(edgeConstructionEnabled)); }
+  syncEdgeButton();
+  edgeButton.addEventListener('click',function(){edgeConstructionEnabled=!edgeConstructionEnabled;syncEdgeButton();try { localStorage.setItem('nctg-edge-construction',edgeConstructionEnabled?'on':'off'); } catch(e) {}});
+  var dotGridButton=document.getElementById('canvas-dot-grid');
+  function syncDotGridButton() { dotGridButton.classList.toggle('on',dotGridEnabled); dotGridButton.setAttribute('aria-pressed',String(dotGridEnabled)); }
+  syncDotGridButton();
+  dotGridButton.addEventListener('click',function(){dotGridEnabled=!dotGridEnabled;syncDotGridButton();try { localStorage.setItem('nctg-dot-grid',dotGridEnabled?'on':'off'); } catch(e) {}});
   var rulerButton=document.getElementById('canvas-ruler');
   function syncRulerButton() { rulerButton.classList.toggle('on',rulerEnabled); rulerButton.setAttribute('aria-pressed',String(rulerEnabled)); }
   syncRulerButton();

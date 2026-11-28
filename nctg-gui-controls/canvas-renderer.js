@@ -16,6 +16,12 @@ var NCTBuilderCanvasRenderer = (function () {
     var st = stageRect(), pick = device();
     // stage body
     g.fillStyle = theme.stage; g.fillRect(st.x, st.y, st.w, st.h);
+    if (mode === 'arrange' && env.dotGridEnabled && !env.canvasScaffold) {
+      g.save();g.beginPath();g.rect(st.x,st.y,st.w,st.h);g.clip();
+      g.fillStyle='rgba(203,224,212,0.14)';
+      for(var gx=0;gx<=st.w;gx+=16) for(var gy=0;gy<=st.h;gy+=16) g.fillRect(st.x+gx,st.y+gy,1,1);
+      g.restore();
+    }
     // Rulers sit outside the canvas, with zero at its top-left corner.
     if (mode === 'arrange' && env.rulerEnabled) {
       g.save();
@@ -127,6 +133,15 @@ var NCTBuilderCanvasRenderer = (function () {
         g.strokeRect(st.x + it.x + .5, st.y + it.y + .5, Math.max(0, it.w - 1), Math.max(0, it.h - 1));
       });
       g.restore();
+      if (env.edgeConstructionEnabled && !env.canvasScaffold) {
+        g.save(); g.beginPath(); g.rect(st.x,st.y,st.w,st.h); g.clip();
+        g.strokeStyle='rgba(123,224,123,0.18)'; g.lineWidth=1; g.setLineDash([2,5]); g.beginPath();
+        items.filter(visibleChild).forEach(function(it) {
+          [it.x,it.x+it.w].forEach(function(x) { g.moveTo(st.x+x+.5,st.y);g.lineTo(st.x+x+.5,st.y+st.h); });
+          [it.y,it.y+it.h].forEach(function(y) { g.moveTo(st.x,st.y+y+.5);g.lineTo(st.x+st.w,st.y+y+.5); });
+        });
+        g.stroke();g.restore();
+      }
     }
     // Scaffold names are translucent editor overlays, painted after contents.
     if (showCfg && mode === "arrange") items.filter(function(it) {
@@ -143,8 +158,8 @@ var NCTBuilderCanvasRenderer = (function () {
     if (mode === 'arrange' && env.alignmentGuides && env.alignmentGuides.length) {
       g.save(); g.strokeStyle='#ffcf66'; g.lineWidth=1; g.setLineDash([4,3]);
       env.alignmentGuides.forEach(function(guide) { g.beginPath();
-        if (guide.axis==='x') { g.moveTo(st.x+guide.position+.5,st.y+guide.from-8); g.lineTo(st.x+guide.position+.5,st.y+guide.to+8); }
-        else { g.moveTo(st.x+guide.from-8,st.y+guide.position+.5); g.lineTo(st.x+guide.to+8,st.y+guide.position+.5); }
+        if (guide.axis==='x') { g.moveTo(st.x+guide.position+.5,st.y+(env.edgeConstructionEnabled ? 0 : guide.from-8)); g.lineTo(st.x+guide.position+.5,st.y+(env.edgeConstructionEnabled ? st.h : guide.to+8)); }
+        else { g.moveTo(st.x+(env.edgeConstructionEnabled ? 0 : guide.from-8),st.y+guide.position+.5); g.lineTo(st.x+(env.edgeConstructionEnabled ? st.w : guide.to+8),st.y+guide.position+.5); }
         g.stroke();
       }); g.restore();
     }
