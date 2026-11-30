@@ -70,10 +70,11 @@ public static class Cascade
             void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order)
             {
                 var property = declaration.Property.ToLowerInvariant();
-                var candidate = (tier, specificity, order, sequence++, declaration.Value);
+                var seq = sequence++;
+                (int, SelectorSpecificity, int, int) key = (tier, specificity, order, seq);
                 if (!winners.TryGetValue(property, out var current) ||
-                    (candidate.Tier, candidate.Specificity, candidate.Order, candidate.Sequence).CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
-                    winners[property] = candidate;
+                    key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
+                    winners[property] = (tier, specificity, order, seq, declaration.Value);
             }
             foreach (var (rule, ids) in matches)
                 if (ids.Contains(element.Id))
