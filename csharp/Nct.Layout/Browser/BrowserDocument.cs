@@ -11,6 +11,7 @@ public sealed class BrowserDocument
     private sealed class Data(BrowserNodeKind kind,string? name,string? ns,string text)
     {
         public BrowserNodeKind Kind=kind; public string? Name=name; public string? Namespace=ns; public string Text=text;
+        // Serialization must preserve attribute insertion order; this dictionary is not that contract.
         public readonly Dictionary<string,string> Attributes=new(StringComparer.Ordinal);
     }
     public sealed class Node
@@ -25,13 +26,14 @@ public sealed class BrowserDocument
         public Node? Parent { get { var p=owner.Get(this).Parent;return p is null?null:owner.Wrap(p.Id); } }
         public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
         public bool IsConnected=>owner.IsConnected(this);
-        public string? GetAttribute(string name)=>owner.Get(this).Value.Attributes.TryGetValue(name,out var value)?value:null;
+        public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:null;}
     }
     private readonly TreeDocument<Data> tree=new();
     private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
     private readonly List<BrowserMutation> mutations=[];
     private long nextId;
     public long Version {get;private set;}
+    // Counts all forest mutations, including creation of detached nodes.
     public long StructuralVersion=>tree.Version;
     public IReadOnlyList<BrowserMutation> Mutations=>mutations.AsReadOnly();
     public Node DocumentNode {get;}
@@ -63,10 +65,16 @@ public sealed class BrowserDocument
     }
     public void SetText(Node node,string text)
     {var n=Get(node);if(n.Value.Kind is not (BrowserNodeKind.Text or BrowserNodeKind.Comment))throw new InvalidOperationException("Node does not hold text.");ArgumentNullException.ThrowIfNull(text);if(n.Value.Text==text)return;n.Value.Text=text;Record("text",n.Id,null,null,null,null,false);}
+    private static string NormalizeAttribute(Data data,string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if(data.Namespace is not (null or "http://www.w3.org/1999/xhtml"))return name;
+        return string.Create(name.Length,name,static (span,source)=>{for(int i=0;i<source.Length;i++){var c=source[i];span[i]=c is >= 'A' and <= 'Z'?(char)(c+32):c;}});
+    }
     public void SetAttribute(Node node,string name,string value)
-    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false);}
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);name=NormalizeAttribute(n.Value,name);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false);}
     public bool RemoveAttribute(Node node,string name)
-    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");if(!n.Value.Attributes.Remove(name))return false;Record("attribute",n.Id,null,null,null,null,false);return true;}
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");name=NormalizeAttribute(n.Value,name);if(!n.Value.Attributes.Remove(name))return false;Record("attribute",n.Id,null,null,null,null,false);return true;}
     public bool IsConnected(Node node){var n=Get(node);while(n.Parent is not null)n=n.Parent;return n.Id==DocumentNode.Id;}
     /// <summary>Walk descendants in document order, excluding the scope itself.</summary>
     public IReadOnlyList<Node> Descendants(Node scope)
