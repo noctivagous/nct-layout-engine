@@ -45,6 +45,7 @@ public sealed class CssStylesheet
         var sheet = new CssStylesheet { Origin = CssOrigin.UserAgent };
         foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
             sheet.Add(tag, "display: block");
+        sheet.Add("body", "margin: 8px");
         sheet.Add("table", "display: table");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base" })
             sheet.Add(tag, "display: none");
