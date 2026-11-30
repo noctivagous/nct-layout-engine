@@ -1,6 +1,6 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const saved={},ctx={localStorage:{getItem:k=>saved[k] ?? null,setItem:(k,v)=>saved[k]=v}};
-for(const name of ['studio-themes.js','studio.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+name,'utf8'),ctx);
+for(const name of ['studio-themes.js','range-control.js','studio.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+name,'utf8'),ctx);
 const themes=ctx.NCTStudioThemes;assert.equal(themes.get().id,'shaded');
 function canvas(){let gradients=0;const gradient={addColorStop(){}};const target={get gradients(){return gradients;},createLinearGradient(){gradients++;return gradient;},createRadialGradient(){gradients++;return gradient;},measureText(){return {width:10};}};return new Proxy(target,{get(o,k){return k in o?o[k]:()=>{};},set(o,k,v){o[k]=v;return true;}});}
 const r={x:10,y:10,w:100,h:120};

@@ -52,35 +52,28 @@ var Studio = (function () {
 
   /* ---- fader: vertical drag 0..1 ---- */
   function Fader(label, fmt) {
-    var v = 0.7;
+    var model = NCTRangeControl.create({value:0.7});
     return {
-      kind: "fader", label: label, get: function () { return v; }, set: function (n) { if(Number.isFinite(n))v=Math.max(0,Math.min(1,n)); },
-      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))this.set(s.value);},
+      kind: "fader", label: label, get: function () { return model.value; }, set: function (n) { if(Number.isFinite(n))model.value=Math.max(0,Math.min(1,n)); },
+      snapshot:function(){return {value:model.value};},restore:function(s){if(s && Number.isFinite(s.value))this.set(s.value);},
       draw: function (g, r) {
-        var t=theme(), sx=r.x+r.w/2, width=Math.min(36,Math.max(14,r.w*.55));
-        var track={x:sx-width/2,y:r.y+2,w:width,h:Math.max(0,r.h-4)};
-        well(g,track);
-        g.fillStyle=t.dimensional?'#292d31':'#555e68';g.fillRect(sx-1,track.y+4,2,Math.max(0,track.h-8));
-        var capH=Math.min(34,Math.max(12,track.h*.25)),cy=track.y+(1-v)*track.h;
-        var cap={x:track.x+2,y:Math.max(track.y,Math.min(track.y+track.h-capH,cy-capH/2)),w:Math.max(0,width-4),h:capH};
-        box(g,cap,3,t.dimensional?'#43484d':'#646e79',t.dimensional?'#222529':null,t.border);
-        g.fillStyle=t.dimensional?'#111':'#d1d8de';g.fillRect(cap.x+5,cap.y+cap.h/2,Math.max(0,cap.w-10),1);
-        T(g,label+'  '+fmt(v),sx,r.y-6,10,t.muted,'center');
+        var t=theme(), geometry=NCTRangeControl.paint.fader(g,r,model.value,{track:well,rail:t.dimensional?'#292d31':'#555e68',mark:t.dimensional?'#111':'#d1d8de',thumb:function(ctx,rect){box(ctx,rect,3,t.dimensional?'#43484d':'#646e79',t.dimensional?'#222529':null,t.border);}});
+        T(g,label+'  '+fmt(model.value),geometry.centerX,r.y-6,10,t.muted,'center');
       },
       down: function (r, p) { this.move(r, p); return true; },
-      move: function (r, p) { v = Math.max(0, Math.min(1, 1 - (p.y - r.y) / r.h)); }
+      move: function (r, p) { model.position(r,p,'vertical'); }
     };
   }
 
   /* ---- knob: vertical drag rotary ---- */
   function Knob(label, fmt, detents, endless) {
-    var v = 0.65;
+    var model = NCTRangeControl.create({value:0.65,unbounded:!!endless});
     return {
-      kind: "knob", label: label, get: function () { return v; },
-      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))v=endless?s.value:Math.max(0,Math.min(1,s.value));},
+      kind: "knob", label: label, get: function () { return model.value; },
+      snapshot:function(){return {value:model.value};},restore:function(s){if(s && Number.isFinite(s.value))model.value=endless?s.value:Math.max(0,Math.min(1,s.value));},
       draw: function (g, r) {
-        var t=theme(), c={x:r.x+r.w/2,y:r.y+r.h/2-6},rad=Math.max(2,Math.min(r.w,r.h-24)/2-3);
-        var normalized=endless?((v%1)+1)%1:v;
+        var t=theme(), c=NCTRangeControl.geometry.circular(r,model.normalized()),rad=c.radius;
+        var normalized=endless?((model.value%1)+1)%1:model.value;
         var vv=detents?Math.round(normalized*detents)/detents:normalized;
         if(t.dimensional){g.save();g.shadowColor='rgba(0,0,0,.65)';g.shadowBlur=7;g.shadowOffsetY=3;}
         var fill=t.surface;
@@ -88,11 +81,11 @@ var Studio = (function () {
         g.fillStyle=fill;g.beginPath();g.arc(c.x,c.y,rad,0,Math.PI*2);g.fill();g.strokeStyle=t.border;g.lineWidth=1;g.stroke();if(t.dimensional)g.restore();
         for(var i=0;i<=24;i++){var a=(-240+i*300/24)*Math.PI/180;g.fillStyle=i/24<=vv?t.accent:'#22262a';g.beginPath();g.arc(c.x+Math.cos(a)*rad*.78,c.y+Math.sin(a)*rad*.78,Math.max(1,rad*.035),0,Math.PI*2);g.fill();}
         g.fillStyle=t.well;g.beginPath();g.arc(c.x,c.y,rad*.62,0,Math.PI*2);g.fill();g.strokeStyle='#08090a';g.stroke();
-        var b=(-240+vv*300)*Math.PI/180;g.beginPath();g.moveTo(c.x+Math.cos(b)*rad*.2,c.y+Math.sin(b)*rad*.2);g.lineTo(c.x+Math.cos(b)*rad*.52,c.y+Math.sin(b)*rad*.52);g.strokeStyle=t.accentText;g.lineWidth=2;g.stroke();
+        var b=NCTRangeControl.geometry.circular(r,vv).angle;g.beginPath();g.moveTo(c.x+Math.cos(b)*rad*.2,c.y+Math.sin(b)*rad*.2);g.lineTo(c.x+Math.cos(b)*rad*.52,c.y+Math.sin(b)*rad*.52);g.strokeStyle=t.accentText;g.lineWidth=2;g.stroke();
         T(g,label,c.x,r.y+r.h-12,9,t.muted,'center');valueText(g,fmt(vv),c.x,r.y+r.h);
       },
-      down: function (r, p) { this._y = p.y; this._v = v; return true; },
-      move: function (r, p) { var next=this._v+(this._y-p.y)/160;v=endless?next:Math.max(0,Math.min(1,next)); }
+      down: function (r, p) { model.begin(p); return true; },
+      move: function (r, p) { model.relative(p); }
     };
   }
 
@@ -145,19 +138,17 @@ var Studio = (function () {
 
   /* ---- trim: horizontal mini slider ---- */
   function Trim(label) {
-    var v = 0.5;
+    var model = NCTRangeControl.create({value:0.5});
     return {
-      kind: "trim", label: label, get: function () { return v; },
-      snapshot:function(){return {value:v};},restore:function(s){if(s && Number.isFinite(s.value))v=Math.max(0,Math.min(1,s.value));},
+      kind: "trim", label: label, get: function () { return model.value; },
+      snapshot:function(){return {value:model.value};},restore:function(s){if(s && Number.isFinite(s.value))model.value=Math.max(0,Math.min(1,s.value));},
       draw: function (g, r) {
         var t=theme(), y=r.y+r.h/2, x=r.x+8, w=Math.max(0,r.w-16);
-        well(g,{x:x,y:y-3,w:w,h:6});
-        g.fillStyle=t.accentDark;g.fillRect(x+2,y-2,Math.max(0,(w-4)*v),4);
-        box(g,{x:x+w*v-8,y:y-12,w:16,h:24},3,t.dimensional?'#50565c':'#68737d',t.dimensional?'#262a2e':null,t.border);
-        T(g,label+' '+((v*24-12).toFixed(1)),r.x,r.y-4,9,t.muted);
+        NCTRangeControl.paint.linear(g,{x:x,y:r.y,w:w,h:r.h},model.value,{track:t.well,fill:t.accentDark,inset:2,thumbWidth:16,thumbHeight:24,thumb:function(ctx,rect){box(ctx,rect,3,t.dimensional?'#50565c':'#68737d',t.dimensional?'#262a2e':null,t.border);}});
+        T(g,label+' '+((model.value*24-12).toFixed(1)),r.x,r.y-4,9,t.muted);
       },
       down: function (r, p) { this.move(r, p); return true; },
-      move: function (r, p) { v = Math.max(0, Math.min(1, (p.x - r.x) / r.w)); }
+      move: function (r, p) { model.position(r,p,'horizontal'); }
     };
   }
 
@@ -185,8 +176,8 @@ var Studio = (function () {
         });
       },
       down: function (r, p) {
-        var i = Math.max(0, Math.min(options.length - 1, Math.floor((p.x - r.x) / (r.w / options.length))));
-        if (multi) sel[i] = !sel[i]; else sel = i;
+        var i = NCTRangeControl.cellAt(r,p,options.length,1);
+        sel=NCTRangeControl.select(sel,i,multi);
         return true;
       },
       move: function () { }

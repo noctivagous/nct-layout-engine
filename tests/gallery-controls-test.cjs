@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');const c={localStorage:{getItem(){return null},setItem(){}}};
-for(const n of ['studio-themes.js','gallery-controls.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+n,'utf8'),c);
+for(const n of ['studio-themes.js','range-control.js','gallery-controls.js'])vm.runInNewContext(fs.readFileSync(__dirname+'/../nctg-gui-controls/'+n,'utf8'),c);
 const G=c.NCTGalleryControls,r={x:0,y:0,w:100,h:100};
 for(const kind of G.kinds){const x=G.create(kind),s=x.snapshot();x.restore(s);assert.equal(x.kind,kind);}
 let n=G.create('numericField');n.set(200);assert.equal(n.get(),100);assert(n.fieldAt(r,{x:10,y:10}));

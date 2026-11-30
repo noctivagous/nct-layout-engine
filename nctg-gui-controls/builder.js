@@ -1537,7 +1537,7 @@
   var galleryGroup=null;
   var libraryGallery=document.createElement('button');libraryGallery.type='button';libraryGallery.className='gallery-trigger';libraryGallery.textContent='Gallery';libraryGallery.setAttribute('aria-label','Component Library gallery');libraryGallery.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();openGallery('All components');});document.querySelector('#sidebar > details.library > summary').appendChild(libraryGallery);
   function openGallery(group,component) {
-    if(group)galleryGroup=group;gallery.hidden=false;gallery.querySelector('h2').textContent=component?component.label+' styles':galleryGroup;
+    if(group)galleryGroup=group;gallery.hidden=false;gallery.querySelector('h2').textContent=component?component.label+' styles'+(component.classification?' · '+component.classification.control+' / '+component.classification.form:''):galleryGroup;
     var back=gallery.querySelector('.gallery-back');back.hidden=!component || !galleryGroup;var grid=gallery.querySelector('.gallery-grid');grid.replaceChildren();
     var options=component?(component.make?Object.keys(NCTStudioThemes.themes):[]):KINDS.filter(function(d){return galleryGroup==='All components' || (d.group || 'CONTROL PALETTE')===galleryGroup;});
     if(component && !component.make){var message=document.createElement('p');message.textContent='Style variations are not available for this layout yet.';grid.appendChild(message);}
@@ -1550,24 +1550,28 @@
   }
   gallery.querySelector('.gallery-close').addEventListener('click',function(){gallery.hidden=true;galleryGroup=null;});gallery.querySelector('.gallery-back').addEventListener('click',function(){openGallery(galleryGroup);});
   document.addEventListener('keydown',function(e){if(e.key==='Escape' && !gallery.hidden){gallery.hidden=true;galleryGroup=null;}});
-  var libraryCategory=document.getElementById("library-category"), librarySearch=document.getElementById("library-search");
+  var libraryCategory=document.getElementById("library-category"), librarySearch=document.getElementById("library-search"),libraryFamily=document.getElementById('library-family'),libraryForm=document.getElementById('library-form'),libraryPurpose=document.getElementById('library-purpose');
+  Array.from(new Set(KINDS.flatMap(function(d){return d.classification ? d.classification.purposes : [];}))).sort().forEach(function(value){var o=document.createElement('option');o.value=value;o.textContent=value[0].toUpperCase()+value.slice(1);libraryPurpose.appendChild(o);});
+  [['family',libraryFamily],['form',libraryForm]].forEach(function(pair){Array.from(new Set(KINDS.map(function(d){return d.classification && d.classification[pair[0]];}).filter(Boolean))).sort().forEach(function(value){var o=document.createElement('option');o.value=value;o.textContent=value;pair[1].appendChild(o);});});
   var libraryEmpty=document.createElement("div"), savedSectionOpen=null;
   libraryEmpty.id="library-empty";libraryEmpty.hidden=true;libraryEmpty.setAttribute("role","status");libraryEmpty.textContent="No components match your filters.";pal.appendChild(libraryEmpty);
   Array.from(new Set(KINDS.map(function(d){return d.group || "CONTROL PALETTE";}))).forEach(function(group){
     var option=document.createElement("option");option.value=group;option.textContent=group;libraryCategory.appendChild(option);
   });
   function filterLibrary() {
-    var category=libraryCategory.value, query=librarySearch.value, filtering=category!=="all" || !!query.trim();
+    var category=libraryCategory.value, query=librarySearch.value, filtering=category!=="all" || !!query.trim() || libraryFamily.value!=='all' || libraryForm.value!=='all' || libraryPurpose.value!=='all';
     var sections=Array.from(pal.querySelectorAll(".palette-section"));
     if(filtering && !savedSectionOpen)savedSectionOpen=sections.map(function(section){return section.open;});
     var count=0,cards=pal.querySelectorAll(".card");
-    Array.prototype.forEach.call(cards,function(card,i){var visible=NCTLibraryFilter.matches(KINDS[i],category,query);card.hidden=!visible;if(visible)count++;});
+    Array.prototype.forEach.call(cards,function(card,i){var c=KINDS[i].classification || {};var visible=NCTLibraryFilter.matches(KINDS[i],category,query) && (libraryFamily.value==='all'||c.family===libraryFamily.value) && (libraryForm.value==='all'||c.form===libraryForm.value) && (libraryPurpose.value==='all'||(c.purposes || []).indexOf(libraryPurpose.value)>=0);card.hidden=!visible;if(visible)count++;});
     sections.forEach(function(section,i){var visible=Array.prototype.some.call(section.querySelectorAll(".card"),function(card){return !card.hidden;});section.hidden=!visible;if(filtering && visible)section.open=true;else if(!filtering && savedSectionOpen)section.open=savedSectionOpen[i];});
     if(!filtering)savedSectionOpen=null;
     libraryEmpty.hidden=count>0;
   }
   librarySearch.addEventListener("input",filterLibrary);
   libraryCategory.addEventListener("change",filterLibrary);
+  libraryFamily.addEventListener('change',filterLibrary);libraryForm.addEventListener('change',filterLibrary);
+  libraryPurpose.addEventListener('change',filterLibrary);
   // Component themes affect both existing canvas controls and palette previews.
   var themeSelect=document.getElementById("component-theme");
   themeSelect.value=NCTStudioThemes.get().id;
