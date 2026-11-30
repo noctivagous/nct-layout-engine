@@ -1,6 +1,6 @@
 # Browser document and selector ownership decision
 
-Status: `BrowserDocument` is an initial managed document façade. The parser adapter and selector matcher do not exist yet; full DOM rules remain future work.
+Status: `BrowserDocument` is an initial managed document façade. A limited managed selector matcher exists; the native parser adapter does not yet exist; full DOM rules remain future work.
 
 The browser host owns one authoritative managed document per navigation. Nodes have document-scoped stable identities and parent/child order; DOM-facing wrappers refer to those identities and do not own a second tree. Mutations (including attributes, text, insertion, removal, and moves) go through the document and update its version. Detached nodes retain identity while referenced. Navigation replaces the document; wrapper and script lifetimes follow that document, not a reused node index.
 
@@ -15,3 +15,5 @@ HTML script execution during parsing, streaming, document.write, shadow DOM, ful
 The prototype uses monotonic document-local IDs, retains detached roots for reinsertion, and restricts document-wide lookup to descendants of the Document node. Its journal covers structural and payload mutations; final release invalidates wrappers. It does not yet enforce all HTML DOM hierarchy and namespace rules or perform automatic garbage collection.
 
 In this HTML-document prototype, elements created without a namespace are treated as HTML elements. Attribute set, lookup, and removal ASCII-lowercase names for those elements and elements explicitly in the HTML namespace; foreign-namespace element attribute names retain their case. XML document behavior and namespaced attribute APIs are not implemented. Future serialization must preserve attribute insertion order; the current dictionary does not establish that contract. `StructuralVersion` counts changes across the entire owned forest, including detached creation and release; it is not a connected-document change counter.
+
+`BrowserSelector` parses one selector with ASCII identifiers: type and universal selectors, IDs, classes, attribute presence or exact values, and child/descendant combinators. It stores specificity and caller-supplied stylesheet order, matches against the live tree, and rejects unsupported syntax with `FormatException`. Escapes, selector lists, namespaces, pseudo-classes, and other attribute operators are not implemented. Scoped queries visit descendants and may use the scope as an ancestor; they never cross above it.
