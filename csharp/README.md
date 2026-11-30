@@ -1,5 +1,12 @@
 # C# port
 
-`Nct.Layout` is a platform-independent .NET 9 library. It includes a `ViewportAdapter<TElement>` that applies host results through an `IViewportSurface<TElement>` implemented by the platform host, including scroll positions, transforms, hit testing, and wireframe geometry. Concrete toolkit integrations remain to be implemented. The solver supports linear equalities, not inequalities. The web and Godot ports remain the reference for those features.
+`Nct.Layout` is a platform-independent .NET 10 library. Its source is organized into layers within one assembly:
 
-Build with `dotnet build csharp/Nct.Layout/Nct.Layout.csproj`.
+- `Nct.Layout/GeometryKernel`: geometry, guidelines, attachments, box resolution, and constraint utilities.
+- `Nct.Layout/Scaffolds`: reusable dynamic scaffolds, templates, and other layout helpers. New reusable line-building and available-space utilities belong here.
+- `Nct.Layout/Browser`: browser formatting rules, under the `Nct.Layout.Browser` namespace. See its [README](Nct.Layout/Browser/README.md) for supported behavior and limits.
+- `Nct.Layout/Hosting`: host measurement, viewport integration, transforms, and other application-facing helpers.
+
+The directories describe dependency boundaries, not separate assemblies. Existing non-browser types retain the `Nct.Layout` namespace and public APIs. Browser code can use the kernel and scaffolds; the kernel must not depend on browser formatting. The MAUI integration remains a separate platform adapter project.
+
+Build with `dotnet build csharp/Nct.Layout/Nct.Layout.csproj` and run checks with `dotnet run --project csharp/ParityChecks/ParityChecks.csproj`. The solver supports linear equalities, not inequalities.
