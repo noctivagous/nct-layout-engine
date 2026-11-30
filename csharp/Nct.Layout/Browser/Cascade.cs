@@ -4,12 +4,23 @@ public sealed record CssDeclaration(string Property, string Value, bool Importan
 
 public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations);
 
+/// <summary>Stylesheet origin. In the cascade, author beats user-agent at normal
+/// weight regardless of specificity; user-agent !important beats everything.</summary>
+public enum CssOrigin { UserAgent, Author }
+
 /// <summary>An ordered set of parsed rules. Selector order is assigned on Add and drives the cascade's source-order tiebreak.</summary>
 public sealed class CssStylesheet
 {
     private readonly List<CssRule> rules = [];
+    private readonly List<string> diagnostics = [];
     private int nextOrder;
+    public CssOrigin Origin { get; init; } = CssOrigin.Author;
     public IReadOnlyList<CssRule> Rules => rules.AsReadOnly();
+    /// <summary>Non-fatal problems found while parsing this sheet's text (empty for built sheets).</summary>
+    public IReadOnlyList<string> Diagnostics => diagnostics.AsReadOnly();
+    internal void AddDiagnostic(string diagnostic) => diagnostics.Add(diagnostic);
+    internal void AddRule(CssRule rule) => rules.Add(rule);
+    internal int NextOrder() => nextOrder++;
     public CssStylesheet Add(string selector, params CssDeclaration[] declarations)
     { rules.Add(new(BrowserSelector.Parse(selector, nextOrder++), declarations)); return this; }
     public CssStylesheet Add(string selector, string declarations) => Add(selector, ParseDeclarations(declarations));
@@ -31,7 +42,7 @@ public sealed class CssStylesheet
     /// <summary>A minimal user-agent stylesheet: display defaults only. Selector lists are unsupported, so tags are added one rule at a time.</summary>
     public static CssStylesheet CreateUserAgent()
     {
-        var sheet = new CssStylesheet();
+        var sheet = new CssStylesheet { Origin = CssOrigin.UserAgent };
         foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
             sheet.Add(tag, "display: block");
         sheet.Add("table", "display: table");
@@ -61,10 +72,16 @@ public static class Cascade
     public static readonly IReadOnlySet<string> InheritedProperties = new HashSet<string>(StringComparer.Ordinal)
     { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "visibility", "white-space", "cursor", "list-style-type" };
 
-    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null)
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null) =>
+        Compute(document, [stylesheet], initialValues);
+
+    /// <summary>Cascade over several sheets in order (user-agent first, then author
+    /// sheets in document order). Source order is global across the sheets.</summary>
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, IReadOnlyDictionary<string, string>? initialValues = null)
     {
-        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheet);
-        var matches = stylesheet.Rules.Select(rule => (rule, ids: new HashSet<string>(rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
+        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets);
+        var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Select(rule => (rule, sheet.Origin))).ToArray();
+        var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
@@ -80,14 +97,24 @@ public static class Cascade
                     key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
                     winners[property] = (tier, specificity, order, seq, declaration.Value);
             }
-            foreach (var (rule, ids) in matches)
+            // Tiers: UA normal 0, author normal 1, inline normal 2, author
+            // important 3, inline important 4, UA important 5 (spec order).
+            foreach (var (rule, origin, order, ids) in matches)
                 if (ids.Contains(element.Id))
-                    foreach (var declaration in rule.Declarations) Offer(declaration, declaration.Important ? 2 : 0, rule.Selector.Specificity, rule.Selector.StylesheetOrder);
+                    foreach (var declaration in rule.Declarations)
+                        Offer(declaration, (origin, declaration.Important) switch
+                        {
+                            (CssOrigin.UserAgent, false) => 0,
+                            (CssOrigin.Author, false) => 1,
+                            (CssOrigin.Author, true) => 3,
+                            (CssOrigin.UserAgent, true) => 5,
+                            _ => 1
+                        }, rule.Selector.Specificity, order);
             var inline = element.GetAttribute("style");
             if (inline is not null)
             {
                 var declarations = CssStylesheet.ParseDeclarations(inline);
-                for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 3 : 1, new(0, 0, 0), i);
+                for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i);
             }
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[property.ToLowerInvariant()] = value;

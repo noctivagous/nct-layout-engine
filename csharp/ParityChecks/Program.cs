@@ -57,6 +57,7 @@ Console.WriteLine("Host detach checks passed");
 var bp=new BreakpointSet().Add("compact",maxWidth:660).Add("full");Check(bp.Select(new AvailableSize(624,null))=="compact"&&bp.Select(new AvailableSize(900,null))=="full"&&bp.Select(new AvailableSize(null,null))=="full","breakpoint selection by own width");var kbScaffolds=new Dictionary<string,Scaffold>{{"compact",Scaffold.InsetFrame("kb-compact",2)},{"full",Scaffold.InsetFrame("kb-full",8)}};Check(bp.ScaffoldFor(new AvailableSize(600,null),kbScaffolds)!.Name=="kb-compact","breakpoint scaffold swap");var auto=new AutomationRegistry().Describe("drawer","panel","Ink Settings").Describe("caption.close","button","Close");var descriptors=auto.Build(new Dictionary<string,Rect>{{"drawer",new(0,-110,200,100)},{"caption.close",new(752,0,48,32)}},new Rect(0,0,800,600));Check(descriptors.Count==2&&descriptors[0].Offscreen&&!descriptors[1].Offscreen&&descriptors[1].Name=="Close","automation descriptors with parked drawer offscreen");
 Console.WriteLine("Breakpoint and automation checks passed");
 
+var cssText=CssStylesheetParser.Parse("/* c */ div, .x { color: red; margin: 0 } @media (max-width: 100px) { div { color: blue } } p { not-a-declaration } span { color: green } div:hover { color: pink }");Check(cssText.Rules.Count==3&&cssText.Rules[0].Declarations.Count==2,"css text parse rules and selector lists");Check(cssText.Diagnostics.Count==3,"css text parse diagnostics");var originDoc=new BrowserDocument();var originDiv=originDoc.CreateElement("div");originDoc.Insert(originDoc.DocumentNode,originDiv);var uaSheet=new CssStylesheet{Origin=CssOrigin.UserAgent}.Add("div","color: red");var authorSheet=CssStylesheetParser.Parse("div { color: blue }");Check(Cascade.Compute(originDoc,[uaSheet,authorSheet])[originDiv.Id].Get("color")=="blue","author origin beats UA at equal specificity");var uaImportant=new CssStylesheet{Origin=CssOrigin.UserAgent}.Add("div","color: red !important");var authorImportant=CssStylesheetParser.Parse("div { color: blue !important }");Check(Cascade.Compute(originDoc,[uaImportant,authorImportant])[originDiv.Id].Get("color")=="red","UA important beats author important");var sheetOrder1=CssStylesheetParser.Parse("div { color: red }");var sheetOrder2=CssStylesheetParser.Parse("div { color: blue }");Check(Cascade.Compute(originDoc,[sheetOrder1,sheetOrder2])[originDiv.Id].Get("color")=="blue","later stylesheet wins at equal specificity");
 sealed class FixedMeasurer : ITextMeasurer
 {
     public TextMeasure Measure(string text,double fontSize)=>new(new(text.Length*fontSize*0.5,fontSize*1.2),fontSize);
@@ -71,6 +72,7 @@ sealed class TestHtmlParser(bool fail=false) : IHtmlByteParser
         return new([new(ImportedHtmlKind.Doctype),new(ImportedHtmlKind.Element,"div",Attributes:[new("ID","x")],Children:[new(ImportedHtmlKind.Text,Text:"hello")]),new(ImportedHtmlKind.Template,"template",Children:[new(ImportedHtmlKind.Text,Text:"inert")])],[]);
     }
 }
+
 
 sealed class TestSurface : IViewportSurface<string>
 {
