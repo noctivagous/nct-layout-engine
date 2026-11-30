@@ -20,6 +20,10 @@ The initial `BlockFormatting` implementation lays out already-measured sibling b
 
 The rules are informed by [CSS visual formatting](https://www.w3.org/TR/CSS22/visuren.html#floats) and [CSS table layout](https://www.w3.org/TR/CSS22/tables.html#width-layout).
 
+## Layout orchestration
+
+`DocumentLayout.Layout` walks a generated box tree and emits a `LayoutResult`: fragments in paint order with border/content rects, a total content height, diagnostics, and a `HitTest` that scans paint order from the top. Block containers stack through `BlockFormatting` (margin collapse included), inline runs go through `InlineFormatting`, and text is measured through the host-supplied `ITextMeasurer` (`TextMeasurement.cs`) after word splitting. v1 limits are diagnosed when met: flex/grid/table containers laid out as block containers, floats and positioned boxes in flow, nested inline elements flattened, percentage heights treated as auto.
+
 ## Box generation
 
 `BoxGeneration.Generate` takes a `BrowserDocument` plus computed styles and produces the box tree as a `TreeDocument<BoxData>` (the generic tree's second consumer): display mapping (block/inline/inline-block/flex/grid/table), `display:none` pruning, whitespace-only text dropped beside block-level siblings, and anonymous block boxes wrapping inline runs inside block containers. Stated limits: no splitting of inline boxes around block descendants, table-internal displays approximated as block, `display:contents` approximated as inline — each approximation is reported in the result's diagnostics.
