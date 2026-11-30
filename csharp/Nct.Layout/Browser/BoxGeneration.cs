@@ -12,7 +12,8 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// <summary>
 /// DOM + computed style -> box tree, riding the generic TreeDocument with box payloads.
 /// Implemented: display:none pruning, whitespace-only text dropped when a block-level
-/// sibling exists, anonymous block boxes wrapping inline runs inside block containers.
+/// sibling exists, anonymous block boxes wrapping inline runs inside block containers,
+/// and blockification of flex/grid items.
 /// Not implemented: splitting inline boxes around block-level descendants, table-internal
 /// fixup (table-row/cell displays are approximated as block with a diagnostic), and
 /// display:contents promotion (approximated as inline with a diagnostic).
@@ -46,7 +47,7 @@ public static class BoxGeneration
         }
         static bool IsBlockLevel(BoxKind kind) => kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table;
 
-        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source)
+        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null)
         {
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
@@ -58,6 +59,9 @@ public static class BoxGeneration
             var display = DisplayOf(source);
             if (display == "none") return null;
             var kind = KindFor(display, source.Name ?? "?");
+            // Flex and grid items are blockified: an inline-level child of a flex or
+            // grid container becomes a block-level item box.
+            if (parentKind is BoxKind.Flex or BoxKind.Grid && kind is BoxKind.Inline or BoxKind.InlineBlock) kind = BoxKind.Block;
             var box = tree.Add(NewId(), new(source.Id, kind));
             all.Add(box);
             var children = source.Children;
@@ -65,7 +69,7 @@ public static class BoxGeneration
             foreach (var child in children)
             {
                 if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
-                var childBox = Build(child);
+                var childBox = Build(child, kind);
                 if (childBox is not null) tree.Move(childBox, box);
             }
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);

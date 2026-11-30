@@ -1,0 +1,111 @@
+namespace Nct.Layout.Browser;
+
+/// <summary>A flex item's main-axis inputs. HypotheticalMain is the clamped flex base size (border box).</summary>
+public sealed record FlexItem(string Id, double HypotheticalMain, double Grow = 0, double Shrink = 1, double MinMain = 0, double MaxMain = double.PositiveInfinity, double MarginMainStart = 0, double MarginMainEnd = 0);
+public sealed record FlexPlacement(string Id, int Line, double MainOffset, double MainSize);
+public sealed record FlexMainLayout(IReadOnlyList<FlexPlacement> Placements, int LineCount);
+
+/// <summary>
+/// Main-axis flex resolution: line breaking by hypothetical outer size, grow/shrink
+/// distribution with min/max freezing, and justify-content spacing. Cross-axis sizing
+/// and alignment belong to the caller, which knows each item's laid-out cross size.
+/// </summary>
+public static class FlexFormatting
+{
+    public static FlexMainLayout ResolveMain(IReadOnlyList<FlexItem> items, double containerMain, bool wrap, double gap, string justifyContent = "flex-start")
+    {
+        var lines = new List<List<FlexItem>>();
+        foreach (var item in items)
+        {
+            var outer = item.HypotheticalMain + item.MarginMainStart + item.MarginMainEnd;
+            if (lines.Count == 0) lines.Add([]);
+            else if (wrap)
+            {
+                var current = lines[^1];
+                double used = current.Sum(i => i.HypotheticalMain + i.MarginMainStart + i.MarginMainEnd) + gap * current.Count;
+                if (current.Count > 0 && used + outer > containerMain) lines.Add([]);
+            }
+            lines[^1].Add(item);
+        }
+        var placements = new List<FlexPlacement>();
+        for (int lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+        {
+            var line = lines[lineIndex];
+            var sizes = line.Select(i => Math.Clamp(i.HypotheticalMain, i.MinMain, i.MaxMain)).ToArray();
+            var frozen = new bool[line.Count];
+            for (int pass = 0; pass <= line.Count; pass++)
+            {
+                double occupied = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
+                double free = containerMain - occupied;
+                if (Math.Abs(free) < 1e-9) break;
+                bool changed = false;
+                if (free > 0)
+                {
+                    double totalGrow = line.Select((item, i) => frozen[i] ? 0 : item.Grow).Sum();
+                    if (totalGrow <= 0) break;
+                    double distributable = free * Math.Min(1, totalGrow);
+                    for (int i = 0; i < line.Count; i++)
+                    {
+                        if (frozen[i] || line[i].Grow <= 0) continue;
+                        double target = sizes[i] + distributable * line[i].Grow / totalGrow;
+                        double clamped = Math.Clamp(target, line[i].MinMain, line[i].MaxMain);
+                        if (clamped != target) frozen[i] = true;
+                        if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
+                    }
+                }
+                else
+                {
+                    double totalScaled = line.Select((item, i) => frozen[i] ? 0 : item.Shrink * item.HypotheticalMain).Sum();
+                    if (totalScaled <= 0) break;
+                    for (int i = 0; i < line.Count; i++)
+                    {
+                        if (frozen[i] || line[i].Shrink <= 0) continue;
+                        double target = sizes[i] + free * (line[i].Shrink * line[i].HypotheticalMain) / totalScaled;
+                        double clamped = Math.Clamp(target, line[i].MinMain, line[i].MaxMain);
+                        if (clamped != target) frozen[i] = true;
+                        if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
+                    }
+                }
+                if (!changed) break;
+            }
+            double totalOuter = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
+            double remaining = Math.Max(0, containerMain - totalOuter);
+            (double start, double extraGap) = justifyContent switch
+            {
+                "center" => (remaining / 2, 0.0),
+                "flex-end" or "end" => (remaining, 0.0),
+                "space-between" => line.Count > 1 ? (0.0, remaining / (line.Count - 1)) : (0.0, 0.0),
+                "space-around" => line.Count > 0 ? (remaining / line.Count / 2, remaining / line.Count) : (0.0, 0.0),
+                "space-evenly" => (remaining / (line.Count + 1), remaining / (line.Count + 1)),
+                _ => (0.0, 0.0)
+            };
+            double cursor = start;
+            for (int i = 0; i < line.Count; i++)
+            {
+                cursor += line[i].MarginMainStart;
+                placements.Add(new(line[i].Id, lineIndex, cursor, sizes[i]));
+                cursor += sizes[i] + line[i].MarginMainEnd + gap + extraGap;
+            }
+        }
+        return new(placements, lines.Count);
+    }
+
+    /// <summary>Parses the flex shorthand: "1", "1 0", "0 0 100px", "1 1 auto". Basis is returned as a raw string (auto when absent).</summary>
+    public static (double Grow, double Shrink, string Basis) ParseShorthand(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var parts = source.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) throw new FormatException("Empty flex shorthand.");
+        if (parts[0] == "none") return (0, 0, "auto");
+        if (parts[0] == "auto") return (1, 1, "auto");
+        if (parts[0] == "initial") return (0, 1, "auto");
+        double grow = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture);
+        double shrink = 1; string basis = "0%";
+        if (parts.Length >= 2)
+        {
+            if (double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var second)) { shrink = second; if (parts.Length >= 3) basis = parts[2]; }
+            else basis = parts[1];
+        }
+        return (grow, shrink, basis);
+    }
+}
