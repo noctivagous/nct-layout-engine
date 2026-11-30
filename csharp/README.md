@@ -3,7 +3,7 @@
 `Nct.Layout` is a platform-independent .NET 10 library. Its source is organized into layers within one assembly:
 
 - `Nct.Layout/GeometryKernel`: geometry, guidelines, attachments, box resolution, and constraint utilities.
-- `Nct.Layout/Scaffolds`: reusable dynamic scaffolds, templates, and other layout helpers. New reusable line-building and available-space utilities belong here.
+- `Nct.Layout/Scaffolds`: reusable dynamic scaffolds, templates, and other layout helpers. `LineBuilder` accepts measured fragments and a caller-supplied available-space query; CSS rules remain in the browser layer.
 - `Nct.Layout/Browser`: browser formatting rules, under the `Nct.Layout.Browser` namespace. See its [README](Nct.Layout/Browser/README.md) for supported behavior and limits.
 - `Nct.Layout/Hosting`: host measurement, viewport integration, transforms, and other application-facing helpers.
 

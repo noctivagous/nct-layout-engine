@@ -19,3 +19,5 @@ The initial `BlockFormatting` implementation lays out already-measured sibling b
 `IntrinsicWidths` carries host-measured min-content and max-content widths and computes a bounded fit-content width. Text shaping and determining break opportunities remain the host's responsibility. `TableFormatting` accepts those measurements for explicit grid cells, computes a simple automatic width distribution, accepts row and column spans, and emits cell boxes and guidelines. The implementation supports nonnegative separated track gaps and minimum row heights. It does not implement full CSS table layout: fixed layout, CSS width/percentage constraints, captions, border collapse, anonymous table boxes, baselines, and width-dependent cell remeasurement remain future work. This algorithm is a limited scaffold, not a browser compatibility claim.
 
 The rules are informed by [CSS visual formatting](https://www.w3.org/TR/CSS22/visuren.html#floats) and [CSS table layout](https://www.w3.org/TR/CSS22/tables.html#width-layout).
+
+The [document ownership decision](DOCUMENT-ARCHITECTURE.md) defines the proposed managed live tree and selector boundary.

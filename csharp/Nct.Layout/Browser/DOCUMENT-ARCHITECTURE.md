@@ -1,0 +1,13 @@
+# Browser document and selector ownership decision
+
+Status: architectural decision for future implementation; the live document, parser adapter, and matcher do not exist yet.
+
+The browser host owns one authoritative managed document per navigation. Nodes have document-scoped stable identities and parent/child order; DOM-facing wrappers refer to those identities and do not own a second tree. Mutations (including attributes, text, insertion, removal, and moves) go through the document and update its version. Detached nodes retain identity while referenced. Navigation replaces the document; wrapper and script lifetimes follow that document, not a reused node index.
+
+Lexbor is a proposed parsing adapter, not the live DOM owner. It may parse an initial document and stylesheet into temporary native structures that are copied into managed nodes and a managed selector representation. Native resources must have explicit disposal and errors must not leave partially published documents. This is a design choice, not an assertion that Lexbor exposes every selector form needed in a stable ABI; validate its APIs and packaging before committing to an implementation.
+
+Selector matching for the supported subset runs against the authoritative managed tree and dynamic element state, not the discarded native parse tree. This avoids a permanently synchronized second DOM. The matcher must explicitly report unsupported selectors instead of silently treating them as supported. Dynamic state such as focus, hover, and checked state is supplied by the host; selector matching must observe changes to it. Maintain original stylesheet order and parsed selector specificity for the cascade.
+
+Initially favor correctness over incremental optimization: any DOM, stylesheet, viewport, or relevant interaction-state change invalidates style for the entire document. The host reruns matching and style calculation, box generation, measurement, layout, and paint as needed. Introduce scoped invalidation only with dependency tracking and conformance tests for ancestor, sibling, structural, and state-dependent selectors. Async resource results must be checked against the current document/navigation generation before publication.
+
+HTML script execution during parsing, streaming, document.write, shadow DOM, full CSS selector coverage, and JavaScript wrappers require further design and are not claimed by this decision. In particular, a one-shot parse/copy path is appropriate for the initial static slice, not a complete script-enabled HTML parser integration. The geometry kernel and reusable scaffold layer do not own DOM or CSS semantics.

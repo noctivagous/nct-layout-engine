@@ -1,6 +1,7 @@
 using Nct.Layout;
 using Nct.Layout.Browser;
 static void Check(bool condition,string name){if(!condition)throw new Exception(name);}
+var reusableLines=LineBuilder.Layout(new(10,20,100,100),[new("a",new(30,20),15),new("b",new(30,10),7)],(top,height,required)=>new(top,20,80),gap:2);Check(reusableLines.Lines.Count==2&&reusableLines.Boxes["a"].X==20&&reusableLines.Boxes["b"].Y==40&&reusableLines.Guidelines.Resolve(new(10,20,100,100)).Horizontal["a.baseline"]==35,"reusable line scaffold with available space");
 var floatFlow=new FloatFormatting(new Rect(10,20,100,100));var fl=floatFlow.Place("left",FloatSide.Left,new Size(40,30),20);var fr=floatFlow.Place("right",FloatSide.Right,new Size(30,20),20);Check(fl.Bounds==new Rect(10,20,40,30)&&fr.Bounds==new Rect(80,20,30,20)&&floatFlow.AvailableAt(20,10).Width==30,"float exclusion");var below=floatFlow.Place("next",FloatSide.Left,new Size(50,10),20);Check(below.Bounds.Y==40&&below.Bounds.X==50,"float moves below obstruction");Check(floatFlow.Clearance(20,ClearSide.Both)==50,"float clearance");Check(floatFlow.Guidelines().Resolve(new Rect(10,20,100,100)).Vertical["right.left"]==80,"float guideline origin");
 var intrinsicWidth=new IntrinsicWidths(30,100);Check(intrinsicWidth.FitContent(5)==30&&intrinsicWidth.FitContent(50)==50&&intrinsicWidth.FitContent(200)==100,"intrinsic fit");
 var band=floatFlow.FindLineBand(20,10,50);Check(band.Top==50&&band.Interval.Left==10&&band.Interval.Right==110,"line band clears floats");

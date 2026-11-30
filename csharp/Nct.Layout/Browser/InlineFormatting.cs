@@ -11,33 +11,12 @@ public static class InlineFormatting
     public static InlineLayout LayoutAroundFloats(Rect bounds,IReadOnlyList<InlineFragment> fragments,FloatFormatting floats,double gap=0,double lineGap=0)
     {
         ArgumentNullException.ThrowIfNull(floats);
-        // Reuse the normal path's input validation, including baseline checks.
-        _ = Layout(bounds,fragments,gap,lineGap);
-        var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var lines=new List<InlineLine>();var scaffold=new Scaffold("InlineFormatting");var registry=new ElementRegistry();
-        double top=bounds.Y;int index=0;
-        while(index<fragments.Count)
+        var result=LineBuilder.Layout(bounds,fragments.Select(f=>new LineItem(f.Id,f.Size,f.Baseline)).ToArray(),(top,height,required)=>
         {
-            var first=fragments[index];var band=floats.FindLineBand(top,first.Size.Height,first.Size.Width);top=band.Top;
-            var left=Math.Max(bounds.X,band.Interval.Left);var right=Math.Min(bounds.X+bounds.Width,band.Interval.Right);
-            var members=new List<InlineFragment>();double width=0,ascent=0,descent=0;
-            while(index<fragments.Count)
-            {
-                var f=fragments[index];var baseline=f.Baseline??f.Size.Height/2;
-                var nextAscent=Math.Max(ascent,baseline);var nextDescent=Math.Max(descent,f.Size.Height-baseline);
-                var available=floats.AvailableAt(top,nextAscent+nextDescent);
-                var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
-                var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
-                if(members.Count>0&&nextWidth>Math.Max(0,candidateRight-candidateLeft))break;
-                left=candidateLeft;right=candidateRight;width=nextWidth;ascent=nextAscent;descent=nextDescent;members.Add(f);index++;
-            }
-            var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;
-            foreach(var f in members){var rect=new Rect(x,lineBaseline-(f.Baseline??f.Size.Height/2),f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
-            var lineBounds=new Rect(left,top,width,ascent+descent);lines.Add(new(lineIndex,lineBounds,lineBaseline,members.Select(f=>f.Id).ToArray()));
-            scaffold.AddVertical($"line{lineIndex}.left",new(GuidelineUnit.Points,left-bounds.X)).AddVertical($"line{lineIndex}.right",new(GuidelineUnit.Points,left+width-bounds.X)).AddHorizontal($"line{lineIndex}.top",new(GuidelineUnit.Points,top-bounds.Y)).AddHorizontal($"line{lineIndex}.bottom",new(GuidelineUnit.Points,top+ascent+descent-bounds.Y)).AddHorizontal($"line{lineIndex}.baseline",new(GuidelineUnit.Points,lineBaseline-bounds.Y));
-            top+=ascent+descent+lineGap;
-        }
-        registry.EmitInto(scaffold,new Point(bounds.X,bounds.Y));
-        return new(output,lines,scaffold,lines.Count==0?0:top-bounds.Y-lineGap);
+            if(required==0){var interval=floats.AvailableAt(top,height);return new LineSpace(top,interval.Left,interval.Right);}
+            var band=floats.FindLineBand(top,height,required);return new LineSpace(band.Top,band.Interval.Left,band.Interval.Right);
+        },gap,lineGap);
+        return new(result.Boxes,result.Lines.Select(l=>new InlineLine(l.Index,l.Bounds,l.Baseline,l.Items)).ToArray(),result.Guidelines,result.ContentHeight);
     }
     public static InlineLayout Layout(Rect bounds,IReadOnlyList<InlineFragment> fragments,double gap=0,double lineGap=0)
     {
