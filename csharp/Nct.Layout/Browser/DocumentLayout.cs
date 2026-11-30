@@ -2,8 +2,9 @@ using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
-/// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text);
+/// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
+/// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null);
 
 /// <summary>The laid-out document: fragments in paint order (parents before descendants, later paints on top).</summary>
 public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double ContentHeight, IReadOnlyList<string> Diagnostics)
@@ -476,7 +477,7 @@ public static class DocumentLayout
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
-                var (runFragments, runHeight) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope);
+                var (runFragments, runHeight) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"));
                 fragments.AddRange(runFragments);
                 cursor = runY + runHeight;
                 prevBottomMargin = 0;
@@ -523,7 +524,7 @@ public static class DocumentLayout
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color")).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = new CssLengthContext(itemFont, 16, contentWidth, contentWidth, 0);
@@ -571,7 +572,7 @@ public static class DocumentLayout
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
-                        var (runFragments, runHeight) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope);
+                        var (runFragments, runHeight) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         laid.Add((placement, runBorder, runFragments, m, true, 0, 0));
                     }
@@ -669,7 +670,7 @@ public static class DocumentLayout
                 var entry = entries[index];
                 if (entry.Run is not null)
                 {
-                    var (runFragments, runHeight) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope);
+                    var (runFragments, runHeight) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"));
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
@@ -696,14 +697,16 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null)
+        private (List<Fragment> Fragments, double Height) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null)
         {
             var inlineFragments = new List<InlineFragment>();
-            var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text)>(StringComparer.Ordinal);
+            var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color)>(StringComparer.Ordinal);
             var inlineBlocks = new Dictionary<string, (List<Fragment> Fragments, Rect BorderBox, double OffsetX, double OffsetY)>(StringComparer.Ordinal);
-            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize)
+            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor)
             {
-                var nodeFontSize = FontSize(StyleOf(node), inheritedFontSize);
+                var nodeStyle = StyleOf(node);
+                var nodeFontSize = FontSize(nodeStyle, inheritedFontSize);
+                var nodeColor = nodeStyle?.Get("color") ?? inheritedColor;
                 if (node.Value.Text is { } text)
                 {
                     var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
@@ -712,7 +715,7 @@ public static class DocumentLayout
                         var measured = measurer.Measure(i + 1 < parts.Length ? parts[i] + " " : parts[i], nodeFontSize);
                         var id = $"{node.Id}#{i}";
                         inlineFragments.Add(new(id, measured.Size, measured.Baseline));
-                        words[id] = (node, parts[i]);
+                        words[id] = (node, parts[i], nodeFontSize, nodeColor);
                     }
                     return;
                 }
@@ -723,9 +726,9 @@ public static class DocumentLayout
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY);
                     return;
                 }
-                foreach (var child in node.Children) Collect(child, nodeFontSize);
+                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor);
             }
-            foreach (var node in run) Collect(node, fontSize);
+            foreach (var node in run) Collect(node, fontSize, color);
             if (inlineFragments.Count == 0) return ([], 0);
             var bounds = new Rect(absX, absY, width, 0);
             var layout = floats is not null
@@ -741,8 +744,8 @@ public static class DocumentLayout
                 }
                 else
                 {
-                    var (source, word) = words[fragment.Id];
-                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word));
+                    var (source, word, wordFontSize, wordColor) = words[fragment.Id];
+                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor));
                 }
             }
             return (fragments, layout.ContentHeight);
