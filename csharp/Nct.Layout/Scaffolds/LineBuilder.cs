@@ -1,7 +1,11 @@
 namespace Nct.Layout;
 
-/// <summary>A measured indivisible item. Every item boundary is a permitted break.</summary>
-public sealed record LineItem(string Id, Size Size, double? Baseline = null);
+/// <summary>A measured indivisible item. Every item boundary is a permitted break.
+/// TrailingHang is the portion of the item's advance (typically a trailing
+/// space) that may hang past the line's end: it does not count when deciding
+/// whether the item fits as the line's last item, but counts in full when
+/// another item follows it on the same line.</summary>
+public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
 public sealed record LineBuildResult(IReadOnlyDictionary<string, Rect> Boxes, IReadOnlyList<BuiltLine> Lines, Scaffold Guidelines, double ContentHeight);
@@ -17,7 +21,7 @@ public static class LineBuilder
         ArgumentNullException.ThrowIfNull(items); ArgumentNullException.ThrowIfNull(space);
         if (!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0) throw new ArgumentException("Invalid line bounds or spacing.");
         var ids=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var f in items) if(f is null||string.IsNullOrWhiteSpace(f.Id)||!ids.Add(f.Id)||!double.IsFinite(f.Size.Width)||!double.IsFinite(f.Size.Height)||f.Size.Width<0||f.Size.Height<0||f.Baseline is double b&&(!double.IsFinite(b)||b<0||b>f.Size.Height)) throw new ArgumentException("Invalid or duplicate line item.");
+        foreach(var f in items) if(f is null||string.IsNullOrWhiteSpace(f.Id)||!ids.Add(f.Id)||!double.IsFinite(f.Size.Width)||!double.IsFinite(f.Size.Height)||f.Size.Width<0||f.Size.Height<0||!double.IsFinite(f.TrailingHang)||f.TrailingHang<0||f.TrailingHang>f.Size.Width||f.Baseline is double b&&(!double.IsFinite(b)||b<0||b>f.Size.Height)) throw new ArgumentException("Invalid or duplicate line item.");
         LineSpace Query(double top,double height,double required)
         {
             var result=space(top,height,required);
@@ -34,7 +38,7 @@ public static class LineBuilder
                 var f=items[index];var baseline=f.Baseline??f.Size.Height/2;var nextAscent=Math.Max(ascent,baseline);var nextDescent=Math.Max(descent,f.Size.Height-baseline);
                 var available=Query(top,nextAscent+nextDescent,0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
-                if(members.Count>0&&nextWidth>Math.Max(0,candidateRight-candidateLeft))break;
+                if(members.Count>0&&nextWidth-f.TrailingHang>Math.Max(0,candidateRight-candidateLeft))break;
                 left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;members.Add(f);index++;
             }
             var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;
