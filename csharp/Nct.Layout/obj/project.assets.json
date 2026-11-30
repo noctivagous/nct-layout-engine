@@ -1,0 +1,73 @@
+{
+  "version": 3,
+  "targets": {
+    "net9.0": {}
+  },
+  "libraries": {},
+  "projectFileDependencyGroups": {
+    "net9.0": []
+  },
+  "packageFolders": {
+    "/tmp/nct-dotnet/.nuget/packages/": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectUniqueName": "/Users/jpratt/Developer/GUI Styles Gallery/gui-gallery/godot/nct-layout-engine/csharp/Nct.Layout/Nct.Layout.csproj",
+      "projectName": "Nct.Layout",
+      "projectPath": "/Users/jpratt/Developer/GUI Styles Gallery/gui-gallery/godot/nct-layout-engine/csharp/Nct.Layout/Nct.Layout.csproj",
+      "packagesPath": "/tmp/nct-dotnet/.nuget/packages/",
+      "outputPath": "/Users/jpratt/Developer/GUI Styles Gallery/gui-gallery/godot/nct-layout-engine/csharp/Nct.Layout/obj/",
+      "projectStyle": "PackageReference",
+      "configFilePaths": [
+        "/tmp/nct-dotnet/.nuget/NuGet/NuGet.Config"
+      ],
+      "originalTargetFrameworks": [
+        "net9.0"
+      ],
+      "sources": {
+        "/tmp/nct-nuget-empty": {},
+        "/usr/local/share/dotnet/library-packs": {}
+      },
+      "frameworks": {
+        "net9.0": {
+          "targetAlias": "net9.0",
+          "projectReferences": {}
+        }
+      },
+      "warningProperties": {
+        "warnAsError": [
+          "NU1605"
+        ]
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "true",
+        "auditLevel": "low",
+        "auditMode": "direct"
+      },
+      "SdkAnalysisLevel": "9.0.300"
+    },
+    "frameworks": {
+      "net9.0": {
+        "targetAlias": "net9.0",
+        "imports": [
+          "net461",
+          "net462",
+          "net47",
+          "net471",
+          "net472",
+          "net48",
+          "net481"
+        ],
+        "assetTargetFallback": true,
+        "warn": true,
+        "frameworkReferences": {
+          "Microsoft.NETCore.App": {
+            "privateAssets": "all"
+          }
+        },
+        "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/9.0.301/PortableRuntimeIdentifierGraph.json"
+      }
+    }
+  }
+}
