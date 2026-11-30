@@ -20,6 +20,10 @@ The initial `BlockFormatting` implementation lays out already-measured sibling b
 
 The rules are informed by [CSS visual formatting](https://www.w3.org/TR/CSS22/visuren.html#floats) and [CSS table layout](https://www.w3.org/TR/CSS22/tables.html#width-layout).
 
+## Box generation
+
+`BoxGeneration.Generate` takes a `BrowserDocument` plus computed styles and produces the box tree as a `TreeDocument<BoxData>` (the generic tree's second consumer): display mapping (block/inline/inline-block/flex/grid/table), `display:none` pruning, whitespace-only text dropped beside block-level siblings, and anonymous block boxes wrapping inline runs inside block containers. Stated limits: no splitting of inline boxes around block descendants, table-internal displays approximated as block, `display:contents` approximated as inline — each approximation is reported in the result's diagnostics.
+
 ## Style stratum
 
 `CssValues` provides typed CSS primitives: `CssLength` (px/em/rem/%/vw/vh, resolved against a font/viewport context), `CssEdges` with margin/padding shorthand expansion, and `CssColor` (#hex, rgb()/rgba(), a small named set). `Cascade` provides the stylesheet model and whole-document computed style: `CssStylesheet` holds selector rules in order (plus a minimal user-agent sheet with display defaults), and `Cascade.Compute` applies author rules, inline styles, !important tiers, specificity and source order over the live `BrowserDocument`, then inheritance and caller-supplied initial values. Computed values remain unresolved strings; typed resolution through `CssValues` happens at layout time. CSS text parsing stays with the host/parser layer; declaration blocks are accepted as strings here.
