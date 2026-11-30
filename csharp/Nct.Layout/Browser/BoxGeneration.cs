@@ -2,10 +2,10 @@ using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
-public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table }
+public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell }
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1);
 
 public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics);
 
@@ -13,10 +13,12 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// DOM + computed style -> box tree, riding the generic TreeDocument with box payloads.
 /// Implemented: display:none pruning, whitespace-only text dropped when a block-level
 /// sibling exists, anonymous block boxes wrapping inline runs inside block containers,
-/// and blockification of flex/grid items.
-/// Not implemented: splitting inline boxes around block-level descendants, table-internal
-/// fixup (table-row/cell displays are approximated as block with a diagnostic), and
-/// display:contents promotion (approximated as inline with a diagnostic).
+/// blockification of flex/grid items, table row/cell/group boxes with colspan/rowspan
+/// carried from the source attributes, and anonymous rows wrapping orphan cells.
+/// Not implemented: splitting inline boxes around block-level descendants,
+/// display:contents promotion (approximated as inline with a diagnostic), and the
+/// remaining table-internal displays (caption, column, column-group), which are
+/// approximated as block with a diagnostic.
 /// </summary>
 public static class BoxGeneration
 {
@@ -39,9 +41,12 @@ public static class BoxGeneration
                 case "flex": case "inline-flex": return BoxKind.Flex;
                 case "grid": case "inline-grid": return BoxKind.Grid;
                 case "table": return BoxKind.Table;
+                case "table-row": return BoxKind.TableRow;
+                case "table-cell": return BoxKind.TableCell;
+                case "table-row-group": case "table-header-group": case "table-footer-group": return BoxKind.TableRowGroup;
                 case "contents": diagnostics.Add($"display:contents on <{tag}> approximated as inline; child promotion is not implemented."); return BoxKind.Inline;
                 default:
-                    if (display.StartsWith("table-", StringComparison.Ordinal)) { diagnostics.Add($"display:{display} on <{tag}> approximated as block; table-internal box fixup is not implemented."); return BoxKind.Block; }
+                    if (display.StartsWith("table-", StringComparison.Ordinal)) { diagnostics.Add($"display:{display} on <{tag}> approximated as block; this table-internal display is not implemented."); return BoxKind.Block; }
                     return BoxKind.Inline;
             }
         }
@@ -62,7 +67,13 @@ public static class BoxGeneration
             // Flex and grid items are blockified: an inline-level child of a flex or
             // grid container becomes a block-level item box.
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind is BoxKind.Inline or BoxKind.InlineBlock) kind = BoxKind.Block;
-            var box = tree.Add(NewId(), new(source.Id, kind));
+            int columnSpan = 1, rowSpan = 1;
+            if (kind == BoxKind.TableCell)
+            {
+                if (source.GetAttribute("colspan") is { } cs && int.TryParse(cs, out var csv) && csv >= 1) columnSpan = csv;
+                if (source.GetAttribute("rowspan") is { } rs && int.TryParse(rs, out var rsv) && rsv >= 1) rowSpan = rsv;
+            }
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(KindFor(DisplayOf(c), c.Name ?? "?")));
@@ -73,7 +84,25 @@ public static class BoxGeneration
                 if (childBox is not null) tree.Move(childBox, box);
             }
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);
+            if (kind is BoxKind.Table or BoxKind.TableRowGroup) WrapOrphanCells(box);
             return box;
+        }
+
+        // Table fixup: cells that are direct children of a table or row group are
+        // wrapped in an anonymous row, as CSS requires.
+        void WrapOrphanCells(TreeDocument<BoxData>.Node box)
+        {
+            var snapshot = box.Children.ToList();
+            int i = 0;
+            while (i < snapshot.Count)
+            {
+                if (snapshot[i].Value.Kind != BoxKind.TableCell) { i++; continue; }
+                int j = i; while (j < snapshot.Count && snapshot[j].Value.Kind == BoxKind.TableCell) j++;
+                var anon = tree.Add(NewId(), new(null, BoxKind.TableRow, true), box, i);
+                all.Add(anon);
+                for (int k = i; k < j; k++) tree.Move(snapshot[k], anon);
+                snapshot.Insert(i, anon); snapshot.RemoveRange(i + 1, j - i); i++;
+            }
         }
 
         void WrapInlineRuns(TreeDocument<BoxData>.Node box)

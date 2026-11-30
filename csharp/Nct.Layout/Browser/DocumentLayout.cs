@@ -29,10 +29,10 @@ public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double Cont
 /// positioned boxes are resolved through PositionedFormatting against the padding
 /// box of their nearest positioned ancestor (or the initial containing block), and
 /// every box produces fragments in paint order.
-/// Limits, each reported as a diagnostic when met: table containers are laid out as
-/// block containers; percentage heights are treated as auto except for positioned
-/// offsets; flex-basis is treated as a border-box size; reverse flex directions lay
-/// out in source order; floats do not contribute to their container's height and
+/// Limits, each reported as a diagnostic when met: percentage heights are treated
+/// as auto except for positioned offsets; flex-basis is treated as a border-box
+/// size; reverse flex directions lay out in source order; border-collapse is
+/// treated as the separated model; floats do not contribute to their container's height and
 /// line boxes inside a later block sibling do not shorten around an ancestor's
 /// floats. Text is split into word fragments (whitespace collapsed), so every word
 /// boundary is a legal line break.
@@ -183,6 +183,126 @@ public static class DocumentLayout
             return borderWidth + margin.Left + margin.Right;
         }
 
+        private double InlineMinWidth(TreeDocument<BoxData>.Node node, double parentFontSize)
+        {
+            var fontSize = FontSize(StyleOf(node), parentFontSize);
+            if (node.Value.Text is { } text)
+            {
+                var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
+                return parts.Length == 0 ? 0 : parts.Max(p => measurer.Measure(p, fontSize).Size.Width);
+            }
+            if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize);
+            return node.Children.Count == 0 ? 0 : node.Children.Max(c => InlineMinWidth(c, fontSize));
+        }
+
+        /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
+        private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize)
+        {
+            var style = StyleOf(box);
+            var fontSize = FontSize(style, parentFontSize);
+            var context = new CssLengthContext(fontSize, 16, null, 0, 0);
+            var margin = Edges(style, "margin", context);
+            var padding = Edges(style, "padding", context);
+            var border = Edges(style, "border-width", context);
+            double extras = padding.Left + padding.Right + border.Left + border.Right;
+            double borderWidth;
+            var specified = Length(style, "width", context);
+            if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+            else
+            {
+                double content = 0;
+                foreach (var child in box.Children)
+                {
+                    if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
+                        content = Math.Max(content, MinContentOuter(child, fontSize));
+                    else content = Math.Max(content, InlineMinWidth(child, fontSize));
+                }
+                borderWidth = content + extras;
+            }
+            return borderWidth + margin.Left + margin.Right;
+        }
+
+        // ----- table -----
+
+        private (double Height, List<Fragment> Fragments) LayoutTableChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
+        {
+            if (style?.Get("border-collapse") == "collapse") note("border-collapse: collapse is treated as the separated model in this slice.");
+            var widthContext = new CssLengthContext(fontSize, 16, contentWidth, contentWidth, 0);
+            double columnGap = 0, rowGap = 0;
+            var spacing = style?.Get("border-spacing");
+            if (spacing is not null)
+            {
+                var parts = spacing.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                try
+                {
+                    if (parts.Length >= 1) columnGap = CssLength.Parse(parts[0]).Resolve(widthContext) ?? 0;
+                    rowGap = parts.Length >= 2 ? CssLength.Parse(parts[1]).Resolve(widthContext) ?? 0 : columnGap;
+                }
+                catch (FormatException) { }
+            }
+            var rowBoxes = new List<TreeDocument<BoxData>.Node>();
+            foreach (var child in box.Children)
+            {
+                if (child.Value.Kind == BoxKind.TableRow) rowBoxes.Add(child);
+                else if (child.Value.Kind == BoxKind.TableRowGroup) rowBoxes.AddRange(child.Children.Where(c => c.Value.Kind == BoxKind.TableRow));
+                else note("A non-row child of a table is skipped in this slice.");
+            }
+            int rows = rowBoxes.Count;
+            var occupied = new HashSet<(int, int)>();
+            var cells = new List<(TreeDocument<BoxData>.Node Cell, int Row, int Col)>();
+            int columns = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                int c = 0;
+                foreach (var cell in rowBoxes[r].Children.Where(ch => ch.Value.Kind == BoxKind.TableCell))
+                {
+                    while (occupied.Contains((r, c))) c++;
+                    int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
+                    for (int dr = 0; dr < rs; dr++) for (int dc = 0; dc < cs; dc++) occupied.Add((r + dr, c + dc));
+                    cells.Add((cell, r, c));
+                    columns = Math.Max(columns, c + cs);
+                    c += cs;
+                }
+            }
+            if (rows == 0 || columns == 0 || cells.Count == 0) return (0, []);
+            var intrinsics = cells.ToDictionary(x => x.Cell.Id, x =>
+            {
+                double max = MaxContentOuter(x.Cell, fontSize);
+                return new IntrinsicWidths(Math.Min(MinContentOuter(x.Cell, fontSize), max), max);
+            }, StringComparer.Ordinal);
+            int RowSpanOf(TreeDocument<BoxData>.Node cell, int row) => Math.Min(cell.Value.RowSpan, rows - row);
+            var proto = cells.Select(x => new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan)).ToList();
+            var widths = TableFormatting.Layout(new Point(contentX, contentY), rows, columns, proto, contentWidth, columnGap, rowGap).ColumnWidths;
+            var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid)>();
+            var finalCells = new List<TableCell>();
+            foreach (var x in cells)
+            {
+                double spanWidth = widths.Skip(x.Col).Take(x.Cell.Value.ColumnSpan).Sum() + columnGap * (x.Cell.Value.ColumnSpan - 1);
+                var laid = LayoutBox(x.Cell, 0, 0, spanWidth, fontSize, scope, null);
+                finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan));
+                laidCells.Add((x, laid));
+            }
+            var table = TableFormatting.Layout(new Point(contentX, contentY), rows, columns, finalCells, contentWidth, columnGap, rowGap);
+            var fragments = new List<Fragment>();
+            foreach (var (x, laid) in laidCells)
+            {
+                var rect = table.Cells[x.Cell.Id];
+                var translated = Translate(laid.Fragments, rect.X - laid.BorderBox.X + laid.OffsetX, rect.Y - laid.BorderBox.Y + laid.OffsetY);
+                int own = translated.FindIndex(f => f.BoxId == x.Cell.Id);
+                if (own >= 0)
+                {
+                    var f = translated[own];
+                    translated[own] = f with
+                    {
+                        BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, rect.Width, rect.Height),
+                        ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, rect.Width - (f.BorderBox.Width - f.ContentBox.Width)), Math.Max(0, rect.Height - (f.BorderBox.Height - f.ContentBox.Height)))
+                    };
+                }
+                fragments.AddRange(translated);
+            }
+            return (table.Bounds.Height, fragments);
+        }
+
         // ----- positioned resolution -----
 
         internal List<Fragment> ResolvePositioned(PositionedScope scope, Rect containingBlock, bool initial)
@@ -234,8 +354,6 @@ public static class DocumentLayout
             var padding = Edges(style, "padding", widthContext);
             var border = Edges(style, "border-width", widthContext);
             bool borderBoxSizing = style?.Get("box-sizing") == "border-box";
-            if (box.Value.Kind is BoxKind.Table)
-                note("Table containers are laid out as block containers in this slice; TableFormatting consumes explicit cells separately.");
 
             double borderWidth, contentWidth;
             var specifiedWidth = forcedWidth ?? Length(style, "width", widthContext);
@@ -258,6 +376,8 @@ public static class DocumentLayout
                 (naturalHeight, childFragments) = LayoutFlexChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
             else if (box.Value.Kind == BoxKind.Grid)
                 (naturalHeight, childFragments) = LayoutGridChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
+            else if (box.Value.Kind == BoxKind.Table)
+                (naturalHeight, childFragments) = LayoutTableChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
             else
                 (naturalHeight, childFragments) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats);
 
@@ -325,8 +445,11 @@ public static class DocumentLayout
                     fragments.AddRange(Translate(laid.Fragments, dx, dy));
                     i++; continue;
                 }
-                if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
+                if (child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
+                    // Any non-inline kind is stacked as a block-level box; this also
+                    // covers table-internal kinds appearing outside a table, and
+                    // guarantees the loop always consumes the child.
                     var clear = ClearOf(childStyle);
                     if (clear != ClearSide.None) cursor = Math.Max(cursor, floats.Clearance(cursor, clear));
                     // In-flow block children are laid out directly at their final

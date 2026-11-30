@@ -32,10 +32,14 @@ public sealed class CssStylesheet
     public static CssStylesheet CreateUserAgent()
     {
         var sheet = new CssStylesheet();
-        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
+        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
             sheet.Add(tag, "display: block");
+        sheet.Add("table", "display: table");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base" })
             sheet.Add(tag, "display: none");
+        sheet.Add("tr", "display: table-row");
+        foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "display: table-cell");
+        foreach (var tag in new[] { "thead", "tbody", "tfoot" }) sheet.Add(tag, "display: table-row-group");
         return sheet;
     }
 }
