@@ -32,12 +32,17 @@ public sealed class BrowserDocument
     private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
     private readonly List<BrowserMutation> mutations=[];
     private long nextId;
+    private bool importing;
+    public long JournalBaseVersion {get;private set;}
+    public long JournalBaseStructuralVersion {get;private set;}
     public long Version {get;private set;}
     // Counts all forest mutations, including creation of detached nodes.
     public long StructuralVersion=>tree.Version;
     public IReadOnlyList<BrowserMutation> Mutations=>mutations.AsReadOnly();
     public Node DocumentNode {get;}
-    public BrowserDocument(){var n=tree.Add(NewId(),new(BrowserNodeKind.Document,null,null,""));DocumentNode=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);}
+    public BrowserDocument():this(false){}
+    internal BrowserDocument(bool initialImport){importing=initialImport;var n=tree.Add(NewId(),new(BrowserNodeKind.Document,null,null,""));DocumentNode=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);}
+    internal void FinishInitialImport(){if(!importing)throw new InvalidOperationException("No initial import in progress.");JournalBaseVersion=Version;JournalBaseStructuralVersion=StructuralVersion;importing=false;}
     private string NewId() => checked(++nextId).ToString(System.Globalization.CultureInfo.InvariantCulture);
     private Node Wrap(string id){if(!wrappers.TryGetValue(id,out var node))wrappers.Add(id,node=new Node(this,id));return node;}
     private TreeDocument<Data>.Node Get(Node node)
@@ -46,7 +51,7 @@ public sealed class BrowserDocument
         if(!ReferenceEquals(node.owner,this)||!tree.TryGet(node.id,out var entry)||entry is null)throw new ArgumentException("Node is not active in this document.");return entry;
     }
     private void Record(string kind,string id,string? oldParent,int? oldIndex,string? newParent,int? newIndex,bool structural)
-    { Version++;mutations.Add(new(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null)); }
+    { Version++;if(!importing)mutations.Add(new(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null)); }
     private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
     {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
     public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");return Create(BrowserNodeKind.Element,name,namespaceUri,"");}
