@@ -2,7 +2,59 @@ namespace Nct.Layout.Browser;
 
 public sealed record CssDeclaration(string Property, string Value, bool Important = false);
 
-public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations);
+public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null);
+
+/// <summary>One media query: an optional media type plus and-joined (feature: value) terms.</summary>
+public sealed record CssMediaQuery(string? MediaType, IReadOnlyList<(string Feature, string Value)> Features);
+
+/// <summary>A media condition: alternatives are OR-joined (the comma list).</summary>
+public sealed record CssMediaCondition(IReadOnlyList<CssMediaQuery> Alternatives)
+{
+    /// <summary>AND-combines two conditions (nested @media): every pairing of
+    /// alternatives, features concatenated; pairings whose media types conflict drop out.</summary>
+    public CssMediaCondition And(CssMediaCondition other)
+    {
+        var combined = new List<CssMediaQuery>();
+        foreach (var a in Alternatives)
+            foreach (var b in other.Alternatives)
+            {
+                if (a.MediaType is not null && b.MediaType is not null && a.MediaType != b.MediaType) continue;
+                combined.Add(new(a.MediaType ?? b.MediaType, [.. a.Features, .. b.Features]));
+            }
+        return new(combined);
+    }
+}
+
+/// <summary>The environment media queries evaluate against.</summary>
+public sealed record CssMediaContext(double ViewportWidth, double ViewportHeight, string MediaType = "screen")
+{
+    public static CssMediaContext Default => new(1024, 768);
+
+    public bool Matches(CssMediaCondition condition) => condition.Alternatives.Any(MatchesQuery);
+
+    private bool MatchesQuery(CssMediaQuery query)
+    {
+        if (query.MediaType is not null and not "all" && !string.Equals(query.MediaType, MediaType, StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (var (feature, value) in query.Features)
+        {
+            if (!CssLength.TryParse(value, out var length)) return false;
+            var resolved = length.Resolve(new(16, 16, null, ViewportWidth, ViewportHeight));
+            if (resolved is null) return false;
+            bool ok = feature switch
+            {
+                "width" => Math.Abs(ViewportWidth - resolved.Value) < 0.01,
+                "min-width" => ViewportWidth >= resolved.Value - 0.001,
+                "max-width" => ViewportWidth <= resolved.Value + 0.001,
+                "height" => Math.Abs(ViewportHeight - resolved.Value) < 0.01,
+                "min-height" => ViewportHeight >= resolved.Value - 0.001,
+                "max-height" => ViewportHeight <= resolved.Value + 0.001,
+                _ => false
+            };
+            if (!ok) return false;
+        }
+        return true;
+    }
+}
 
 /// <summary>Stylesheet origin. In the cascade, author beats user-agent at normal
 /// weight regardless of specificity; user-agent !important beats everything.</summary>
@@ -77,11 +129,17 @@ public static class Cascade
         Compute(document, [stylesheet], initialValues);
 
     /// <summary>Cascade over several sheets in order (user-agent first, then author
-    /// sheets in document order). Source order is global across the sheets.</summary>
-    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, IReadOnlyDictionary<string, string>? initialValues = null)
+    /// sheets in document order). Source order is global across the sheets.
+    /// Media-conditioned rules evaluate against CssMediaContext.Default.</summary>
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, IReadOnlyDictionary<string, string>? initialValues = null) =>
+        Compute(document, stylesheets, CssMediaContext.Default, initialValues);
+
+    /// <summary>Cascade over several sheets with an explicit media context:
+    /// rules inside @media blocks apply only when their condition matches.</summary>
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null)
     {
-        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets);
-        var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Select(rule => (rule, sheet.Origin))).ToArray();
+        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
+        var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
         var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         // Descendants is preorder, so an element's parent is always computed before the element itself.

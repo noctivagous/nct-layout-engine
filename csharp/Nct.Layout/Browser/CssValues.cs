@@ -24,6 +24,11 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
         if (double.TryParse(source, NumberStyles.Float, CultureInfo.InvariantCulture, out var bare) && bare == 0) return Zero;
         throw new FormatException($"Invalid or unsupported CSS length '{source}'.");
     }
+    public static bool TryParse(string source, out CssLength length)
+    {
+        try { length = Parse(source); return true; }
+        catch (FormatException) { length = Zero; return false; }
+    }
     public double? Resolve(CssLengthContext context) => Unit switch
     {
         CssLengthUnit.Px => Value,

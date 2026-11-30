@@ -5,10 +5,11 @@ namespace Nct.Layout.Browser;
 /// consumes. Style rules with comma-separated selector lists; declarations
 /// parsed tolerantly (a bad declaration is dropped with a diagnostic, per CSS
 /// error handling, instead of failing the block). Comments and strings are
-/// honoured while scanning. At-rules (@media, @import, @font-face, …) are
-/// skipped with a diagnostic in v1 — none are evaluated yet. Unsupported
-/// selectors are dropped per-selector with a diagnostic; the rest of the rule
-/// still applies.
+/// honoured while scanning. @media blocks are parsed into media-conditioned
+/// rules (width/height features, media types, and/or/not-free queries; nested
+/// @media AND-combines). Other at-rules (@import, @font-face, @supports, …)
+/// are skipped with a diagnostic. Unsupported selectors are dropped
+/// per-selector with a diagnostic; the rest of the rule still applies.
 /// </summary>
 public static class CssStylesheetParser
 {
@@ -17,6 +18,12 @@ public static class CssStylesheetParser
         ArgumentNullException.ThrowIfNull(css);
         var sheet = new CssStylesheet();
         var text = StripComments(css, sheet);
+        ParseRuleList(text, sheet, null);
+        return sheet;
+    }
+
+    private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media)
+    {
         int i = 0;
         while (true)
         {
@@ -44,9 +51,15 @@ public static class CssStylesheetParser
                 i++;
             }
             var block = text[blockStart..(depth == 0 ? i - 1 : i)];
+            if (prelude.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6]) || prelude[6] == '('))
+            {
+                var condition = ParseMediaCondition(prelude[6..].Trim(), sheet);
+                if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition));
+                continue;
+            }
             if (prelude.StartsWith('@'))
             {
-                sheet.AddDiagnostic($"at-rule skipped (not evaluated in v1): {FirstLine(prelude)}");
+                sheet.AddDiagnostic($"at-rule skipped (not evaluated): {FirstLine(prelude)}");
                 continue;
             }
             if (prelude.Length == 0) { sheet.AddDiagnostic("rule with an empty selector skipped"); continue; }
@@ -56,11 +69,46 @@ public static class CssStylesheetParser
             {
                 var selector = selectorText.Trim();
                 if (selector.Length == 0) continue;
-                try { sheet.AddRule(new(BrowserSelector.Parse(selector, sheet.NextOrder()), declarations)); }
+                try { sheet.AddRule(new(BrowserSelector.Parse(selector, sheet.NextOrder()), declarations, media)); }
                 catch (FormatException ex) { sheet.AddDiagnostic($"selector skipped: '{selector}' ({ex.Message})"); }
             }
         }
-        return sheet;
+    }
+
+    /// <summary>Parses a media query list. Returns null (with a diagnostic) when any
+    /// query uses not/only or is malformed — the whole block is then dropped.</summary>
+    private static CssMediaCondition? ParseMediaCondition(string source, CssStylesheet sheet)
+    {
+        var alternatives = new List<CssMediaQuery>();
+        foreach (var queryText in SplitTopLevel(source, ','))
+        {
+            var query = queryText.Trim();
+            if (query.Length == 0) continue;
+            if (query.StartsWith("not ", StringComparison.OrdinalIgnoreCase) || query.StartsWith("only ", StringComparison.OrdinalIgnoreCase))
+            {
+                sheet.AddDiagnostic($"media query with not/only is not evaluated: '{FirstLine(query)}'");
+                return null;
+            }
+            string? mediaType = null;
+            var features = new List<(string, string)>();
+            bool valid = true;
+            foreach (var rawPart in System.Text.RegularExpressions.Regex.Split(query, @"\s+and\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                var part = rawPart.Trim();
+                if (part.StartsWith('(') && part.EndsWith(')'))
+                {
+                    var inner = part[1..^1];
+                    int colon = inner.IndexOf(':');
+                    if (colon < 1) { valid = false; break; }
+                    features.Add((inner[..colon].Trim().ToLowerInvariant(), inner[(colon + 1)..].Trim()));
+                }
+                else if (mediaType is null && part.Length > 0 && part.All(c => char.IsLetter(c) || c == '-')) mediaType = part.ToLowerInvariant();
+                else { valid = false; break; }
+            }
+            if (!valid) { sheet.AddDiagnostic($"media query not understood: '{FirstLine(query)}'"); return null; }
+            alternatives.Add(new(mediaType, features));
+        }
+        return alternatives.Count == 0 ? null : new(alternatives);
     }
 
     private static string FirstLine(string text) => text.Length <= 60 ? text : text[..60] + "…";

@@ -168,7 +168,7 @@ public static class DocumentLayout
             var border = Edges(style, "border-width", context);
             double extras = padding.Left + padding.Right + border.Left + border.Right;
             double borderWidth;
-            var specified = Length(style, "width", context);
+            var specified = Length(style, "width", context) ?? box.Value.ReplacedWidth;
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
             {
@@ -207,7 +207,7 @@ public static class DocumentLayout
             var border = Edges(style, "border-width", context);
             double extras = padding.Left + padding.Right + border.Left + border.Right;
             double borderWidth;
-            var specified = Length(style, "width", context);
+            var specified = Length(style, "width", context) ?? box.Value.ReplacedWidth;
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
             {
@@ -358,6 +358,11 @@ public static class DocumentLayout
 
             double borderWidth, contentWidth;
             var specifiedWidth = forcedWidth ?? Length(style, "width", widthContext);
+            // Replaced elements size from their intrinsic dimensions when CSS
+            // gives no width; with only an intrinsic height, the default object
+            // width (300) applies, per CSS sizing rules.
+            if (specifiedWidth is null && box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
+            else if (specifiedWidth is null && box.Value.ReplacedHeight is not null) specifiedWidth = 300;
             if (specifiedWidth is { } w)
             {
                 if (forcedWidth is not null || borderBoxSizing) { borderWidth = Math.Max(0, w); contentWidth = Math.Max(0, borderWidth - padding.Left - padding.Right - border.Left - border.Right); }
@@ -383,13 +388,19 @@ public static class DocumentLayout
                 (naturalHeight, childFragments) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats);
 
             var specifiedHeight = forcedHeight ?? Length(style, "height", new CssLengthContext(fontSize, 16, null, cbWidth, 0));
+            // Replaced height: intrinsic, scaled by the used width when both
+            // intrinsic dimensions are known; default object height 150 when
+            // only a width is known.
+            double? replacedHeight = null;
+            if (box.Value.ReplacedHeight is { } rh) replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 ? rh * (contentWidth / rw) : rh;
+            else if (box.Value.ReplacedWidth is not null) replacedHeight = 150;
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
             {
                 if (forcedHeight is not null || borderBoxSizing) { borderHeight = Math.Max(0, h); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom); }
                 else { contentHeight = Math.Max(0, h); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             }
-            else { contentHeight = naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
+            else { contentHeight = replacedHeight ?? naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             var borderBox = new Rect(borderX, borderY, borderWidth, borderHeight);
             var contentBox = new Rect(contentX, contentY, contentWidth, contentHeight);
             var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null) };

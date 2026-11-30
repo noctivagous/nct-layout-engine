@@ -4,8 +4,16 @@ namespace Nct.Layout.Browser;
 
 public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell }
 
-/// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1);
+/// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
+/// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null);
+
+/// <summary>Host-supplied intrinsic sizes for replaced elements, keyed by source node id.
+/// The engine never fetches anything; the host resolves and decodes.</summary>
+public interface IImageInfoProvider
+{
+    (double Width, double Height)? GetIntrinsicSize(string sourceNodeId);
+}
 
 public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics);
 
@@ -22,7 +30,7 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// </summary>
 public static class BoxGeneration
 {
-    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles)
+    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(styles);
         var tree = new TreeDocument<BoxData>();
@@ -73,7 +81,21 @@ public static class BoxGeneration
                 if (source.GetAttribute("colspan") is { } cs && int.TryParse(cs, out var csv) && csv >= 1) columnSpan = csv;
                 if (source.GetAttribute("rowspan") is { } rs && int.TryParse(rs, out var rsv) && rsv >= 1) rowSpan = rsv;
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan));
+            double? replacedWidth = null, replacedHeight = null;
+            if (string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase))
+            {
+                // A replaced element: default inline-level unless display says
+                // otherwise; intrinsic size from the host provider, falling back
+                // to the width/height attributes (the HTML dimension hints).
+                if (display == "inline") kind = BoxKind.InlineBlock;
+                if (images?.GetIntrinsicSize(source.Id) is { } intrinsic) { replacedWidth = intrinsic.Width; replacedHeight = intrinsic.Height; }
+                else
+                {
+                    if (source.GetAttribute("width") is { } aw && double.TryParse(aw, out var awv) && awv > 0) replacedWidth = awv;
+                    if (source.GetAttribute("height") is { } ah && double.TryParse(ah, out var ahv) && ahv > 0) replacedHeight = ahv;
+                }
+            }
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(KindFor(DisplayOf(c), c.Name ?? "?")));
