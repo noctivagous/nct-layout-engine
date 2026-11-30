@@ -31,7 +31,7 @@ public static class LineBuilder
         var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var lines=new List<BuiltLine>();var scaffold=new Scaffold("LineBuilder");var registry=new ElementRegistry();double top=bounds.Y;int index=0;
         while(index<items.Count)
         {
-            var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width);top=band.Top;
+            var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
             var members=new List<LineItem>();double width=0,ascent=0,descent=0,left=0;
             while(index<items.Count)
             {
