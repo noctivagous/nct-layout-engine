@@ -20,4 +20,8 @@ The initial `BlockFormatting` implementation lays out already-measured sibling b
 
 The rules are informed by [CSS visual formatting](https://www.w3.org/TR/CSS22/visuren.html#floats) and [CSS table layout](https://www.w3.org/TR/CSS22/tables.html#width-layout).
 
+## Style stratum
+
+`CssValues` provides typed CSS primitives: `CssLength` (px/em/rem/%/vw/vh, resolved against a font/viewport context), `CssEdges` with margin/padding shorthand expansion, and `CssColor` (#hex, rgb()/rgba(), a small named set). `Cascade` provides the stylesheet model and whole-document computed style: `CssStylesheet` holds selector rules in order (plus a minimal user-agent sheet with display defaults), and `Cascade.Compute` applies author rules, inline styles, !important tiers, specificity and source order over the live `BrowserDocument`, then inheritance and caller-supplied initial values. Computed values remain unresolved strings; typed resolution through `CssValues` happens at layout time. CSS text parsing stays with the host/parser layer; declaration blocks are accepted as strings here.
+
 The [document ownership decision](DOCUMENT-ARCHITECTURE.md) defines the proposed managed live tree and selector boundary.
