@@ -19,23 +19,31 @@ public static class HtmlImport
         ArgumentNullException.ThrowIfNull(parser);
         var parsed=parser.Parse(bytes,encodingOverride)??throw new InvalidOperationException("Parser returned no document.");
         var document=new BrowserDocument(initialImport:true);var diagnostics=new List<string>(parsed.Diagnostics);
-        void Add(ImportedHtmlNode item,BrowserDocument.Node parent)
-        {
-            if(item.Kind==ImportedHtmlKind.Doctype){diagnostics.Add("Document type was omitted; compatibility mode is not represented.");return;}
-            if(item.Kind==ImportedHtmlKind.Template){diagnostics.Add("Template content was omitted; inert template fragments are not represented.");}
-            BrowserDocument.Node node=item.Kind switch {
-                ImportedHtmlKind.Element or ImportedHtmlKind.Template => document.CreateElement(item.Name??throw new InvalidOperationException("Element name is missing."),item.Namespace),
-                ImportedHtmlKind.Text => document.CreateText(item.Text),
-                ImportedHtmlKind.Comment => document.CreateComment(item.Text),
-                _ => throw new InvalidOperationException("Unsupported HTML node kind.")};
-            // Preserve parser traversal order; the current facade has no attribute-order contract.
-            if(item.Attributes is not null)foreach(var attribute in item.Attributes)document.SetAttribute(node,attribute.Name,attribute.Value);
-            document.Insert(parent,node);
-            if(item.Kind!=ImportedHtmlKind.Template&&item.Children is not null)foreach(var child in item.Children)Add(child,node);
-        }
-        foreach(var node in parsed.Nodes)Add(node,document.DocumentNode);
+        foreach(var node in parsed.Nodes){var created=ImportSubtree(document,node,diagnostics);if(created is not null)document.Insert(document.DocumentNode,created);}
         document.FinishInitialImport();
         return new(document,diagnostics.AsReadOnly());
+    }
+
+    /// <summary>Creates a detached subtree in an existing document from one
+    /// parsed node — the fragment-import path used by script-driven mutation
+    /// (insertAdjacentHTML). Same mapping as a whole-document import: a
+    /// doctype is not represented (null, with a diagnostic); a template
+    /// element is created but its content is not. The caller inserts the
+    /// returned root where it belongs.</summary>
+    public static BrowserDocument.Node? ImportSubtree(BrowserDocument document,ImportedHtmlNode item,List<string> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(item);ArgumentNullException.ThrowIfNull(diagnostics);
+        if(item.Kind==ImportedHtmlKind.Doctype){diagnostics.Add("Document type was omitted; compatibility mode is not represented.");return null;}
+        if(item.Kind==ImportedHtmlKind.Template){diagnostics.Add("Template content was omitted; inert template fragments are not represented.");}
+        BrowserDocument.Node node=item.Kind switch {
+            ImportedHtmlKind.Element or ImportedHtmlKind.Template => document.CreateElement(item.Name??throw new InvalidOperationException("Element name is missing."),item.Namespace),
+            ImportedHtmlKind.Text => document.CreateText(item.Text),
+            ImportedHtmlKind.Comment => document.CreateComment(item.Text),
+            _ => throw new InvalidOperationException("Unsupported HTML node kind.")};
+        // Preserve parser traversal order; the current facade has no attribute-order contract.
+        if(item.Attributes is not null)foreach(var attribute in item.Attributes)document.SetAttribute(node,attribute.Name,attribute.Value);
+        if(item.Kind!=ImportedHtmlKind.Template&&item.Children is not null)foreach(var child in item.Children){var created=ImportSubtree(document,child,diagnostics);if(created is not null)document.Insert(node,created);}
+        return node;
     }
 }
 

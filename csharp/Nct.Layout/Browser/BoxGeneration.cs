@@ -82,6 +82,18 @@ public static class BoxGeneration
                 if (source.GetAttribute("rowspan") is { } rs && int.TryParse(rs, out var rsv) && rsv >= 1) rowSpan = rsv;
             }
             double? replacedWidth = null, replacedHeight = null;
+            bool isSvg = string.Equals(source.Name, "svg", StringComparison.OrdinalIgnoreCase);
+            if (isSvg)
+            {
+                // An inline <svg> is a replaced element sized by its width and
+                // height attributes (300x150 default object size when neither
+                // is given). Its subtree is vector content, not layout boxes:
+                // it is not walked (painting it is the SVG slice's work).
+                if (display == "inline") kind = BoxKind.InlineBlock;
+                if (source.GetAttribute("width") is { } sw && double.TryParse(sw, out var swv) && swv > 0) replacedWidth = swv;
+                if (source.GetAttribute("height") is { } sh && double.TryParse(sh, out var shv) && shv > 0) replacedHeight = shv;
+                replacedWidth ??= 300; replacedHeight ??= 150;
+            }
             if (string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase))
             {
                 // A replaced element: default inline-level unless display says
@@ -99,6 +111,7 @@ public static class BoxGeneration
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(KindFor(DisplayOf(c), c.Name ?? "?")));
+            if (!isSvg)
             foreach (var child in children)
             {
                 if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;

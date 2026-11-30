@@ -63,14 +63,112 @@ public static class CssShorthand
         ArgumentNullException.ThrowIfNull(source);
         return ExpandEdges(source.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries).Select(CssLength.Parse).ToArray());
     }
+
+    /// <summary>Splits a declaration value into top-level tokens: whitespace
+    /// inside parentheses or quotes does not split, so functional values
+    /// (rgb(...), light-dark(...)) and quoted family names stay whole.</summary>
+    public static IReadOnlyList<string> Tokenize(string source)
+    {
+        var tokens = new List<string>();
+        int depth = 0, start = -1;
+        char quote = '\0';
+        for (int i = 0; i <= source.Length; i++)
+        {
+            bool atEnd = i == source.Length;
+            char c = atEnd ? ' ' : source[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; }
+            else if (c is '\'' or '"') quote = c;
+            else if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            bool boundary = atEnd || (depth == 0 && quote == '\0' && char.IsWhiteSpace(c));
+            if (boundary)
+            {
+                if (start >= 0 && i > start) tokens.Add(source[start..i]);
+                start = -1;
+            }
+            else if (start < 0) start = i;
+        }
+        return tokens;
+    }
+
+    /// <summary>The color component of a background shorthand: the first
+    /// top-level token that parses as a color, or null when the shorthand
+    /// carries no color (the shorthand then resets background-color to
+    /// transparent).</summary>
+    public static string? ExtractColor(string source)
+    {
+        foreach (var token in Tokenize(source))
+            if (CssColor.TryParse(token, out _)) return token;
+        return null;
+    }
+
+    /// <summary>Expands the font shorthand into the longhands it sets:
+    /// [style/variant/weight]* size[/line-height] family. A shorthand with
+    /// no size token is invalid and expands to nothing.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandFont(string source)
+    {
+        var tokens = Tokenize(source);
+        int sizeIndex = -1;
+        string? size = null, lineHeight = null;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            var slash = token.IndexOf('/');
+            var head = slash >= 0 ? token[..slash] : token;
+            if (CssLength.TryParse(head, out _)) { sizeIndex = i; size = head; if (slash >= 0) lineHeight = token[(slash + 1)..]; break; }
+        }
+        if (sizeIndex < 0 || size is null) return [];
+        var result = new List<(string, string)>();
+        for (int i = 0; i < sizeIndex; i++)
+        {
+            switch (tokens[i].ToLowerInvariant())
+            {
+                case "italic": case "oblique": result.Add(("font-style", tokens[i])); break;
+                case "small-caps": result.Add(("font-variant", tokens[i])); break;
+                case "bold": case "bolder": case "lighter":
+                case "100": case "200": case "300": case "400": case "500": case "600": case "700": case "800": case "900":
+                    result.Add(("font-weight", tokens[i])); break;
+                // "normal" may set any of the pre-size longhands; it changes nothing.
+            }
+        }
+        result.Add(("font-size", size));
+        if (lineHeight is null && sizeIndex + 2 < tokens.Count && tokens[sizeIndex + 1] == "/") lineHeight = tokens[sizeIndex + 2];
+        if (lineHeight is not null) result.Add(("line-height", lineHeight));
+        int familyStart = sizeIndex + 1 + (lineHeight is not null && sizeIndex + 2 < tokens.Count && tokens[sizeIndex + 1] == "/" ? 2 : 0);
+        if (familyStart < tokens.Count) result.Add(("font-family", string.Join(" ", tokens.Skip(familyStart))));
+        return result;
+    }
 }
 
 /// <summary>An sRGB color with channels in 0..1. Supports #rgb, #rrggbb, #rrggbbaa, rgb()/rgba() and a small named set.</summary>
 public readonly record struct CssColor(double R, double G, double B, double A = 1)
 {
+    public static bool TryParse(string source, out CssColor color)
+    {
+        color = default;
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        try { color = Parse(source); return true; }
+        catch (FormatException) { return false; }
+    }
+
     public static CssColor Parse(string source)
     {
         ArgumentNullException.ThrowIfNull(source); source = source.Trim();
+        if (source.StartsWith("light-dark(", StringComparison.OrdinalIgnoreCase) && source.EndsWith(')'))
+        {
+            // v1 resolves in the light color scheme: the first argument wins.
+            var inner = source[11..^1];
+            int depth = 0, comma = -1;
+            for (int i = 0; i < inner.Length; i++)
+            {
+                var c = inner[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (c == ',' && depth == 0) { comma = i; break; }
+            }
+            if (comma < 0) throw new FormatException($"Invalid CSS color '{source}'.");
+            return Parse(inner[..comma]);
+        }
         if (source.StartsWith('#'))
         {
             var hex = source[1..];

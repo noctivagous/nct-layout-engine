@@ -98,6 +98,24 @@ public sealed class CssStylesheet
         foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
             sheet.Add(tag, "display: block");
         sheet.Add("body", "margin: 8px");
+        // Chrome's UA block margins and heading sizes, so unstyled pages
+        // stack the way every other browser stacks them.
+        sheet.Add("p", "margin: 1em 0");
+        sheet.Add("h1", "font-size: 2em; margin: 0.67em 0; font-weight: bold");
+        sheet.Add("h2", "font-size: 1.5em; margin: 0.83em 0; font-weight: bold");
+        sheet.Add("h3", "font-size: 1.17em; margin: 1em 0; font-weight: bold");
+        sheet.Add("h4", "margin: 1.33em 0; font-weight: bold");
+        sheet.Add("h5", "font-size: 0.83em; margin: 1.67em 0; font-weight: bold");
+        sheet.Add("h6", "font-size: 0.67em; margin: 2.33em 0; font-weight: bold");
+        sheet.Add("ul", "margin: 1em 0; padding-left: 40px");
+        sheet.Add("ol", "margin: 1em 0; padding-left: 40px");
+        sheet.Add("blockquote", "margin: 1em 40px");
+        sheet.Add("figure", "margin: 1em 40px");
+        sheet.Add("pre", "margin: 1em 0");
+        sheet.Add("b", "font-weight: bold");
+        sheet.Add("strong", "font-weight: bold");
+        sheet.Add("i", "font-style: italic");
+        sheet.Add("em", "font-style: italic");
         sheet.Add("table", "display: table");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base" })
             sheet.Add(tag, "display: none");
@@ -150,11 +168,24 @@ public static class Cascade
             void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order)
             {
                 var property = declaration.Property.ToLowerInvariant();
+                OfferValue(property, declaration.Value, tier, specificity, order);
+                // Shorthands also set their longhands at the same cascade
+                // position: background carries a color (or resets it to
+                // transparent); font carries size, line-height, style,
+                // weight and family.
+                if (property == "background")
+                    OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order);
+                else if (property == "font")
+                    foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order);
+            }
+            void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order)
+            {
                 var seq = sequence++;
                 (int, SelectorSpecificity, int, int) key = (tier, specificity, order, seq);
                 if (!winners.TryGetValue(property, out var current) ||
                     key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
-                    winners[property] = (tier, specificity, order, seq, declaration.Value);
+                    winners[property] = (tier, specificity, order, seq, value);
             }
             // Tiers: UA normal 0, author normal 1, inline normal 2, author
             // important 3, inline important 4, UA important 5 (spec order).

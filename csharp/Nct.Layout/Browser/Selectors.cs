@@ -8,7 +8,7 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 /// <summary>A parsed selector from the deliberately limited browser prototype subset.</summary>
 public sealed class BrowserSelector
 {
-    private enum Relation { None, Descendant, Child }
+    private enum Relation { None, Descendant, Child, NextSibling, Sibling }
     private sealed record Simple(char Kind,string Name,string? Value=null);
     private sealed record Part(Relation Relation,IReadOnlyList<Simple> Tests);
     private readonly IReadOnlyList<Part> parts;
@@ -16,7 +16,7 @@ public sealed class BrowserSelector
     public int StylesheetOrder {get;}
     private BrowserSelector(IReadOnlyList<Part> parts,SelectorSpecificity specificity,int order){this.parts=parts;Specificity=specificity;StylesheetOrder=order;}
 
-    /// <summary>Accepts ASCII identifiers, type/universal, ID, class, [name], [name=value], child and descendant selectors.</summary>
+    /// <summary>Accepts ASCII identifiers, type/universal, ID, class, [name], [name=value], and the descendant, child, adjacent-sibling and general-sibling combinators.</summary>
     public static BrowserSelector Parse(string source,int stylesheetOrder=0)
     {
         ArgumentNullException.ThrowIfNull(source);int i=0,ids=0,classes=0,types=0;var result=new List<Part>();Relation relation=Relation.None;
@@ -40,6 +40,8 @@ public sealed class BrowserSelector
             if(tests.Count==0)throw new FormatException($"Unsupported selector syntax at {i}.");result.Add(new(relation,tests));
             int before=i;Skip();bool whitespace=i>before;if(i==source.Length)break;
             if(source[i]=='>'){i++;Skip();relation=Relation.Child;if(i==source.Length)throw new FormatException("Missing selector after combinator.");}
+            else if(source[i]=='+'){i++;Skip();relation=Relation.NextSibling;if(i==source.Length)throw new FormatException("Missing selector after combinator.");}
+            else if(source[i]=='~'){i++;Skip();relation=Relation.Sibling;if(i==source.Length)throw new FormatException("Missing selector after combinator.");}
             else if(whitespace)relation=Relation.Descendant;else throw new FormatException($"Unsupported selector syntax at {i}.");
         }
         if(result.Count==0)throw new FormatException("Empty selector.");return new(result,new(ids,classes,types),stylesheetOrder);
@@ -66,6 +68,22 @@ public sealed class BrowserSelector
         {
             if(!MatchesPart(node,parts[index]))return false;if(index==0)return true;
             if(ReferenceEquals(node,scope))return false;
+            if(parts[index].Relation is Relation.NextSibling or Relation.Sibling)
+            {
+                // Sibling combinators walk preceding ELEMENT siblings (text
+                // nodes never count), within the same parent.
+                var parentOfNode=node.Parent;if(parentOfNode is null)return false;
+                var siblings=parentOfNode.Children;int at=-1;
+                for(int j=0;j<siblings.Count;j++)if(siblings[j].Id==node.Id){at=j;break;}
+                if(at<0)return false;
+                for(int j=at-1;j>=0;j--)
+                {
+                    if(siblings[j].Kind!=BrowserNodeKind.Element)continue;
+                    if(Match(siblings[j],index-1))return true;
+                    if(parts[index].Relation==Relation.NextSibling)break;
+                }
+                return false;
+            }
             var parent=node.Parent;while(parent is not null)
             {
                 if(Match(parent,index-1))return true;
