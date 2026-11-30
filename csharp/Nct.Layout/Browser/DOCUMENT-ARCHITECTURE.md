@@ -1,6 +1,6 @@
 # Browser document and selector ownership decision
 
-Status: architectural decision for future implementation; the live document, parser adapter, and matcher do not exist yet.
+Status: `BrowserDocument` is an initial managed document façade. The parser adapter and selector matcher do not exist yet; full DOM rules remain future work.
 
 The browser host owns one authoritative managed document per navigation. Nodes have document-scoped stable identities and parent/child order; DOM-facing wrappers refer to those identities and do not own a second tree. Mutations (including attributes, text, insertion, removal, and moves) go through the document and update its version. Detached nodes retain identity while referenced. Navigation replaces the document; wrapper and script lifetimes follow that document, not a reused node index.
 
@@ -11,3 +11,5 @@ Selector matching for the supported subset runs against the authoritative manage
 Initially favor correctness over incremental optimization: any DOM, stylesheet, viewport, or relevant interaction-state change invalidates style for the entire document. The host reruns matching and style calculation, box generation, measurement, layout, and paint as needed. Introduce scoped invalidation only with dependency tracking and conformance tests for ancestor, sibling, structural, and state-dependent selectors. Async resource results must be checked against the current document/navigation generation before publication.
 
 HTML script execution during parsing, streaming, document.write, shadow DOM, full CSS selector coverage, and JavaScript wrappers require further design and are not claimed by this decision. In particular, a one-shot parse/copy path is appropriate for the initial static slice, not a complete script-enabled HTML parser integration. The geometry kernel and reusable scaffold layer do not own DOM or CSS semantics.
+
+The prototype uses monotonic document-local IDs, retains detached roots for reinsertion, and restricts document-wide lookup to descendants of the Document node. Its journal covers structural and payload mutations; final release invalidates wrappers. It does not yet enforce all HTML DOM hierarchy and namespace rules or perform automatic garbage collection.

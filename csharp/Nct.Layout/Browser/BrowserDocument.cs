@@ -1,0 +1,79 @@
+using Nct.Layout.Tree;
+
+namespace Nct.Layout.Browser;
+
+public enum BrowserNodeKind { Document, Element, Text, Comment }
+public sealed record BrowserMutation(string Kind, string NodeId, string? OldParentId, int? OldIndex, string? NewParentId, int? NewIndex, long Version, long? TreeVersion);
+
+/// <summary>A minimal managed document facade, not a complete web DOM.</summary>
+public sealed class BrowserDocument
+{
+    private sealed class Data(BrowserNodeKind kind,string? name,string? ns,string text)
+    {
+        public BrowserNodeKind Kind=kind; public string? Name=name; public string? Namespace=ns; public string Text=text;
+        public readonly Dictionary<string,string> Attributes=new(StringComparer.Ordinal);
+    }
+    public sealed class Node
+    {
+        internal readonly BrowserDocument owner; internal readonly string id;
+        internal Node(BrowserDocument owner,string id){this.owner=owner;this.id=id;}
+        public string Id=>id;
+        public BrowserNodeKind Kind=>owner.Get(this).Value.Kind;
+        public string? Name=>owner.Get(this).Value.Name;
+        public string? Namespace=>owner.Get(this).Value.Namespace;
+        public string Text=>owner.Get(this).Value.Text;
+        public Node? Parent { get { var p=owner.Get(this).Parent;return p is null?null:owner.Wrap(p.Id); } }
+        public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
+        public bool IsConnected=>owner.IsConnected(this);
+        public string? GetAttribute(string name)=>owner.Get(this).Value.Attributes.TryGetValue(name,out var value)?value:null;
+    }
+    private readonly TreeDocument<Data> tree=new();
+    private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
+    private readonly List<BrowserMutation> mutations=[];
+    private long nextId;
+    public long Version {get;private set;}
+    public long StructuralVersion=>tree.Version;
+    public IReadOnlyList<BrowserMutation> Mutations=>mutations.AsReadOnly();
+    public Node DocumentNode {get;}
+    public BrowserDocument(){var n=tree.Add(NewId(),new(BrowserNodeKind.Document,null,null,""));DocumentNode=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);}
+    private string NewId() => checked(++nextId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private Node Wrap(string id){if(!wrappers.TryGetValue(id,out var node))wrappers.Add(id,node=new Node(this,id));return node;}
+    private TreeDocument<Data>.Node Get(Node node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if(!ReferenceEquals(node.owner,this)||!tree.TryGet(node.id,out var entry)||entry is null)throw new ArgumentException("Node is not active in this document.");return entry;
+    }
+    private void Record(string kind,string id,string? oldParent,int? oldIndex,string? newParent,int? newIndex,bool structural)
+    { Version++;mutations.Add(new(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null)); }
+    private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
+    {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
+    public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");return Create(BrowserNodeKind.Element,name,namespaceUri,"");}
+    public Node CreateText(string text)=>Create(BrowserNodeKind.Text,null,null,text??throw new ArgumentNullException(nameof(text)));
+    public Node CreateComment(string text)=>Create(BrowserNodeKind.Comment,null,null,text??throw new ArgumentNullException(nameof(text)));
+    public void Insert(Node parent,Node child,int? index=null)
+    {
+        var p=Get(parent);var c=Get(child);if(p.Value.Kind is not (BrowserNodeKind.Document or BrowserNodeKind.Element)||c.Value.Kind==BrowserNodeKind.Document)throw new InvalidOperationException("Invalid parent or child kind.");
+        var old=c.Parent;int? oldIndex=old is null?null:IndexOf(old.Children,c);int position=index??(p.Children.Count-(ReferenceEquals(old,p)?1:0));
+        tree.Move(c,p,position);Record("move",c.Id,old?.Id,oldIndex,p.Id,position,true);
+    }
+    public void Remove(Node parent,Node child)
+    {
+        var p=Get(parent);var c=Get(child);if(!ReferenceEquals(c.Parent,p))throw new InvalidOperationException("Node is not a child of parent.");
+        int index=IndexOf(p.Children,c);tree.Detach(c);Record("detach",c.Id,p.Id,index,null,null,true);
+    }
+    public void SetText(Node node,string text)
+    {var n=Get(node);if(n.Value.Kind is not (BrowserNodeKind.Text or BrowserNodeKind.Comment))throw new InvalidOperationException("Node does not hold text.");ArgumentNullException.ThrowIfNull(text);if(n.Value.Text==text)return;n.Value.Text=text;Record("text",n.Id,null,null,null,null,false);}
+    public void SetAttribute(Node node,string name,string value)
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false);}
+    public bool RemoveAttribute(Node node,string name)
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");if(!n.Value.Attributes.Remove(name))return false;Record("attribute",n.Id,null,null,null,null,false);return true;}
+    public bool IsConnected(Node node){var n=Get(node);while(n.Parent is not null)n=n.Parent;return n.Id==DocumentNode.Id;}
+    /// <summary>Walk descendants in document order, excluding the scope itself.</summary>
+    public IReadOnlyList<Node> Descendants(Node scope)
+    {var root=Get(scope);var result=new List<Node>();void Walk(TreeDocument<Data>.Node n){foreach(var c in n.Children){result.Add(Wrap(c.Id));Walk(c);}}Walk(root);return result;}
+    public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
+    /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
+    public void ReleaseDetached(Node node)
+    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed)wrappers.Remove(entry.Id);Record("release",n.Id,null,null,null,null,true);}
+    private static int IndexOf(IReadOnlyList<TreeDocument<Data>.Node> nodes,TreeDocument<Data>.Node item){for(int i=0;i<nodes.Count;i++)if(ReferenceEquals(nodes[i],item))return i;throw new InvalidOperationException("Inconsistent tree.");}
+}
