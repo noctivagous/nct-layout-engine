@@ -1,5 +1,6 @@
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
 using MauiRect = Microsoft.Maui.Graphics.Rect;
 using LayoutRect = Nct.Layout.Rect;
 using LayoutPoint = Nct.Layout.Point;

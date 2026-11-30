@@ -17,6 +17,18 @@ public sealed class LayoutHost
     public void MarkDirty(){dirty=true;if(parent is not null&&!parent.dirty)parent.MarkDirty();}
     public LayoutHost Add(string id,Func<AvailableSize,HostMeasurement> measure){children.Add(new(id,measure,null));MarkDirty();return this;}
     public LayoutHost AddHost(string id,LayoutHost host){if(host.parent is not null)throw new InvalidOperationException("Nested host already has an owner");for(var p=this;p is not null;p=p.parent)if(p==host)throw new InvalidOperationException("Nested hosts cannot form a cycle");host.parent=this;children.Add(new(id,null,host));MarkDirty();return this;}
+    public LayoutHost? Parent=>parent;
+    public IReadOnlyList<string> ChildIds=>children.Select(c=>c.Id).ToArray();
+    public bool HasChild(string id)=>children.Any(c=>c.Id==id);
+    /// <summary>Removes a child (a measured element or a nested host). A removed host is
+    /// detached: its parent link is cleared, its own subtree and cached state are untouched,
+    /// and it can be added to another host. This is how a panel moves between homes — an
+    /// interior drawer and a floating window are two hosts for the same subtree.</summary>
+    public bool Remove(string id){var index=children.FindIndex(c=>c.Id==id);if(index<0)return false;var child=children[index];children.RemoveAt(index);if(child.Host is not null)child.Host.parent=null;cached=null;MarkDirty();return true;}
+    /// <summary>Detaches this host from its parent, if any. Returns false when it had none.</summary>
+    public bool Detach(){if(parent is null)return false;var owner=parent;var entry=owner.children.FirstOrDefault(c=>c.Host==this);if(entry is null){parent=null;return false;}return owner.Remove(entry.Id);}
+    /// <summary>Moves this host to a new parent under a (possibly new) id.</summary>
+    public LayoutHost MoveTo(LayoutHost newParent,string id){Detach();newParent.AddHost(id,this);return this;}
     private static bool ValidSize(AvailableSize s)=>(s.Width is null||double.IsFinite(s.Width.Value)&&s.Width>=0)&&(s.Height is null||double.IsFinite(s.Height.Value)&&s.Height>=0);
     private static bool Exceeds(Rect c,Rect v)=>c.X<v.X||c.Y<v.Y||c.X+c.Width>v.X+v.Width||c.Y+c.Height>v.Y+v.Height;
     private static Rect Union(Rect a,Rect b){var x=Math.Min(a.X,b.X);var y=Math.Min(a.Y,b.Y);return new(x,y,Math.Max(a.X+a.Width,b.X+b.Width)-x,Math.Max(a.Y+a.Height,b.Y+b.Height)-y);}
