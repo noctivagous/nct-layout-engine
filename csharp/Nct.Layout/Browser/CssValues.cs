@@ -98,6 +98,23 @@ public static class CssShorthand
         return ExpandEdges(source.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries).Select(CssLength.Parse).ToArray());
     }
 
+    /// <summary>Expands an edge shorthand (margin, padding) into its
+    /// four longhands as strings, in the same 1-to-4-value pattern as
+    /// ExpandEdges. An invalid token count expands to nothing.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandEdgeShorthand(string property, string source)
+    {
+        var tokens = Tokenize(source);
+        if (tokens.Count is < 1 or > 4) return [];
+        var (top, right, bottom, left) = tokens.Count switch
+        {
+            1 => (tokens[0], tokens[0], tokens[0], tokens[0]),
+            2 => (tokens[0], tokens[1], tokens[0], tokens[1]),
+            3 => (tokens[0], tokens[1], tokens[2], tokens[1]),
+            _ => (tokens[0], tokens[1], tokens[2], tokens[3]),
+        };
+        return [(property + "-top", top), (property + "-right", right), (property + "-bottom", bottom), (property + "-left", left)];
+    }
+
     /// <summary>Splits a declaration value into top-level tokens: whitespace
     /// inside parentheses or quotes does not split, so functional values
     /// (rgb(...), light-dark(...)) and quoted family names stay whole.</summary>

@@ -140,6 +140,26 @@ Check(varComputed2[varRoot.Id].Get("height")=="3px","var chain through custom pr
 Check(varComputed2[varChild.Id].Get("color")=="green","custom property names are case-sensitive");
 var varInline=varDoc.CreateElement("em");varDoc.Insert(varRoot,varInline);varDoc.SetAttribute(varInline,"style","--x: 9px; width: var(--x)");
 Check(Cascade.Compute(varDoc,[varSheet])[varInline.Id].Get("width")=="9px","var in inline style with inline custom property");
+var varSheet3=CssStylesheetParser.Parse("#v { --f: italic bold 20px/2 serif; --b: 2px dashed red; --bg: url(x.png) blue; font: var(--f); border: var(--b); background: var(--bg) }");
+var varComputed3=Cascade.Compute(varDoc,[varSheet3]);
+Check(varComputed3[varRoot.Id].Get("font-size")=="20px"&&varComputed3[varRoot.Id].Get("font-weight")=="bold"&&varComputed3[varRoot.Id].Get("font-style")=="italic"&&varComputed3[varRoot.Id].Get("font-family")=="serif","var in the font shorthand expands after substitution");
+Check(varComputed3[varRoot.Id].Get("line-height")=="2","var font shorthand line-height component survives (a number inherits as a number)");
+Check(varComputed3[varRoot.Id].Get("border-width")=="2px"&&varComputed3[varRoot.Id].Get("border-style")=="dashed"&&varComputed3[varRoot.Id].Get("border-color")=="red","var in the border shorthand expands after substitution");
+Check(varComputed3[varRoot.Id].Get("background-color")=="blue","var in the background shorthand carries its color");
+var varSheet4=CssStylesheetParser.Parse("#v { --w: bold; font: var(--w) 18px serif } span { font: var(--nope) }");
+var varComputed4=Cascade.Compute(varDoc,[varSheet4]);
+Check(varComputed4[varRoot.Id].Get("font-size")=="18px"&&varComputed4[varRoot.Id].Get("font-weight")=="bold","var as one component of a shorthand value");
+Check(varComputed4[varChild.Id].Get("font-size")=="18px","undefined var in a shorthand unsets its longhands (inherited value stands)");
+var varSheet5=CssStylesheetParser.Parse("#v { --f: 20px serif; font: var(--f); font-size: 9px }");
+Check(Cascade.Compute(varDoc,[varSheet5])[varRoot.Id].Get("font-size")=="9px","a later longhand beats the var shorthand's component");
+var varSheet6=CssStylesheetParser.Parse("#v { --f: 20px serif; font-size: 9px; font: var(--f) }");
+Check(Cascade.Compute(varDoc,[varSheet6])[varRoot.Id].Get("font-size")=="20px","a later var shorthand beats an earlier longhand");
+var varSheet7=CssStylesheetParser.Parse("div { margin-bottom: 10px } #v { --gap: 6px; margin: var(--gap) 0 }");
+Check(Cascade.Compute(varDoc,[varSheet7])[varRoot.Id].Get("margin-bottom")=="6px","var margin shorthand expands into longhands at its cascade position");
+var varSheet8=CssStylesheetParser.Parse("#v { margin-bottom: 10px } div { --gap: 6px; margin: var(--gap) 0 }");
+Check(Cascade.Compute(varDoc,[varSheet8])[varRoot.Id].Get("margin-bottom")=="10px","a stronger longhand beats a weaker var shorthand's component");
+var varSheet9=CssStylesheetParser.Parse("div { margin-bottom: 10px } #v { margin: 6px 0 }");
+Check(Cascade.Compute(varDoc,[varSheet9])[varRoot.Id].Get("margin-bottom")=="6px","a literal margin shorthand also expands into longhands");
 Console.WriteLine("CSS var() checks passed");
 
 // --- Google homepage repro checks (2026-12-01): the divergences the

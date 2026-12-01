@@ -192,7 +192,14 @@ public static class Cascade
                 // Shorthands also set their longhands at the same cascade
                 // position: background carries a color (or resets it to
                 // transparent); font carries size, line-height, style,
-                // weight and family.
+                // weight and family. A shorthand whose value contains
+                // var() cannot be expanded yet — substitution happens at
+                // computed-value time, against the element's resolved
+                // custom properties — so its longhands are offered in
+                // the resolution pass below, at this same cascade
+                // position (the pending-substitution model of CSS
+                // Variables §3.2).
+                if (declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) return;
                 if (property == "background")
                     OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order);
                 else if (property == "border")
@@ -200,6 +207,9 @@ public static class Cascade
                         OfferValue(longhand, value, tier, specificity, order);
                 else if (property == "font")
                     foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order);
+                else if (property is "margin" or "padding")
+                    foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
             }
             void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order)
@@ -300,6 +310,7 @@ public static class Cascade
             // resolved custom properties. A value that cannot be
             // substituted is invalid at computed-value time: the property
             // is unset, leaving the inherited or initial value in place.
+            var preWinnerValues = new Dictionary<string, string>(values, StringComparer.Ordinal);
             foreach (var (property, winner) in winners)
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
@@ -313,6 +324,53 @@ public static class Cascade
                 values[property] = value;
             }
             foreach (var (key, value) in customs) values[key] = value;
+            // Pending shorthands: a winning background/border/font whose
+            // value contains var() expands now, at its own cascade
+            // position. For each longhand the shorthand could set, its
+            // component applies when the shorthand's position beats the
+            // longhand's own winner (or the longhand has none); when
+            // substitution fails the longhand is invalid at
+            // computed-value time — unset, restoring the inherited or
+            // initial value the winner loop started from. A component
+            // the substituted value does not carry leaves the longhand
+            // as it stands, matching the literal-shorthand expansion.
+            foreach (var shorthand in new[] { "background", "border", "font", "margin", "padding" })
+            {
+                if (!winners.TryGetValue(shorthand, out var sw)) continue;
+                if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
+                (int, SelectorSpecificity, int, int) sKey = (sw.Tier, sw.Specificity, sw.Order, sw.Sequence);
+                var substituted = SubstituteVars(sw.Value, name => customs.TryGetValue(name, out var cv) ? cv : null);
+                IReadOnlyList<(string Property, string Value)> expansion = substituted is null
+                    ? []
+                    : shorthand switch
+                    {
+                        "background" => [("background-color", CssShorthand.ExtractColor(substituted) ?? "transparent")],
+                        "border" => CssShorthand.ExpandBorder(substituted),
+                        "font" => CssShorthand.ExpandFont(substituted),
+                        _ => CssShorthand.ExpandEdgeShorthand(shorthand, substituted),
+                    };
+                var candidates = shorthand switch
+                {
+                    "background" => new[] { "background-color" },
+                    "border" => new[] { "border-width", "border-style", "border-color" },
+                    "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
+                    _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
+                };
+                foreach (var longhand in candidates)
+                {
+                    bool beats = !winners.TryGetValue(longhand, out var lw)
+                        || sKey.CompareTo((lw.Tier, lw.Specificity, lw.Order, lw.Sequence)) > 0;
+                    if (!beats) continue;
+                    if (substituted is null)
+                    {
+                        if (preWinnerValues.TryGetValue(longhand, out var pre)) values[longhand] = pre;
+                        else values.Remove(longhand);
+                        continue;
+                    }
+                    foreach (var (p, v) in expansion)
+                        if (p == longhand) { values[longhand] = v; break; }
+                }
+            }
             // line-height is the one property whose computed value is
             // not its declared value: a length or percentage computes
             // to an absolute length against the element's own font
