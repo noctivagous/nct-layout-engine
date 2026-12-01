@@ -29,3 +29,30 @@ public interface ITextMeasurer
     /// resolve families override it — layout always calls this overload.</summary>
     TextMeasure Measure(string text, double fontSize, FontFace face) => Measure(text, fontSize);
 }
+
+/// <summary>The paragraph direction a bidi resolution is requested for:
+/// explicit left-to-right or right-to-left (CSS direction / the dir
+/// attribute), or Auto — determine it from the first strong character
+/// (UAX #9 rules P2/P3).</summary>
+public enum BidiParagraphDirection { Auto, LeftToRight, RightToLeft }
+
+/// <summary>The result of resolving one paragraph's bidirectional levels:
+/// the resolved paragraph direction and one embedding level per UTF-16
+/// code unit of the text (Levels.Length == text.Length). The document
+/// stays in logical order; layout uses the levels to arrange each line's
+/// runs in visual order (UAX #9 rule L2, implemented in the engine and
+/// cross-checked against ICU ubidi_reorderVisual in the host's tests).</summary>
+public sealed record BidiResult(bool IsRightToLeft, byte[] Levels);
+
+/// <summary>
+/// The bidirectional-resolution seam between the engine and the host,
+/// parallel to ITextMeasurer: level resolution is table-heavy Unicode
+/// work that belongs to a maintained implementation on the host side
+/// (the browser host uses ICU's ubidi). The engine consumes only the
+/// levels. When no resolver is supplied, layout keeps its historical
+/// behaviour: logical order, left-to-right.
+/// </summary>
+public interface IBidiResolver
+{
+    BidiResult Resolve(string text, BidiParagraphDirection paragraphDirection);
+}

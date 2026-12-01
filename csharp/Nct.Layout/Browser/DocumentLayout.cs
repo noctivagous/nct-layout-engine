@@ -4,10 +4,14 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0);
 
-/// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.</summary>
-public sealed record LayoutLineFragment(string? SourceNodeId, string Text, Rect Rect, double FontSize, string? FontFamily, int FontWeight, bool FontItalic);
+/// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
+/// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
+/// character offset within its source text node and BidiLevel its resolved embedding level, so the mapping
+/// back to the logical-order document is preserved for debugging, selection and hit testing. GlyphOffsetX
+/// is where the glyphs start inside Rect (an RTL word's trailing space sits at its left edge).</summary>
+public sealed record LayoutLineFragment(string? SourceNodeId, string Text, Rect Rect, double FontSize, string? FontFamily, int FontWeight, bool FontItalic, int SourceOffset = -1, int BidiLevel = 0, double GlyphOffsetX = 0);
 
 /// <summary>One line of a text run: final content bounds (the union of its word
 /// fragments), the baseline, the available interval the line was broken
@@ -63,7 +67,7 @@ public static class DocumentLayout
     public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, ITextMeasurer measurer) =>
         Layout(boxes, styles, viewportWidth, 768, measurer);
 
-    public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, double viewportHeight, ITextMeasurer measurer)
+    public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, double viewportHeight, ITextMeasurer measurer, IBidiResolver? bidi = null)
     {
         ArgumentNullException.ThrowIfNull(boxes); ArgumentNullException.ThrowIfNull(styles); ArgumentNullException.ThrowIfNull(measurer);
         if (!double.IsFinite(viewportWidth) || viewportWidth < 0) throw new ArgumentException("Invalid viewport width.");
@@ -73,7 +77,7 @@ public static class DocumentLayout
         void Note(string message) { if (noted.Add(message)) diagnostics.Add(message); }
         if (boxes.RootId is null || !boxes.Document.TryGet(boxes.RootId, out var root) || root is null)
             return new([], 0, diagnostics);
-        var engine = new Engine(styles, measurer, Note, viewportWidth, viewportHeight);
+        var engine = new Engine(styles, measurer, Note, viewportWidth, viewportHeight, bidi);
         var scope = new Engine.PositionedScope();
         var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null);
         var fragments = laid.Fragments;
@@ -90,8 +94,35 @@ public static class DocumentLayout
         return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines };
     }
 
-    internal sealed class Engine(IReadOnlyDictionary<string, ComputedStyle> styles, ITextMeasurer measurer, Action<string> note, double viewportWidth, double viewportHeight)
+    internal sealed class Engine(IReadOnlyDictionary<string, ComputedStyle> styles, ITextMeasurer measurer, Action<string> note, double viewportWidth, double viewportHeight, IBidiResolver? bidi = null)
     {
+        /// <summary>UAX #9 rule L2: from the highest level in the line down to
+        /// the lowest odd level, reverse every contiguous run of items at
+        /// that level or higher. Returns item indices in visual (display,
+        /// left-to-right) order. Cross-checked against ICU's own visual
+        /// runs in the host's checks.</summary>
+        internal static int[] VisualOrder(IReadOnlyList<byte> levels, byte paragraphLevel)
+        {
+            var order = new int[levels.Count];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            if (levels.Count == 0) return order;
+            int max = 0; int lowestOdd = int.MaxValue;
+            foreach (var level in levels) { if (level > max) max = level; if (level % 2 == 1 && level < lowestOdd) lowestOdd = level; }
+            if (lowestOdd == int.MaxValue) lowestOdd = paragraphLevel % 2 == 1 ? paragraphLevel : paragraphLevel + 1;
+            for (int level = max; level >= lowestOdd; level--)
+            {
+                int i = 0;
+                while (i < order.Length)
+                {
+                    if (levels[order[i]] < level) { i++; continue; }
+                    int j = i; while (j < order.Length && levels[order[j]] >= level) j++;
+                    Array.Reverse(order, i, j - i);
+                    i = j;
+                }
+            }
+            return order;
+        }
+
         internal sealed class PositionedScope
         {
             public List<PendingPositioned> Items { get; } = [];
@@ -115,6 +146,13 @@ public static class DocumentLayout
 
         public ComputedStyle? StyleOf(TreeDocument<BoxData>.Node box) =>
             box.Value.SourceNodeId is { } id && styles.TryGetValue(id, out var style) ? style : null;
+
+        /// <summary>The effective direction for a box's text: the CSS
+        /// direction property (already inheritance-resolved by the cascade)
+        /// wins, then the dir attribute BoxGeneration resolved through the
+        /// DOM ancestors. Null means automatic (first strong character).</summary>
+        private static string? DirectionOf(TreeDocument<BoxData>.Node box, ComputedStyle? style) =>
+            style?.Get("direction") ?? box.Value.Direction;
 
         private static double? Length(ComputedStyle? style, string property, CssLengthContext context)
         {
@@ -663,7 +701,7 @@ public static class DocumentLayout
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
-                var (runFragments, runHeight, runLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face);
+                var (runFragments, runHeight, runLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)));
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 cursor = runY + runHeight;
@@ -711,7 +749,7 @@ public static class DocumentLayout
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = new CssLengthContext(itemFont, 16, contentWidth, contentWidth, 0);
@@ -759,7 +797,7 @@ public static class DocumentLayout
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
-                        var (runFragments, runHeight, _) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default));
+                        var (runFragments, runHeight, _) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         laid.Add((placement, runBorder, runFragments, m, true, 0, 0));
                     }
@@ -857,7 +895,7 @@ public static class DocumentLayout
                 var entry = entries[index];
                 if (entry.Run is not null)
                 {
-                    var (runFragments, runHeight, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default));
+                    var (runFragments, runHeight, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style));
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
@@ -884,10 +922,18 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null)
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null)
         {
             var inlineFragments = new List<InlineFragment>();
-            var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face)>(StringComparer.Ordinal);
+            var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
+            // The run's full text in document order (what bidi resolution
+            // sees) and the segment a following text node could continue:
+            // a word split across text-node boundaries (script-built text,
+            // an inline element starting mid-word) must stay ONE segment,
+            // or joining scripts break at the seam.
+            var runText = new System.Text.StringBuilder();
+            string? lastSegmentId = null;
+            bool lastSegmentOpen = false;
             var inlineBlocks = new Dictionary<string, (List<Fragment> Fragments, Rect BorderBox, double OffsetX, double OffsetY)>(StringComparer.Ordinal);
             // Inline elements (links, spans) get their own fragment — the
             // union of their content's fragments — so backgrounds paint,
@@ -906,35 +952,75 @@ public static class DocumentLayout
                 var nodeFace = FaceOf(nodeStyle, inheritedFace);
                 if (node.Value.Text is { } text)
                 {
-                    // Breakable segments: whitespace-separated words, each
-                    // further split at CJK boundaries (a CJK character is its
-                    // own segment — UAX #14 lets lines break between them).
-                    var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
-                    var segments = new List<(string Text, bool PartEnd)>();
-                    for (int i = 0; i < parts.Length; i++)
+                    // Scan the raw text into breakable segments:
+                    // whitespace-separated words, each further split at CJK
+                    // boundaries (a CJK character is its own segment —
+                    // UAX #14 lets lines break between them). The scan
+                    // tracks every segment's offset in its node and in the
+                    // run, which the bidi levels and the source mapping use.
+                    static bool IsWs(char c) => c is ' ' or '\t' or '\r' or '\n' or '\f';
+                    int nodeBase = runText.Length;
+                    runText.Append(text);
+                    int i = 0, segmentIndex = 0;
+                    bool firstPieceOfNode = true;
+                    while (i < text.Length)
                     {
-                        var pieces = BreakableSegments(parts[i]).ToArray();
-                        for (int j = 0; j < pieces.Length; j++) segments.Add((pieces[j], j == pieces.Length - 1 && i + 1 < parts.Length));
+                        while (i < text.Length && IsWs(text[i])) i++;
+                        if (i >= text.Length) break;
+                        int wordStart = i;
+                        while (i < text.Length && !IsWs(text[i])) i++;
+                        var wordText = text[wordStart..i];
+                        bool moreWords = false;
+                        for (int k = i; k < text.Length; k++) if (!IsWs(text[k])) { moreWords = true; break; }
+                        var pieces = BreakableSegments(wordText).ToArray();
+                        int pieceOffset = wordStart;
+                        for (int j = 0; j < pieces.Length; j++)
+                        {
+                            var piece = pieces[j];
+                            bool partEnd = j == pieces.Length - 1 && moreWords;
+                            if (firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null)
+                            {
+                                // The previous text node ended mid-word and
+                                // this one continues it: shape them as ONE
+                                // segment, or joining scripts (Arabic) break
+                                // at the seam. The merged segment keeps the
+                                // first node's identity and offsets (an
+                                // inline element opened around the second
+                                // part loses its union fragment for the word
+                                // — the word paints correctly, which is the
+                                // point of the merge).
+                                var prev = words[lastSegmentId];
+                                var mergedText = prev.Text + piece;
+                                var m = measurer.Measure(partEnd ? mergedText + " " : mergedText, prev.FontSize, prev.Face);
+                                // A segment measured with its trailing
+                                // space: that space may hang past a line end,
+                                // so it must not count against the segment
+                                // when it is the line's last item.
+                                double mHang = partEnd ? measurer.Measure(" ", prev.FontSize, prev.Face).Size.Width : 0;
+                                inlineFragments[^1] = new(lastSegmentId, m.Size, m.Baseline, mHang);
+                                words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
+                            }
+                            else
+                            {
+                                var measured = measurer.Measure(partEnd ? piece + " " : piece, nodeFontSize, nodeFace);
+                                double hang = partEnd ? measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width : 0;
+                                var id = $"{node.Id}#{segmentIndex++}";
+                                inlineFragments.Add(new(id, measured.Size, measured.Baseline, hang));
+                                words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + pieceOffset, pieceOffset);
+                                NoteFragment(id);
+                                lastSegmentId = id;
+                            }
+                            firstPieceOfNode = false;
+                            pieceOffset += piece.Length;
+                            lastSegmentOpen = j == pieces.Length - 1 && !moreWords;
+                        }
                     }
-                    for (int i = 0; i < segments.Count; i++)
-                    {
-                        var measured = measurer.Measure(segments[i].PartEnd ? segments[i].Text + " " : segments[i].Text, nodeFontSize, nodeFace);
-                        // A segment measured with its trailing space: that
-                        // space may hang past a line end, so it must not
-                        // count against the segment when it is the line's
-                        // last item (the CSS line-breaking rule browsers
-                        // apply; without it every line breaks one space
-                        // early whenever a word just fits).
-                        double hang = segments[i].PartEnd ? measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width : 0;
-                        var id = $"{node.Id}#{i}";
-                        inlineFragments.Add(new(id, measured.Size, measured.Baseline, hang));
-                        words[id] = (node, segments[i].Text, nodeFontSize, nodeColor, nodeFace);
-                        NoteFragment(id);
-                    }
+                    if (text.Length == 0 || IsWs(text[^1])) lastSegmentOpen = false;
                     return;
                 }
                 if (node.Value.Kind == BoxKind.InlineBlock)
                 {
+                    lastSegmentOpen = false;
                     var ibLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null);
                     inlineFragments.Add(new(node.Id, new Size(ibLayout.BorderBox.Width, ibLayout.BorderBox.Height), ibLayout.BorderBox.Height));
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY);
@@ -948,10 +1034,90 @@ public static class DocumentLayout
             }
             foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default);
             if (inlineFragments.Count == 0) return ([], 0, []);
+            // Bidirectional resolution for the whole run: the document
+            // stays in logical order; the levels arrange each line's items
+            // in visual order after line breaking (which UAX #9 requires
+            // to happen in logical order). A resolver failure must never
+            // break layout — fall back to logical order with a note.
+            BidiResult? bidiResult = null;
+            if (bidi is not null && runText.Length > 0)
+            {
+                var para = direction switch { "rtl" => BidiParagraphDirection.RightToLeft, "ltr" => BidiParagraphDirection.LeftToRight, _ => BidiParagraphDirection.Auto };
+                try { bidiResult = bidi.Resolve(runText.ToString(), para); }
+                catch (Exception ex) { note($"bidi resolution failed ({ex.GetType().Name}); text laid out in logical order."); }
+                if (bidiResult is not null && bidiResult.Levels.Length != runText.Length) { note("bidi resolver returned a level count that does not match the text; ignored."); bidiResult = null; }
+            }
+            byte baseLevel = bidiResult?.IsRightToLeft == true ? (byte)1 : (byte)0;
+            byte LevelOf(int runOffset) => bidiResult is { } r && runOffset >= 0 && runOffset < r.Levels.Length ? r.Levels[runOffset] : baseLevel;
+            var hangOf = inlineFragments.ToDictionary(f => f.Id, f => f.TrailingHang, StringComparer.Ordinal);
+            // Per-word glyph offset inside its advance box, decided by the
+            // visual placement below (an RTL word's trailing space lands
+            // on its left; a space whose level differs from its word's can
+            // also separate from it — see the ordering pass).
+            var glyphOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
+            double GlyphOffsetOf(string id) => glyphOffsets.TryGetValue(id, out var go) ? go : 0;
             var bounds = new Rect(absX, absY, width, 0);
             var layout = floats is not null
                 ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats)
                 : InlineFormatting.Layout(bounds, inlineFragments);
+            var positions = new Dictionary<string, Rect>(StringComparer.Ordinal);
+            foreach (var (id, rect) in layout.Fragments) positions[id] = rect;
+            // Visual ordering (UAX #9 L2): re-place each line's items left
+            // to right in visual order within the span the logical layout
+            // gave the line. The per-line visual order is kept for the
+            // line records, whose fragments are listed in visual order.
+            var visualOrders = new Dictionary<int, List<string>>();
+            if (bidiResult is not null)
+            {
+                foreach (var line in layout.Lines)
+                {
+                    var ids = line.Fragments;
+                    if (ids.Count == 0) continue;
+                    // The ordering items are words AND their trailing
+                    // spaces, as separate items with their own levels: a
+                    // space whose level differs from its word's (a level-1
+                    // space between a level-2 number and a level-2 Latin
+                    // word in an RTL paragraph) breaks the run, and
+                    // treating word+space as one item orders such pairs
+                    // wrong. Inline-blocks are single items at base level.
+                    var items = new List<(string? WordId, bool IsSpace, double Width, byte Level)>();
+                    foreach (var id in ids)
+                    {
+                        if (words.TryGetValue(id, out var w))
+                        {
+                            double hang = hangOf.TryGetValue(id, out var h) ? h : 0;
+                            items.Add((id, false, positions[id].Width - hang, LevelOf(w.RunOffset)));
+                            if (hang > 0) items.Add((id, true, hang, LevelOf(w.RunOffset + w.Text.Length)));
+                        }
+                        else items.Add((id, false, positions[id].Width, baseLevel));
+                    }
+                    var order = VisualOrder(items.Select(it => it.Level).ToArray(), baseLevel);
+                    var visualItems = order.Select(i => items[i]).ToList();
+                    var wordOrder = visualItems.Where(it => !it.IsSpace).Select(it => it.WordId!).Distinct().ToList();
+                    if (!wordOrder.SequenceEqual(ids)) visualOrders[line.Index] = wordOrder;
+                    double cursor = ids.Min(id => positions[id].X);
+                    for (int vi = 0; vi < visualItems.Count; vi++)
+                    {
+                        var item = visualItems[vi];
+                        if (item.IsSpace) { cursor += item.Width; continue; }
+                        var rect = positions[item.WordId!];
+                        double wordX = cursor;
+                        cursor += item.Width;
+                        // The word's advance box spans the word and its
+                        // trailing space wherever the space landed: when
+                        // the space item sits immediately before the word,
+                        // the box starts at the space and the glyphs start
+                        // hang-in; immediately after, glyphs start at 0.
+                        double rectX = wordX, glyphOffset = 0, rectWidth = rect.Width;
+                        bool spaceBefore = vi > 0 && visualItems[vi - 1].IsSpace && visualItems[vi - 1].WordId == item.WordId;
+                        bool spaceAfter = vi + 1 < visualItems.Count && visualItems[vi + 1].IsSpace && visualItems[vi + 1].WordId == item.WordId;
+                        if (spaceBefore) { rectX = wordX - (hangOf.TryGetValue(item.WordId!, out var hb) ? hb : 0); glyphOffset = wordX - rectX; }
+                        else if (!spaceAfter && hangOf.TryGetValue(item.WordId!, out var hn) && hn > 0) rectWidth = rect.Width - hn;
+                        positions[item.WordId!] = new Rect(rectX, rect.Y, rectWidth, rect.Height);
+                        if (glyphOffset != 0) glyphOffsets[item.WordId!] = glyphOffset;
+                    }
+                }
+            }
             // line-height and text-align belong to the containing block's
             // lines: a specified line-height stretches each line box (v1
             // never shrinks one below its natural height), and center/right
@@ -970,10 +1136,18 @@ public static class DocumentLayout
                 double dy = extraY;
                 extraY += Math.Max(0, specifiedLineHeight - line.Bounds.Height);
                 double dx = 0;
-                if (textAlign is "center" or "right" && line.Fragments.Count > 0)
+                // text-align start/end resolve against the paragraph
+                // direction; the rest are physical.
+                var align = textAlign switch
                 {
-                    double contentLeft = line.Fragments.Min(id => layout.Fragments[id].X);
-                    double contentRight = line.Fragments.Max(id => layout.Fragments[id].X + layout.Fragments[id].Width);
+                    "start" => bidiResult?.IsRightToLeft == true ? "right" : "left",
+                    "end" => bidiResult?.IsRightToLeft == true ? "left" : "right",
+                    _ => textAlign,
+                };
+                if (align is "center" or "right" && line.Fragments.Count > 0)
+                {
+                    double contentLeft = line.Fragments.Min(id => positions[id].X);
+                    double contentRight = line.Fragments.Max(id => positions[id].X + positions[id].Width);
                     // The line's segment: the run width, or the interval the
                     // float context leaves at this line's band (the full
                     // width when no floats intrude). A line's own Bounds are
@@ -984,13 +1158,13 @@ public static class DocumentLayout
                         var interval = floats.AvailableAt(line.Bounds.Y, line.Bounds.Height);
                         segLeft = Math.Max(absX, interval.Left); segRight = Math.Min(absX + width, interval.Right);
                     }
-                    dx = textAlign == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
+                    dx = align == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
                 }
                 if (dx != 0 || dy != 0) foreach (var id in line.Fragments) shifts[id] = (dx, dy);
             }
             Rect Placed(string id)
             {
-                var rect = layout.Fragments[id];
+                var rect = positions[id];
                 return shifts.TryGetValue(id, out var shift) && (shift.Dx != 0 || shift.Dy != 0)
                     ? new Rect(rect.X + shift.Dx, rect.Y + shift.Dy, rect.Width, rect.Height)
                     : rect;
@@ -1020,8 +1194,8 @@ public static class DocumentLayout
                 }
                 else
                 {
-                    var (source, word, wordFontSize, wordColor, wordFace) = words[fragment.Id];
-                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor, wordFace.Family, wordFace.Weight, wordFace.Italic));
+                    var (source, word, wordFontSize, wordColor, wordFace, runOffset, sourceOffset) = words[fragment.Id];
+                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor, wordFace.Family, wordFace.Weight, wordFace.Italic, sourceOffset, GlyphOffsetOf(fragment.Id)));
                 }
             }
             // Line records for the debug/comparison tooling: final placed
@@ -1033,11 +1207,15 @@ public static class DocumentLayout
             {
                 var lineFragments = new List<LayoutLineFragment>();
                 double left = double.MaxValue, top = double.MaxValue, right = double.MinValue, bottom = double.MinValue;
-                foreach (var id in line.Fragments)
+                // Fragments are listed in visual order (the order they are
+                // placed left to right); SourceOffset on each preserves the
+                // mapping back to the logical-order source.
+                var orderedIds = visualOrders.TryGetValue(line.Index, out var visual) ? visual : line.Fragments;
+                foreach (var id in orderedIds)
                 {
                     if (!words.TryGetValue(id, out var w)) continue;
                     var rect = Placed(id);
-                    lineFragments.Add(new(w.Box.Value.SourceNodeId, w.Text, rect, w.FontSize, w.Face.Family, w.Face.Weight, w.Face.Italic));
+                    lineFragments.Add(new(w.Box.Value.SourceNodeId, w.Text, rect, w.FontSize, w.Face.Family, w.Face.Weight, w.Face.Italic, w.SourceOffset, bidiResult is not null ? LevelOf(w.RunOffset) : 0, GlyphOffsetOf(id)));
                     left = Math.Min(left, rect.X); top = Math.Min(top, rect.Y);
                     right = Math.Max(right, rect.X + rect.Width); bottom = Math.Max(bottom, rect.Y + rect.Height);
                 }
