@@ -3,13 +3,13 @@ using Nct.Layout;
 namespace Nct.Layout.Browser;
 
 /// <summary>A measured cell; row and column indices are zero-based.</summary>
-public sealed record TableCell(string Id, int Row, int Column, IntrinsicWidths Widths, double Height, int RowSpan = 1, int ColumnSpan = 1);
+public sealed record TableCell(string Id, int Row, int Column, IntrinsicWidths Widths, double Height, int RowSpan = 1, int ColumnSpan = 1, double? SpecifiedWidth = null, double? SpecifiedPercent = null);
 public sealed record TableLayout(IReadOnlyDictionary<string, Rect> Cells, IReadOnlyList<double> ColumnWidths, IReadOnlyList<double> RowHeights, IntrinsicWidths IntrinsicWidth, Rect Bounds, Scaffold Guidelines);
 
 /// <summary>A measured, separated-border table grid with auto-sized columns.</summary>
 public static class TableFormatting
 {
-    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0)
+    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null)
     {
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || rows < 1 || columns < 1 || !double.IsFinite(availableWidth) || availableWidth < 0 || !double.IsFinite(columnGap) || columnGap < 0 || !double.IsFinite(rowGap) || rowGap < 0)
             throw new ArgumentException("Invalid table dimensions or spacing.");
@@ -34,9 +34,74 @@ public static class TableFormatting
             GrowTo(heights, cell.Row, cell.RowSpan, Math.Max(0, cell.Height - rowGap * (cell.RowSpan - 1)));
         var gaps = columnGap * (columns - 1);
         var intrinsic = new IntrinsicWidths(min.Sum() + gaps, max.Sum() + gaps);
-        var target = intrinsic.FitContent(availableWidth) - gaps;
-        var widths = (double[])min.Clone(); var extra = target - min.Sum(); var flexibility = max.Sum() - min.Sum();
-        if (flexibility > 0) for (int i = 0; i < columns; i++) widths[i] += extra * (max[i] - min[i]) / flexibility;
+        // A table with a specified width fills it exactly: its columns
+        // take the full width (never below their min-content sum, where
+        // the table overflows instead). An auto-width table shrink-wraps
+        // to its fit-content size.
+        var target = exactWidth is { } exact ? Math.Max(exact, min.Sum() + gaps) - gaps : intrinsic.FitContent(availableWidth) - gaps;
+        // Columns carrying a specified width (a cell's CSS width) get a
+        // desired width: the larger of max-content and the specified
+        // width. A percentage width resolves against the table's own
+        // content width, which for an auto-width table is itself the sum
+        // of the columns — a fixpoint: with P the total percentage and F
+        // the other columns' desired sum, the content width is
+        // (F + gaps) / (1 - P), capped at the available width. An
+        // over-full table shrinks toward min-content in proportion to
+        // (desired - min); an under-full one distributes the excess in
+        // proportion to desired. Without any specified width, the plain
+        // intrinsic distribution applies.
+        var specified = new double?[columns];
+        var percent = new double?[columns];
+        foreach (var cell in cells)
+        {
+            if (cell.ColumnSpan != 1) continue;
+            if (cell.SpecifiedWidth is { } sw && double.IsFinite(sw) && sw >= 0)
+                specified[cell.Column] = Math.Max(specified[cell.Column] ?? 0, sw);
+            if (cell.SpecifiedPercent is { } sp && double.IsFinite(sp) && sp >= 0)
+                percent[cell.Column] = Math.Max(percent[cell.Column] ?? 0, sp);
+        }
+        double[] widths;
+        if (specified.Any(s => s is not null) || percent.Any(s => s is not null))
+        {
+            var desired = new double[columns];
+            double budget = target;
+            if (percent.Any(s => s is not null))
+            {
+                double p = percent.Sum(s => s ?? 0);
+                if (exactWidth is { } exactW)
+                {
+                    double basis = target + gaps;
+                    for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * basis));
+                }
+                else if (p < 1)
+                {
+                    double f = 0;
+                    for (int i = 0; i < columns; i++) if (percent[i] is null) f += Math.Max(max[i], specified[i] ?? 0);
+                    double contentW = (f + gaps) / (1 - p);
+                    if (contentW <= availableWidth)
+                    {
+                        budget = contentW - gaps;
+                        for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pc ? pc * contentW : Math.Max(max[i], specified[i] ?? 0);
+                    }
+                    else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * availableWidth)); }
+                }
+                else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * availableWidth)); }
+            }
+            else for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], specified[i] ?? 0);
+            double minSum = min.Sum(), desiredSum = desired.Sum();
+            widths = new double[columns];
+            if (desiredSum <= budget)
+                for (int i = 0; i < columns; i++) widths[i] = desired[i] + (desiredSum > 0 ? (budget - desiredSum) * desired[i] / desiredSum : (budget - desiredSum) / columns);
+            else if (desiredSum > minSum && budget > minSum)
+                for (int i = 0; i < columns; i++) widths[i] = min[i] + (desired[i] - min[i]) * (budget - minSum) / (desiredSum - minSum);
+            else widths = (double[])min.Clone();
+        }
+        else
+        {
+            widths = (double[])min.Clone(); var extra = target - min.Sum(); var flexibility = max.Sum() - min.Sum();
+            if (flexibility > 0) for (int i = 0; i < columns; i++) widths[i] += extra * (max[i] - min[i]) / flexibility;
+            else if (extra > 0) { var maxSum = max.Sum(); for (int i = 0; i < columns; i++) widths[i] += maxSum > 0 ? extra * max[i] / maxSum : extra / columns; }
+        }
         var x = new double[columns]; var y = new double[rows]; x[0] = origin.X; y[0] = origin.Y;
         for (int i = 1; i < columns; i++) x[i] = x[i - 1] + widths[i - 1] + columnGap;
         for (int i = 1; i < rows; i++) y[i] = y[i - 1] + heights[i - 1] + rowGap;

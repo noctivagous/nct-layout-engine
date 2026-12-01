@@ -1,3 +1,4 @@
+using System.Globalization;
 using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
@@ -109,6 +110,23 @@ public static class BoxGeneration
             }
         }
         static bool IsBlockLevel(BoxKind kind) => kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table;
+        // The effective kind of an element after the blockification
+        // fixup: an inline-level element with a block-level child becomes
+        // a block container (its inline content then wraps in anonymous
+        // blocks as usual), recursively — CSS splits such an inline box
+        // around its block children; a block container stacks them to the
+        // same geometry and keeps one box for the element.
+        var effectiveKinds = new Dictionary<string, BoxKind>(StringComparer.Ordinal);
+        BoxKind EffectiveKind(BrowserDocument.Node node)
+        {
+            if (effectiveKinds.TryGetValue(node.Id, out var cached)) return cached;
+            var k = KindFor(DisplayOf(node), node.Name ?? "?");
+            effectiveKinds[node.Id] = k;
+            if (k == BoxKind.Inline && node.Children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && (IsBlockLevel(EffectiveKind(c)) || EffectiveKind(c) is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup)))
+                k = BoxKind.Block;
+            effectiveKinds[node.Id] = k;
+            return k;
+        }
 
         // The element's resolved font for the control provider: font-size
         // resolves like layout's (em and % against the parent, rem
@@ -153,7 +171,7 @@ public static class BoxGeneration
             var dir = dirAttr is not null && (dirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || dirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? dirAttr.ToLowerInvariant() : inheritedDir;
             var display = DisplayOf(source);
             if (display == "none") return null;
-            var kind = KindFor(display, source.Name ?? "?");
+            var kind = EffectiveKind(source);
             // Flex and grid items are blockified: an inline-level child of a flex or
             // grid container becomes a block-level item box.
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind is BoxKind.Inline or BoxKind.InlineBlock) kind = BoxKind.Block;
@@ -174,6 +192,26 @@ public static class BoxGeneration
                 if (display == "inline") kind = BoxKind.InlineBlock;
                 if (source.GetAttribute("width") is { } sw && double.TryParse(sw, out var swv) && swv > 0) replacedWidth = swv;
                 if (source.GetAttribute("height") is { } sh && double.TryParse(sh, out var shv) && shv > 0) replacedHeight = shv;
+                // With no dimension attributes, a viewBox supplies the
+                // intrinsic size (the icon case: a 24x24 viewBox in a 24px
+                // slot). One attribute plus a viewBox fixes the other by
+                // the viewBox ratio. Only a dimensionless, viewBox-less
+                // svg falls back to the 300x150 default object size.
+                double? vbW = null, vbH = null;
+                if (source.GetAttribute("viewBox") is { } vb)
+                {
+                    var parts = vb.Split([' ', ',', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 4
+                        && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var pvw) && pvw > 0
+                        && double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var pvh) && pvh > 0)
+                    { vbW = pvw; vbH = pvh; }
+                }
+                if (vbW is { } bw && vbH is { } bh)
+                {
+                    if (replacedWidth is null && replacedHeight is null) { replacedWidth = bw; replacedHeight = bh; }
+                    else if (replacedWidth is { } rwOnly && replacedHeight is null) replacedHeight = rwOnly * bh / bw;
+                    else if (replacedHeight is { } rhOnly && replacedWidth is null) replacedWidth = rhOnly * bw / bh;
+                }
                 replacedWidth ??= 300; replacedHeight ??= 150;
             }
             if (string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase))
@@ -203,7 +241,7 @@ public static class BoxGeneration
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control));
             all.Add(box);
             var children = source.Children;
-            bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(KindFor(DisplayOf(c), c.Name ?? "?")));
+            bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
             if (!isSvg && control is null)
             foreach (var child in children)
             {

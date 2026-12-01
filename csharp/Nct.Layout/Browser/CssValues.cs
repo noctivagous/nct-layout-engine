@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Nct.Layout.Browser;
 
-public enum CssLengthUnit { Px, Em, Rem, Percent, Vw, Vh, Ch }
+public enum CssLengthUnit { Px, Em, Rem, Percent, Vw, Vh, Ch, Pt, Pc }
 
 /// <summary>Font and viewport context a CSS length resolves against. PercentBase is null when percentages are unresolvable.</summary>
 /// <summary>The bases a length resolves against. ChSize is the advance
@@ -18,7 +18,7 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
     public static CssLength Parse(string source)
     {
         ArgumentNullException.ThrowIfNull(source); source = source.Trim();
-        (string suffix, CssLengthUnit unit)[] units = [("%", CssLengthUnit.Percent), ("px", CssLengthUnit.Px), ("rem", CssLengthUnit.Rem), ("em", CssLengthUnit.Em), ("vw", CssLengthUnit.Vw), ("vh", CssLengthUnit.Vh), ("ch", CssLengthUnit.Ch)];
+        (string suffix, CssLengthUnit unit)[] units = [("%", CssLengthUnit.Percent), ("px", CssLengthUnit.Px), ("rem", CssLengthUnit.Rem), ("em", CssLengthUnit.Em), ("vw", CssLengthUnit.Vw), ("vh", CssLengthUnit.Vh), ("ch", CssLengthUnit.Ch), ("pt", CssLengthUnit.Pt), ("pc", CssLengthUnit.Pc)];
         foreach (var (suffix, unit) in units)
             if (source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
@@ -42,6 +42,8 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
         CssLengthUnit.Vw => Value / 100 * context.ViewportWidth,
         CssLengthUnit.Vh => Value / 100 * context.ViewportHeight,
         CssLengthUnit.Ch => context.ChSize > 0 ? Value * context.ChSize : null,
+        CssLengthUnit.Pt => Value * 96.0 / 72.0,
+        CssLengthUnit.Pc => Value * 16.0,
         _ => null
     };
 }
@@ -141,6 +143,41 @@ public static class CssShorthand
         if (lineHeight is not null) result.Add(("line-height", lineHeight));
         int familyStart = sizeIndex + 1 + (lineHeight is not null && sizeIndex + 2 < tokens.Count && tokens[sizeIndex + 1] == "/" ? 2 : 0);
         if (familyStart < tokens.Count) result.Add(("font-family", string.Join(" ", tokens.Skip(familyStart))));
+        return result;
+    }
+
+    /// <summary>Expands the border shorthand into the longhands it sets:
+    /// a width (a length or thin/medium/thick), a style keyword and a
+    /// color, in any order. A none/hidden style zeroes the used width; a
+    /// visible style without a width takes the initial medium (3px).</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandBorder(string source)
+    {
+        string? width = null, style = null, color = null;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            switch (lower)
+            {
+                case "none": case "hidden": case "dotted": case "dashed": case "solid": case "double": case "groove": case "ridge": case "inset": case "outset":
+                    style = lower; break;
+                case "thin": width = "1px"; break;
+                case "medium": width = "3px"; break;
+                case "thick": width = "5px"; break;
+                default:
+                    if (CssLength.TryParse(token, out _)) width = token;
+                    else if (CssColor.TryParse(token, out _)) color = token;
+                    break;
+            }
+        }
+        var result = new List<(string, string)>();
+        if (style is "none" or "hidden") { result.Add(("border-style", style)); result.Add(("border-width", "0px")); }
+        else
+        {
+            if (width is not null) result.Add(("border-width", width));
+            else if (style is not null) result.Add(("border-width", "3px"));
+            if (style is not null) result.Add(("border-style", style));
+        }
+        if (color is not null) result.Add(("border-color", color));
         return result;
     }
 }

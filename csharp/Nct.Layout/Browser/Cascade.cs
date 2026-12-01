@@ -135,6 +135,7 @@ public sealed class CssStylesheet
         sheet.Add("i", "font-style: italic");
         sheet.Add("em", "font-style: italic");
         sheet.Add("table", "display: table");
+        sheet.Add("center", "display: block; text-align: center");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base", "noscript" })
             sheet.Add(tag, "display: none");
         sheet.Add("tr", "display: table-row");
@@ -193,6 +194,9 @@ public static class Cascade
                 // weight and family.
                 if (property == "background")
                     OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order);
+                else if (property == "border")
+                    foreach (var (longhand, value) in CssShorthand.ExpandBorder(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order);
                 else if (property == "font")
                     foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
@@ -218,6 +222,35 @@ public static class Cascade
                             (CssOrigin.UserAgent, true) => 5,
                             _ => 1
                         }, rule.Selector.Specificity, order);
+            // Presentational hints: HTML attributes that map to CSS. They
+            // sit below every author rule — offered at the UA tier with
+            // zero specificity, so UA tag rules still beat them and any
+            // author or inline declaration overrides them.
+            var tag = element.Name?.ToLowerInvariant();
+            void Hint(string property, string value) => OfferValue(property, value, 0, new(0, 0, 0), 0);
+            static string? Dimension(string? raw)
+            {
+                if (raw is null) return null;
+                raw = raw.Trim();
+                if (raw.Length == 0) return null;
+                if (raw.EndsWith('%')) return raw;
+                return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _) ? raw + "px" : raw;
+            }
+            if (tag is "td" or "th" or "table" or "col")
+            {
+                if (Dimension(element.GetAttribute("width")) is { } hintW) Hint("width", hintW);
+                if (Dimension(element.GetAttribute("height")) is { } hintH) Hint("height", hintH);
+            }
+            if (tag is "td" or "th")
+            {
+                if (element.GetAttribute("nowrap") is not null) Hint("white-space", "nowrap");
+                if (element.GetAttribute("valign") is { } valign) Hint("vertical-align", valign.Trim().ToLowerInvariant());
+            }
+            if (tag is "td" or "th" or "div" or "p" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "caption" or "legend")
+            {
+                if (element.GetAttribute("align") is { } align) Hint("text-align", align.Trim().ToLowerInvariant());
+            }
+            if (element.GetAttribute("bgcolor") is { } bgcolor) Hint("background-color", bgcolor.Trim());
             var inline = element.GetAttribute("style");
             if (inline is not null)
             {
