@@ -13,3 +13,20 @@ Thumbs.db
 # TypeScript incremental build info (the compiled nct-engine.js IS tracked
 # on purpose so the web demos work straight out of the box — see web/README)
 *.tsbuildinfo
+
+# .NET build output and restore caches — never tracked.
+# These contain absolute paths from the machine that built them
+# (project.assets.json, *.FileListAbsolute.txt, *.cache, bin/*.dll),
+# so tracking them poisons every other checkout: MSBuild/NuGet can
+# treat a stale DLL as up-to-date, and any local build dirties the
+# tree — which, when this repo is consumed as the nct-browser
+# submodule (external/nct-layout-engine), blocks submodule updates
+# and makes the parent repo report a dirty submodule.
+# The parent nct-browser .gitignore cannot cover a submodule; this
+# file has to.
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+.vs/
+*.user
+*.suo
