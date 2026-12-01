@@ -98,6 +98,10 @@ public sealed class CssStylesheet
         foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
             sheet.Add(tag, "display: block");
         sheet.Add("body", "margin: 8px");
+        // Form controls carry UA chrome (longhands: the border shorthand
+        // is not expanded by the cascade in this slice).
+        sheet.Add("button", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676");
+        sheet.Add("input", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676");
         // Chrome's UA block margins and heading sizes, so unstyled pages
         // stack the way every other browser stacks them.
         sheet.Add("p", "margin: 1em 0");

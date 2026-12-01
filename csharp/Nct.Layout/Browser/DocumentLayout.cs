@@ -307,7 +307,15 @@ public static class DocumentLayout
                 return total;
             }
             if (node.Value.Kind == BoxKind.InlineBlock) return MaxContentOuter(node, parentFontSize);
-            return node.Children.Sum(c => InlineMaxWidth(c, fontSize, face));
+            // A forced break (<br>) splits the run into segments; the
+            // max-content contribution is the widest segment, not the sum.
+            double segment = 0, widest = 0;
+            foreach (var c in node.Children)
+            {
+                if (c.Value.ForcedBreak) { widest = Math.Max(widest, segment); segment = 0; continue; }
+                segment += InlineMaxWidth(c, fontSize, face);
+            }
+            return Math.Max(widest, segment);
         }
 
         /// <summary>Outer (margin-inclusive) max-content width of a box, approximating CSS max-content sizing.</summary>
@@ -328,6 +336,7 @@ public static class DocumentLayout
                 double content = 0, inlineSum = 0;
                 foreach (var child in box.Children)
                 {
+                    if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; continue; }
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                         content = Math.Max(content, MaxContentOuter(child, fontSize));
                     else inlineSum += InlineMaxWidth(child, fontSize);
@@ -528,6 +537,31 @@ public static class DocumentLayout
             // width (300) applies, per CSS sizing rules.
             if (specifiedWidth is null && box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
             else if (specifiedWidth is null && box.Value.ReplacedHeight is not null) specifiedWidth = 300;
+            // Intrinsic sizing: width: min-content / max-content /
+            // fit-content resolve from the measured content contributions
+            // (the same Max/MinContentOuter the table, flex and grid paths
+            // use), in any formatting context; and a positioned (absolute
+            // or fixed) box with width:auto shrink-wraps by the
+            // fit-content formula instead of filling its containing
+            // block. The result feeds the normal definite-width path
+            // below, so min/max-width clamps and box-sizing still apply.
+            if (specifiedWidth is null && forcedWidth is null)
+            {
+                var widthValue = style?.Get("width");
+                bool keyword = widthValue is "min-content" or "max-content" or "fit-content";
+                if (keyword || style?.Get("position") is "absolute" or "fixed")
+                {
+                    double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize) - margin.Left - margin.Right);
+                    double usedBorder = widthValue switch
+                    {
+                        "max-content" => maxBorder,
+                        "min-content" => Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right),
+                        _ => new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right), maxBorder)
+                                .FitContent(Math.Max(0, cbWidth - margin.Left - margin.Right)),
+                    };
+                    specifiedWidth = borderBoxSizing ? usedBorder : Math.Max(0, usedBorder - padding.Left - padding.Right - border.Left - border.Right);
+                }
+            }
             // min/max-width clamp the used width value (the content width for
             // content-box, the border width for border-box), on both the
             // specified-width and the fill paths.
@@ -1018,6 +1052,14 @@ public static class DocumentLayout
                     if (text.Length == 0 || IsWs(text[^1])) lastSegmentOpen = false;
                     return;
                 }
+                if (node.Value.ForcedBreak)
+                {
+                    // <br>: a zero-size item that ends the current line and
+                    // closes any split word (nothing merges across a break).
+                    lastSegmentOpen = false;
+                    inlineFragments.Add(new(node.Id, new Size(0, 0), null, 0, true));
+                    return;
+                }
                 if (node.Value.Kind == BoxKind.InlineBlock)
                 {
                     lastSegmentOpen = false;
@@ -1192,11 +1234,13 @@ public static class DocumentLayout
                 {
                     fragments.AddRange(Translate(ib.Fragments, rect.X - ib.BorderBox.X + ib.OffsetX, rect.Y - ib.BorderBox.Y + ib.OffsetY));
                 }
-                else
+                else if (words.TryGetValue(fragment.Id, out var wv))
                 {
-                    var (source, word, wordFontSize, wordColor, wordFace, runOffset, sourceOffset) = words[fragment.Id];
+                    var (source, word, wordFontSize, wordColor, wordFace, runOffset, sourceOffset) = wv;
                     fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor, wordFace.Family, wordFace.Weight, wordFace.Italic, sourceOffset, GlyphOffsetOf(fragment.Id)));
                 }
+                // Anything else is a forced-break marker (<br>): it shaped
+                // the lines but paints nothing and emits no fragment.
             }
             // Line records for the debug/comparison tooling: final placed
             // positions, the interval each line was broken against, and the

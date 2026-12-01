@@ -3,7 +3,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One already-shaped fragment; each fragment boundary is a legal line break.
 /// TrailingHang mirrors LineItem's: advance that may hang past a line end.</summary>
-public sealed record InlineFragment(string Id,Size Size,double? Baseline=null,double TrailingHang=0);
+public sealed record InlineFragment(string Id,Size Size,double? Baseline=null,double TrailingHang=0,bool BreakAfter=false);
 public sealed record InlineLine(int Index,Rect Bounds,double Baseline,IReadOnlyList<string> Fragments);
 public sealed record InlineLayout(IReadOnlyDictionary<string,Rect> Fragments,IReadOnlyList<InlineLine> Lines,Scaffold Guidelines,double ContentHeight);
 public static class InlineFormatting
@@ -12,7 +12,7 @@ public static class InlineFormatting
     public static InlineLayout LayoutAroundFloats(Rect bounds,IReadOnlyList<InlineFragment> fragments,FloatFormatting floats,double gap=0,double lineGap=0)
     {
         ArgumentNullException.ThrowIfNull(floats);
-        var result=LineBuilder.Layout(bounds,fragments.Select(f=>new LineItem(f.Id,f.Size,f.Baseline,f.TrailingHang)).ToArray(),(top,height,required)=>
+        var result=LineBuilder.Layout(bounds,fragments.Select(f=>new LineItem(f.Id,f.Size,f.Baseline,f.TrailingHang,f.BreakAfter)).ToArray(),(top,height,required)=>
         {
             if(required==0){var interval=floats.AvailableAt(top,height);return new LineSpace(top,interval.Left,interval.Right);}
             var band=floats.FindLineBand(top,height,required);return new LineSpace(band.Top,band.Interval.Left,band.Interval.Right);
@@ -23,11 +23,11 @@ public static class InlineFormatting
     {
         if(!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0)throw new ArgumentException("Invalid inline bounds or spacing.");
         var ids=new HashSet<string>(StringComparer.Ordinal);foreach(var f in fragments){if(string.IsNullOrWhiteSpace(f.Id)||!ids.Add(f.Id))throw new ArgumentException("Fragment IDs must be nonempty and unique.");if(!double.IsFinite(f.Size.Width)||!double.IsFinite(f.Size.Height)||f.Size.Width<0||f.Size.Height<0||!double.IsFinite(f.TrailingHang)||f.TrailingHang<0||f.TrailingHang>f.Size.Width||f.Baseline is double b&&(!double.IsFinite(b)||b<0||b>f.Size.Height))throw new ArgumentException($"Invalid fragment: {f.Id}");}
-        var flow=new TextLineScaffold("InlineFormatting",gap,lineGap);var boxes=flow.LayoutFragments(bounds,fragments.Select(f=>new TextFragment(f.Size,f.Baseline)).ToArray());var resolved=flow.Scaffold.Resolve(bounds);var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var registry=new ElementRegistry();
+        var flow=new TextLineScaffold("InlineFormatting",gap,lineGap);var boxes=flow.LayoutFragments(bounds,fragments.Select(f=>new TextFragment(f.Size,f.Baseline,f.BreakAfter)).ToArray());var resolved=flow.Scaffold.Resolve(bounds);var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var registry=new ElementRegistry();
         for(var i=0;i<fragments.Count;i++){var rect=boxes[i].Layout(bounds);output.Add(fragments[i].Id,rect);registry.RegisterBox(fragments[i].Id,rect,baselineOffset:fragments[i].Baseline);}
         registry.EmitInto(flow.Scaffold,new Point(bounds.X,bounds.Y));var lines=new List<InlineLine>();
-        var groups=new List<List<string>>();double width=0;
-        foreach(var fragment in fragments){if(groups.Count==0||groups[^1].Count>0&&width+gap+fragment.Size.Width-fragment.TrailingHang>bounds.Width){groups.Add([]);width=0;}if(groups[^1].Count>0)width+=gap;width+=fragment.Size.Width;groups[^1].Add(fragment.Id);}
+        var groups=new List<List<string>>();double width=0;bool breakBefore=false;
+        foreach(var fragment in fragments){if(groups.Count==0||groups[^1].Count>0&&(breakBefore||width+gap+fragment.Size.Width-fragment.TrailingHang>bounds.Width)){groups.Add([]);width=0;}if(groups[^1].Count>0)width+=gap;width+=fragment.Size.Width;groups[^1].Add(fragment.Id);breakBefore=fragment.BreakAfter;}
         for(var i=0;i<groups.Count;i++){var top=resolved.Horizontal[$"line{i}.top"];var bottom=resolved.Horizontal[$"line{i}.bottom"];var left=resolved.Vertical[$"line{i}.left"];var right=resolved.Vertical[$"line{i}.right"];lines.Add(new(i,new Rect(left,top,right-left,bottom-top),resolved.Horizontal[$"line{i}.baseline"],groups[i].ToArray()));}
         return new(output,lines,flow.Scaffold,flow.ContentHeight);
     }

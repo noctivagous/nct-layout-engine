@@ -6,7 +6,30 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null);
+
+/// <summary>The form-control families the control host contract covers.
+/// The list grows by family; every kind travels the one host path —
+/// classification here, intrinsic measurement by the host, then layout
+/// box, painting, hit testing, focus and accessibility on the host
+/// side, keyed by source node id.</summary>
+public enum ControlKind { TextInput, Button }
+
+/// <summary>Host-measured intrinsic size of a form control, with the
+/// same semantics as a replaced element's intrinsic size: it is the
+/// content-box size CSS sizing starts from (padding and border add
+/// on top, as they do for images).</summary>
+public readonly record struct ControlMetrics(double Width, double Height);
+
+/// <summary>The control host contract, engine side: box generation
+/// classifies control elements (tag + type attribute) and asks the
+/// host for their intrinsic size at the element's resolved font. The
+/// host owns everything stateful about controls — current value,
+/// focus, painting, editing, activation, accessibility records.</summary>
+public interface IControlInfoProvider
+{
+    ControlMetrics? GetControlMetrics(string sourceNodeId, ControlKind kind, double fontSize, FontFace face);
+}
 
 /// <summary>Host-supplied intrinsic sizes for replaced elements, keyed by source node id.
 /// The engine never fetches anything; the host resolves and decodes.</summary>
@@ -30,7 +53,7 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// </summary>
 public static class BoxGeneration
 {
-    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null)
+    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(styles);
         var tree = new TreeDocument<BoxData>();
@@ -60,7 +83,47 @@ public static class BoxGeneration
         }
         static bool IsBlockLevel(BoxKind kind) => kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table;
 
-        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null)
+        // The element's resolved font for the control provider: font-size
+        // resolves like layout's (em and % against the parent, rem
+        // against 16; vw/vh resolve against 0 — box generation has no
+        // viewport, and control metrics tolerate the approximation),
+        // the face comes from the element's computed style directly
+        // (font properties are inherited by the cascade).
+        double ResolveFontSize(BrowserDocument.Node node, double parent)
+        {
+            if (!styles.TryGetValue(node.Id, out var style) || style.Get("font-size") is not { } raw) return parent;
+            try { return CssLength.Parse(raw).Resolve(new(parent, 16, parent, 0, 0)) ?? parent; }
+            catch (FormatException) { return parent; }
+        }
+        FontFace FaceOf(BrowserDocument.Node node)
+        {
+            if (!styles.TryGetValue(node.Id, out var style)) return FontFace.Default;
+            int weight = style.Get("font-weight") switch
+            {
+                "normal" => 400, "bold" => 700,
+                { } w when int.TryParse(w, out var n) => Math.Clamp(n, 1, 1000),
+                _ => 400,
+            };
+            bool italic = style.Get("font-style") is "italic" or "oblique";
+            return new FontFace(style.Get("font-family"), weight, italic);
+        }
+        ControlKind? ClassifyControl(BrowserDocument.Node source)
+        {
+            if (controls is null) return null;
+            if (string.Equals(source.Name, "button", StringComparison.OrdinalIgnoreCase)) return ControlKind.Button;
+            if (!string.Equals(source.Name, "input", StringComparison.OrdinalIgnoreCase)) return null;
+            var type = (source.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
+            return type switch
+            {
+                "button" or "submit" or "reset" => ControlKind.Button,
+                // Later families (checkbox, radio, ...) and non-rendered
+                // types are not controls yet: they keep ordinary boxes.
+                "checkbox" or "radio" or "file" or "image" or "hidden" or "range" or "color" or "date" or "time" or "datetime-local" or "month" or "week" => null,
+                _ => ControlKind.TextInput,
+            };
+        }
+
+        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16)
         {
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
@@ -112,15 +175,26 @@ public static class BoxGeneration
                     if (source.GetAttribute("height") is { } ah && double.TryParse(ah, out var ahv) && ahv > 0) replacedHeight = ahv;
                 }
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir));
+            // Form controls: classified by tag + type, sized by the host
+            // through the control contract, laid out as replaced boxes.
+            // Their content (a button's label) makes no child boxes — the
+            // host paints it from the DOM, as with <svg>.
+            var control = ClassifyControl(source);
+            if (control is { } controlKind)
+            {
+                if (display == "inline") kind = BoxKind.InlineBlock;
+                if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
+                { replacedWidth = metrics.Width; replacedHeight = metrics.Height; }
+            }
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(KindFor(DisplayOf(c), c.Name ?? "?")));
-            if (!isSvg)
+            if (!isSvg && control is null)
             foreach (var child in children)
             {
                 if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
-                var childBox = Build(child, kind, dir);
+                var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize));
                 if (childBox is not null) tree.Move(childBox, box);
             }
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);

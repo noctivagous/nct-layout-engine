@@ -5,7 +5,7 @@ namespace Nct.Layout;
 /// space) that may hang past the line's end: it does not count when deciding
 /// whether the item fits as the line's last item, but counts in full when
 /// another item follows it on the same line.</summary>
-public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0);
+public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
 public sealed record LineBuildResult(IReadOnlyDictionary<string, Rect> Boxes, IReadOnlyList<BuiltLine> Lines, Scaffold Guidelines, double ContentHeight);
@@ -40,6 +40,7 @@ public static class LineBuilder
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
                 if(members.Count>0&&nextWidth-f.TrailingHang>Math.Max(0,candidateRight-candidateLeft))break;
                 left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;members.Add(f);index++;
+                if(f.BreakAfter)break;
             }
             var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;
             foreach(var f in members){var rect=new Rect(x,lineBaseline-(f.Baseline??f.Size.Height/2),f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
