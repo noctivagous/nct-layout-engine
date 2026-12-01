@@ -27,6 +27,8 @@ public sealed class BrowserDocument
         public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
         public bool IsConnected=>owner.IsConnected(this);
         public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:null;}
+        // Snapshot for serialization (innerHTML). Order is the dictionary's, not a document-order contract.
+        public IReadOnlyList<KeyValuePair<string,string>> Attributes=>owner.Get(this).Value.Attributes.ToArray();
     }
     private readonly TreeDocument<Data> tree=new();
     private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
