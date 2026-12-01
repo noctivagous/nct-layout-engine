@@ -48,6 +48,33 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
     };
 }
 
+/// <summary>Resolves a font-size value to pixels: a length (em/% against
+/// the parent size, root 16) or a keyword. The absolute keywords use the
+/// browser table anchored at medium = 16px; smaller/larger step relative
+/// to the parent by the 1.2 factor browsers apply off the table. Returns
+/// null for a value that does not resolve, leaving the caller to inherit.</summary>
+public static class CssFontSize
+{
+    public static double? Resolve(string raw, double parentPx, double viewportWidth, double viewportHeight)
+    {
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "xx-small": return 9;
+            case "x-small": return 10;
+            case "small": return 13;
+            case "medium": return 16;
+            case "large": return 18;
+            case "x-large": return 24;
+            case "xx-large": return 32;
+            case "xxx-large": return 48;
+            case "smaller": return parentPx / 1.2;
+            case "larger": return parentPx * 1.2;
+        }
+        try { return CssLength.Parse(raw).Resolve(new(parentPx, 16, parentPx, viewportWidth, viewportHeight)); }
+        catch (FormatException) { return null; }
+    }
+}
+
 /// <summary>Four edge values in CSS order: top, right, bottom, left.</summary>
 public readonly record struct CssEdges<T>(T Top, T Right, T Bottom, T Left)
 {

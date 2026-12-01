@@ -11,7 +11,7 @@ public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox
 /// character offset within its source text node and BidiLevel its resolved embedding level, so the mapping
 /// back to the logical-order document is preserved for debugging, selection and hit testing. GlyphOffsetX
 /// is where the glyphs start inside Rect (an RTL word's trailing space sits at its left edge).</summary>
-public sealed record LayoutLineFragment(string? SourceNodeId, string Text, Rect Rect, double FontSize, string? FontFamily, int FontWeight, bool FontItalic, int SourceOffset = -1, int BidiLevel = 0, double GlyphOffsetX = 0);
+public sealed record LayoutLineFragment(string? SourceNodeId, string Text, Rect Rect, double FontSize, string? FontFamily, int FontWeight, bool FontItalic, int SourceOffset = -1, int BidiLevel = 0, double GlyphOffsetX = 0, double TrailingHang = 0);
 
 /// <summary>One line of a text run: final content bounds (the union of its word
 /// fragments), the baseline, the available interval the line was broken
@@ -208,8 +208,7 @@ public static class DocumentLayout
         {
             var raw = style?.Get("font-size");
             if (raw is null) return parentFontSize;
-            try { return CssLength.Parse(raw).Resolve(new(parentFontSize, 16, parentFontSize, viewportWidth, viewportHeight)) ?? parentFontSize; }
-            catch (FormatException) { return parentFontSize; }
+            return CssFontSize.Resolve(raw, parentFontSize, viewportWidth, viewportHeight) ?? parentFontSize;
         }
 
         /// <summary>The face a style specifies, over the inherited face. Font
@@ -1182,23 +1181,51 @@ public static class DocumentLayout
             // The strut a forced break contributes to the line it ends:
             // the break's own line-height when it has one (a number or a
             // length; line-height: 0 leaves a zero-height line), else the
-            // font's natural line height. The baseline scales with the
-            // height, so the break aligns with the line's text instead of
-            // adding a phantom descent below it.
-            (double Height, double Baseline) Strut(ComputedStyle? style, double fontSize, FontFace face)
+            // font's natural line height. Its baseline follows the same
+            // half-leading model as the text items (see StrutFrom), so
+            // the break aligns with the line's text instead of adding a
+            // phantom descent below it.
+            (double Height, double Baseline) StrutFrom(string? lh, double fontSize, FontFace face)
             {
                 var natural = measurer.Measure(" ", fontSize, face);
                 double height = natural.Size.Height;
-                var lh = style?.Get("line-height");
                 if (lh is not null && lh != "normal")
                 {
                     if (double.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var factor)) height = Math.Max(0, factor * fontSize);
                     else try { if (CssLength.Parse(lh).Resolve(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v) height = Math.Max(0, v); } catch (FormatException) { }
                 }
-                double baseline = natural.Size.Height > 0 ? natural.Baseline * height / natural.Size.Height : height / 2;
+                // The baseline sits at ascent plus half the leading,
+                // the leading being the used height minus the font's
+                // natural height: the CSS line-box model, which splits
+                // the leading evenly above and below the content —
+                // under line-height: normal that is the bare ascent.
+                // Clamped into the box: an extremely tight line-height
+                // would put the half-leading baseline outside a
+                // zero-height box, which the line builder's item
+                // contract forbids.
+                double baseline = Math.Clamp(natural.Baseline + (height - natural.Size.Height) / 2, 0, height);
                 return (height, baseline);
             }
-            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace, string? inheritedWs, string? inheritedWb, string? inheritedLb)
+            // line-height's computed value is what inherits: a length
+            // or a percentage resolves against the font size in force
+            // where it is specified, and children inherit the resulting
+            // length; a bare number inherits as the number, to be
+            // multiplied by each child's own font size (CSS 2.1
+            // §10.8.1). The cascade passes declared strings down, so
+            // the computation happens at this hand-off instead.
+            string? InheritableLh(string? lh, double fontSize, FontFace face)
+            {
+                if (lh is null || lh == "normal") return lh;
+                if (double.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)) return lh;
+                try
+                {
+                    if (CssLength.Parse(lh).Resolve(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v)
+                        return v.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                }
+                catch (FormatException) { }
+                return lh;
+            }
+            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace, string? inheritedWs, string? inheritedWb, string? inheritedLb, string? inheritedLh)
             {
                 var nodeStyle = StyleOf(node);
                 var nodeFontSize = FontSize(nodeStyle, inheritedFontSize);
@@ -1207,6 +1234,10 @@ public static class DocumentLayout
                 var nodeWs = nodeStyle?.Get("white-space") ?? inheritedWs;
                 var nodeWb = nodeStyle?.Get("word-break") ?? inheritedWb;
                 var nodeLb = nodeStyle?.Get("line-break") ?? inheritedLb;
+                // line-height inherits like the other text properties,
+                // but a text node has no style of its own: the value in
+                // force is its parent element's, passed down the walk.
+                var nodeLh = nodeStyle?.Get("line-height") ?? inheritedLh;
                 if (node.Value.Text is { } text)
                 {
                     // Whitespace and line-breaking behaviour for this
@@ -1214,14 +1245,30 @@ public static class DocumentLayout
                     // resolved at Collect entry, decide the mode.
                     static bool IsWs(char c) => c is ' ' or '\t' or '\r' or '\n' or '\f';
                     bool perChar = nodeWb == "break-all" || nodeLb == "anywhere";
+                    // The run's used line-height, applied to every text
+                    // fragment this node contributes: an inline box's
+                    // height is its line-height, not the font's natural
+                    // height (CSS 2.1 §10.8) — with line-height under
+                    // the natural metrics the glyphs overflow the line
+                    // box instead of stretching it (CJK faces at
+                    // line-height: 1 are the visible case). The baseline
+                    // follows the half-leading model (see StrutFrom):
+                    // ascent plus half of (used height − natural
+                    // height), clamped into the box.
+                    var runStrut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
+                    (double Height, double? Baseline) ApplyLineHeight(Size size, double? baseline) =>
+                        size.Height > 0 && baseline is { } b
+                            ? (runStrut.Height, Math.Clamp(b + (runStrut.Height - size.Height) / 2, 0, runStrut.Height))
+                            : (size.Height, baseline);
                     int nodeBase = runText.Length;
                     runText.Append(text);
                     int segmentIndex = 0;
                     void Emit(string piece, int sourceOffset)
                     {
                         var measured = measurer.Measure(piece, nodeFontSize, nodeFace);
+                        var (emitH, emitB) = ApplyLineHeight(measured.Size, measured.Baseline);
                         var id = $"{node.Id}#{segmentIndex++}";
-                        inlineFragments.Add(new(id, measured.Size, measured.Baseline));
+                        inlineFragments.Add(new(id, new Size(measured.Size.Width, emitH), emitB));
                         words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + sourceOffset, sourceOffset);
                         NoteFragment(id, 0, piece.Length);
                         lastSegmentId = id;
@@ -1251,18 +1298,30 @@ public static class DocumentLayout
                             {
                                 bool last = j == segments.Length - 1;
                                 var m = measurer.Measure(last && lastCarriesSpace ? segments[j] + " " : segments[j], nodeFontSize, nodeFace);
-                                result.Add((segments[j], m.Size, m.Baseline, last && lastCarriesSpace ? spaceAdvance : 0));
+                                var (segH, segB) = ApplyLineHeight(m.Size, m.Baseline);
+                                double hang = last && lastCarriesSpace ? spaceAdvance : 0;
+                                // An ideographic space hangs at a line
+                                // end like any other space (CSS Text 3
+                                // phase II): its whole advance is hang, so
+                                // it paints past the line's accounted
+                                // width instead of counting into it.
+                                if (segments[j] == "　" && nodeWs != "break-spaces")
+                                    hang = m.Size.Width - (last && lastCarriesSpace ? spaceAdvance : 0);
+                                result.Add((segments[j], new Size(m.Size.Width, segH), segB, hang));
                             }
                             return result;
                         }
                         var whole = measurer.Measure(lastCarriesSpace ? word + " " : word, nodeFontSize, nodeFace);
+                        var (wholeH, wholeB) = ApplyLineHeight(whole.Size, whole.Baseline);
                         double prev = 0;
                         for (int k = 0; k < word.Length; k++)
                         {
                             int len = char.IsHighSurrogate(word[k]) && k + 1 < word.Length ? 2 : 1;
                             bool lastPiece = k + len >= word.Length;
                             double upto = lastPiece ? whole.Size.Width : measurer.Measure(word[..(k + len)], nodeFontSize, nodeFace).Size.Width;
-                            result.Add((word.Substring(k, len), new Size(upto - prev, whole.Size.Height), whole.Baseline, lastPiece && lastCarriesSpace ? spaceAdvance : 0));
+                            double pieceHang = lastPiece && lastCarriesSpace ? spaceAdvance : 0;
+                            if (word.Substring(k, len) == "　" && nodeWs != "break-spaces") pieceHang = upto - prev;
+                            result.Add((word.Substring(k, len), new Size(upto - prev, wholeH), wholeB, pieceHang));
                             prev = upto;
                             k += len - 1;
                         }
@@ -1318,8 +1377,9 @@ public static class DocumentLayout
                             if (c is ' ' or '\t')
                             {
                                 var m = measurer.Measure(c.ToString(), nodeFontSize, nodeFace);
+                                var (spaceH, spaceB) = ApplyLineHeight(m.Size, m.Baseline);
                                 var id = $"{node.Id}#{segmentIndex++}";
-                                inlineFragments.Add(new(id, m.Size, m.Baseline, nodeWs == "pre-wrap" ? m.Size.Width : 0));
+                                inlineFragments.Add(new(id, new Size(m.Size.Width, spaceH), spaceB, nodeWs == "pre-wrap" ? m.Size.Width : 0));
                                 words[id] = (node, c.ToString(), nodeFontSize, nodeColor, nodeFace, nodeBase + i, i);
                                 NoteFragment(id, 0, 1);
                                 lastSegmentId = id;
@@ -1380,8 +1440,15 @@ public static class DocumentLayout
                                 NoteFragment(lastSegmentId, prev.Text.Length, piece.Length);
                                 var mergedText = prev.Text + piece;
                                 var m = measurer.Measure(partEnd ? mergedText + " " : mergedText, prev.FontSize, prev.Face);
+                                var (mergedH, mergedB) = ApplyLineHeight(m.Size, m.Baseline);
                                 double mHang = partEnd ? measurer.Measure(" ", prev.FontSize, prev.Face).Size.Width : 0;
-                                inlineFragments[^1] = new(lastSegmentId, m.Size, m.Baseline, mHang);
+                                // A merged segment ending in an ideographic
+                                // space hangs by that space's advance, the
+                                // same rule MeasurePieces applies to its
+                                // own pieces.
+                                if (mergedText.EndsWith('　') && nodeWs != "break-spaces")
+                                    mHang = measurer.Measure("　", prev.FontSize, prev.Face).Size.Width;
+                                inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang);
                                 words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
                             }
                             else
@@ -1409,7 +1476,7 @@ public static class DocumentLayout
                     // line-height context, so the line it ends — even an
                     // otherwise empty one — takes that height.
                     lastSegmentOpen = false;
-                    var strut = Strut(nodeStyle, nodeFontSize, nodeFace);
+                    var strut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
                     inlineFragments.Add(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true));
                     breakNodes[node.Id] = node;
                     return;
@@ -1430,10 +1497,10 @@ public static class DocumentLayout
                 }
                 bool track = node.Value.Kind == BoxKind.Inline && node.Value.SourceNodeId is not null && node.Value.Text is null;
                 if (track) { inlineElements[node.Id] = (node, []); openElements.Add(node.Id); }
-                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb);
+                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace));
                 if (track) openElements.Remove(node.Id);
             }
-            foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak);
+            foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak, InheritableLh(lineHeight, fontSize, face ?? FontFace.Default));
             if (inlineFragments.Count == 0) return ([], 0, []);
             // Bidirectional resolution for the whole run: the document
             // stays in logical order; the levels arrange each line's items
@@ -1520,10 +1587,14 @@ public static class DocumentLayout
                 }
             }
             // line-height and text-align belong to the containing block's
-            // lines: a specified line-height stretches each line box (v1
-            // never shrinks one below its natural height), and center/right
-            // shift each line's content within its segment — the full run
-            // width, or the float interval when floats shape the line.
+            // lines. Text items already carry the used line-height (see
+            // ApplyLineHeight in Collect), so a specified line-height
+            // sizes text lines directly, above or below the natural
+            // height; this pass adds the block strut's participation
+            // (below) and stretches lines sized by non-text items.
+            // center/right shift each line's content within its
+            // segment — the full run width, or the float interval when
+            // floats shape the line.
             double specifiedLineHeight = 0;
             if (lineHeight is not null && lineHeight != "normal")
             {
@@ -1531,11 +1602,28 @@ public static class DocumentLayout
                 else { try { specifiedLineHeight = CssLength.Parse(lineHeight).Resolve(new CssLengthContext(fontSize, 16, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
             }
             var shifts = new Dictionary<string, (double Dx, double Dy)>(StringComparer.Ordinal);
+            // Every line box also contains the block's strut: a
+            // zero-width item in the block's own font and line-height
+            // (CSS 2.1 §10.8). The line must reach at least the
+            // strut's ascent above its baseline and its descent below
+            // it, even when the line's real content is entirely in a
+            // smaller or larger font; growth above the baseline shifts
+            // the line's fragments down, growth below extends the run.
+            var blockStrut = StrutFrom(lineHeight, fontSize, face ?? FontFace.Default);
             double extraY = 0;
             foreach (var line in layout.Lines)
             {
-                double dy = extraY;
-                extraY += Math.Max(0, specifiedLineHeight - line.Bounds.Height);
+                double lineAscent = line.Baseline - line.Bounds.Y;
+                // The strut participates in lines that carry text: a
+                // line holding only replaced content or a forced break
+                // is sized by that content (and the specified
+                // line-height stretch below), not by the block's font.
+                bool hasWord = line.Fragments.Any(id => words.ContainsKey(id));
+                double targetAscent = hasWord ? Math.Max(lineAscent, blockStrut.Baseline) : lineAscent;
+                double targetDescent = Math.Max(line.Bounds.Height - lineAscent, hasWord ? blockStrut.Height - blockStrut.Baseline : 0);
+                if (specifiedLineHeight > 0) targetDescent = Math.Max(targetDescent, specifiedLineHeight - targetAscent);
+                double dy = extraY + (targetAscent - lineAscent);
+                extraY += (targetAscent - lineAscent) + (targetDescent - (line.Bounds.Height - lineAscent));
                 double dx = 0;
                 // text-align start/end resolve against the paragraph
                 // direction; the rest are physical.
@@ -1562,6 +1650,23 @@ public static class DocumentLayout
                     dx = align == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
                 }
                 if (dx != 0 || dy != 0) foreach (var id in line.Fragments) shifts[id] = (dx, dy);
+            }
+            // Fragment rects are the text's natural box sitting on the
+            // line's baseline — the geometry browsers report for text
+            // ranges and inline elements, and what backgrounds and hit
+            // tests should see. The items' line-height-adjusted heights
+            // exist only to size the line box (above); a word under a
+            // tight line-height overflows its line box instead of
+            // shrinking, and under a loose one it does not stretch.
+            foreach (var line in layout.Lines)
+            {
+                foreach (var id in line.Fragments)
+                {
+                    if (!words.TryGetValue(id, out var w)) continue;
+                    var nat = measurer.Measure(w.Text, w.FontSize, w.Face);
+                    var rect = positions[id];
+                    positions[id] = new Rect(rect.X, line.Baseline - nat.Baseline, rect.Width, nat.Size.Height);
+                }
             }
             Rect Placed(string id)
             {
@@ -1643,13 +1748,28 @@ public static class DocumentLayout
                 // placed left to right); SourceOffset on each preserves the
                 // mapping back to the logical-order source.
                 var orderedIds = visualOrders.TryGetValue(line.Index, out var visual) ? visual : line.Fragments;
-                foreach (var id in orderedIds)
+                // The line's accounted extent excludes the hanging part
+                // of its edge fragments: a trailing space (or ideographic
+                // space) paints past the line's right edge in LTR (left
+                // edge in RTL) without counting into the line's width —
+                // the same accounting the line breaker used.
+                // The edge fragments for hang purposes are the first and
+                // last WORD fragments — the raw item list can end with a
+                // break item, which carries no hang and is not a word.
+                string? firstWordId = orderedIds.FirstOrDefault(id => words.ContainsKey(id));
+                string? lastWordId = orderedIds.LastOrDefault(id => words.ContainsKey(id));
+                bool rtlLine = bidiResult is not null && firstWordId is not null && LevelOf(words[firstWordId].RunOffset) % 2 == 1;
+                for (int vi = 0; vi < orderedIds.Count; vi++)
                 {
+                    var id = orderedIds[vi];
                     if (!words.TryGetValue(id, out var w)) continue;
                     var rect = Placed(id);
-                    lineFragments.Add(new(w.Box.Value.SourceNodeId, w.Text, rect, w.FontSize, w.Face.Family, w.Face.Weight, w.Face.Italic, w.SourceOffset, bidiResult is not null ? LevelOf(w.RunOffset) : 0, GlyphOffsetOf(id)));
-                    left = Math.Min(left, rect.X); top = Math.Min(top, rect.Y);
-                    right = Math.Max(right, rect.X + rect.Width); bottom = Math.Max(bottom, rect.Y + rect.Height);
+                    double hang = hangOf.TryGetValue(id, out var hh) ? hh : 0;
+                    lineFragments.Add(new(w.Box.Value.SourceNodeId, w.Text, rect, w.FontSize, w.Face.Family, w.Face.Weight, w.Face.Italic, w.SourceOffset, bidiResult is not null ? LevelOf(w.RunOffset) : 0, GlyphOffsetOf(id), hang));
+                    double accLeft = rect.X + (rtlLine && id == firstWordId ? hang : 0);
+                    double accRight = rect.X + rect.Width - (!rtlLine && id == lastWordId ? hang : 0);
+                    left = Math.Min(left, accLeft); top = Math.Min(top, rect.Y);
+                    right = Math.Max(right, accRight); bottom = Math.Max(bottom, rect.Y + rect.Height);
                 }
                 if (lineFragments.Count == 0) continue;
                 double segLeft = absX, segRight = absX + width;

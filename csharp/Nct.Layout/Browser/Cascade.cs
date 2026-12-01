@@ -179,6 +179,7 @@ public static class Cascade
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
         var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+        var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
         {
@@ -312,6 +313,31 @@ public static class Cascade
                 values[property] = value;
             }
             foreach (var (key, value) in customs) values[key] = value;
+            // line-height is the one property whose computed value is
+            // not its declared value: a length or percentage computes
+            // to an absolute length against the element's own font
+            // size, and that length is what children inherit; a bare
+            // number computes to the number itself and inherits as
+            // the number (CSS 2.1 §10.8.1). The cascade otherwise
+            // passes declared strings down, so compute it here, where
+            // the element's font size first becomes known — font
+            // sizes resolve down this preorder walk exactly as layout
+            // resolves them (em/% against the parent, root 16).
+            double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfs) ? pfs : 16;
+            double fontPx = parentFontPx;
+            if (values.TryGetValue("font-size", out var fontRaw))
+                fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
+            fontSizePx[element.Id] = fontPx;
+            if (values.TryGetValue("line-height", out var lhRaw) && lhRaw != "normal"
+                && !double.TryParse(lhRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+            {
+                try
+                {
+                    if (CssLength.Parse(lhRaw).Resolve(new(fontPx, 16, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
+                        values["line-height"] = lhPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                }
+                catch (FormatException) { }
+            }
             result.Add(element.Id, new(values));
         }
         return result;
