@@ -11,10 +11,11 @@ public sealed record LayoutLineFragment(string? SourceNodeId, string Text, Rect 
 
 /// <summary>One line of a text run: final content bounds (the union of its word
 /// fragments), the baseline, the available interval the line was broken
-/// against, and its word fragments in order. Recorded for block-flow runs;
-/// text inside flex/grid/table items and inline-blocks is not recorded in
-/// v1. The block that owns the run is identified by BlockSourceNodeId when
-/// the run sits directly in block flow.</summary>
+/// against, and its word fragments in order. Recorded for block-flow runs,
+/// including runs inside positioned subtrees; text inside flex/grid/table
+/// items and inline-blocks is not recorded in v1. The block that owns the
+/// run is identified by BlockSourceNodeId when the run sits directly in
+/// block flow.</summary>
 public sealed record LayoutLine(string? BlockSourceNodeId, int Index, Rect Bounds, double Baseline, double AvailableLeft, double AvailableRight, IReadOnlyList<LayoutLineFragment> Fragments)
 {
     /// <summary>The line's words joined by single spaces (an approximation for scripts whose words are not space-separated).</summary>
@@ -83,7 +84,9 @@ public static class DocumentLayout
             lines = [.. lines.Select(l => Engine.TranslateLine(l, laid.OffsetX, laid.OffsetY))];
         }
         var initial = new Rect(0, 0, viewportWidth, laid.BorderBox.Y + laid.BorderBox.Height);
-        fragments = [.. fragments, .. engine.ResolvePositioned(scope, initial, initial: true)];
+        var (positionedFragments, positionedLines) = engine.ResolvePositioned(scope, initial, initial: true);
+        fragments = [.. fragments, .. positionedFragments];
+        lines = [.. lines, .. positionedLines];
         return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines };
     }
 
@@ -420,9 +423,10 @@ public static class DocumentLayout
 
         // ----- positioned resolution -----
 
-        internal List<Fragment> ResolvePositioned(PositionedScope scope, Rect containingBlock, bool initial)
+        internal (List<Fragment> Fragments, List<LayoutLine> Lines) ResolvePositioned(PositionedScope scope, Rect containingBlock, bool initial)
         {
             var fragments = new List<Fragment>();
+            var lines = new List<LayoutLine>();
             // Snapshot each pass: laying out a positioned box can bubble fixed
             // descendants into this same scope. Non-initial scopes resolve one pass
             // and leave fixed boxes in the scope for the caller to bubble upward;
@@ -452,10 +456,12 @@ public static class DocumentLayout
                     [new(pending.Node.Id, laid.BorderBox.Width, laid.BorderBox.Height, left, right, top, bottom)]).Boxes[pending.Node.Id];
                 double finalX = left is null && right is null ? pending.StaticX : placed.X + margin.Left;
                 double finalY = top is null && bottom is null ? pending.StaticY : placed.Y + margin.Top;
-                fragments.AddRange(Translate(laid.Fragments, finalX - laid.BorderBox.X, finalY - laid.BorderBox.Y));
+                double dx = finalX - laid.BorderBox.X, dy = finalY - laid.BorderBox.Y;
+                fragments.AddRange(Translate(laid.Fragments, dx, dy));
+                lines.AddRange(laid.Lines.Select(l => TranslateLine(l, dx, dy)));
                 }
             }
-            return fragments;
+            return (fragments, lines);
         }
 
         // ----- box layout -----
@@ -578,7 +584,9 @@ public static class DocumentLayout
             {
                 var paddingBox = new Rect(borderX + border.Left, borderY + border.Top,
                     contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom);
-                fragments.AddRange(ResolvePositioned(childScope, paddingBox, initial: false));
+                var (scopedFragments, scopedLines) = ResolvePositioned(childScope, paddingBox, initial: false);
+                fragments.AddRange(scopedFragments);
+                childLines = [.. childLines, .. scopedLines];
                 scope.Items.AddRange(childScope.Items); // fixed boxes bubble to the initial containing block
                 childScope.Items.Clear();
             }
