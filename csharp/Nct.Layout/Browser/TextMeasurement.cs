@@ -1,7 +1,15 @@
 namespace Nct.Layout.Browser;
 
-/// <summary>A host-shaped text run measurement: advance size plus the baseline offset from the run's top.</summary>
-public readonly record struct TextMeasure(Size Size, double Baseline);
+/// <summary>A host-shaped text run measurement: advance size plus the baseline offset from the run's top.
+/// ContentHeight, when the host supplies it, is the font's ascent+descent
+/// box (no line gap): the rect reported for a text fragment, where Size
+/// carries the full natural line height (ascent+descent+gap) used to size
+/// line boxes.</summary>
+public readonly record struct TextMeasure(Size Size, double Baseline, double ContentHeight = 0)
+{
+    /// <summary>The fragment rect height: ContentHeight when supplied, else the natural height.</summary>
+    public double FragmentHeight => ContentHeight > 0 ? ContentHeight : Size.Height;
+}
 
 /// <summary>
 /// The font a run of text is measured and painted with: the CSS font-family

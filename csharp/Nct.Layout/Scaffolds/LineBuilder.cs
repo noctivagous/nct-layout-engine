@@ -5,7 +5,15 @@ namespace Nct.Layout;
 /// space) that may hang past the line's end: it does not count when deciding
 /// whether the item fits as the line's last item, but counts in full when
 /// another item follows it on the same line.</summary>
-public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false);
+/// <summary>How an item aligns within its line box: on the shared baseline
+/// (the default), or against the line box's top/bottom edge (CSS
+/// vertical-align: top/bottom). Top/bottom items contribute their full
+/// height to the line height but do not enter the baseline ascent/descent
+/// maxima — the line height is the larger of the baseline stack and the
+/// tallest edge-aligned item.</summary>
+public enum LineAlign { Baseline, Top, Bottom }
+
+public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
 public sealed record LineBuildResult(IReadOnlyDictionary<string, Rect> Boxes, IReadOnlyList<BuiltLine> Lines, Scaffold Guidelines, double ContentHeight);
@@ -36,11 +44,16 @@ public static class LineBuilder
         while(index<items.Count)
         {
             var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
-            var members=new List<LineItem>();double width=0,ascent=0,descent=0,left=0,trailingRun=0;
+            var members=new List<LineItem>();double width=0,ascent=0,descent=0,edgeHeight=0,left=0,trailingRun=0;
             while(index<items.Count)
             {
-                var f=items[index];var baseline=f.Baseline??f.Size.Height/2;var nextAscent=Math.Max(ascent,baseline);var nextDescent=Math.Max(descent,f.Size.Height-baseline);
-                var available=Query(top,nextAscent+nextDescent,0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
+                var f=items[index];var baseline=f.Baseline??f.Size.Height/2;
+                // Edge-aligned items (vertical-align: top/bottom) do not
+                // enter the baseline stack; they raise the line height
+                // to at least their own height.
+                bool edge=f.Align!=LineAlign.Baseline;
+                var nextAscent=edge?ascent:Math.Max(ascent,baseline);var nextDescent=edge?descent:Math.Max(descent,f.Size.Height-baseline);var nextEdge=edge?Math.Max(edgeHeight,f.Size.Height):edgeHeight;
+                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
                 // The discount is the hang at the candidate's trailing
                 // edge: the candidate's own hang, extended by the run of
@@ -52,15 +65,15 @@ public static class LineBuilder
                 bool pureHang=f.Size.Width>0&&f.TrailingHang>=f.Size.Width;
                 double discount=f.TrailingHang+(pureHang?trailingRun:0);
                 if(members.Count>0&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft))break;
-                left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;members.Add(f);index++;
+                left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;edgeHeight=nextEdge;members.Add(f);index++;
                 trailingRun=f.TrailingHang+(pureHang?trailingRun:0);
                 if(f.BreakAfter)break;
             }
-            var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;
-            foreach(var f in members){var rect=new Rect(x,lineBaseline-(f.Baseline??f.Size.Height/2),f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
-            lines.Add(new(lineIndex,new Rect(left,top,width,ascent+descent),lineBaseline,members.Select(f=>f.Id).ToArray()));
-            scaffold.AddVertical($"line{lineIndex}.left",new(GuidelineUnit.Points,left-bounds.X)).AddVertical($"line{lineIndex}.right",new(GuidelineUnit.Points,left+width-bounds.X)).AddHorizontal($"line{lineIndex}.top",new(GuidelineUnit.Points,top-bounds.Y)).AddHorizontal($"line{lineIndex}.bottom",new(GuidelineUnit.Points,top+ascent+descent-bounds.Y)).AddHorizontal($"line{lineIndex}.baseline",new(GuidelineUnit.Points,lineBaseline-bounds.Y));
-            top+=ascent+descent+lineGap;
+            var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;double lineHeight=Math.Max(ascent+descent,edgeHeight);
+            foreach(var f in members){double itemY=f.Align switch{LineAlign.Top=>top,LineAlign.Bottom=>top+lineHeight-f.Size.Height,_=>lineBaseline-(f.Baseline??f.Size.Height/2)};var rect=new Rect(x,itemY,f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
+            lines.Add(new(lineIndex,new Rect(left,top,width,lineHeight),lineBaseline,members.Select(f=>f.Id).ToArray()));
+            scaffold.AddVertical($"line{lineIndex}.left",new(GuidelineUnit.Points,left-bounds.X)).AddVertical($"line{lineIndex}.right",new(GuidelineUnit.Points,left+width-bounds.X)).AddHorizontal($"line{lineIndex}.top",new(GuidelineUnit.Points,top-bounds.Y)).AddHorizontal($"line{lineIndex}.bottom",new(GuidelineUnit.Points,top+lineHeight-bounds.Y)).AddHorizontal($"line{lineIndex}.baseline",new(GuidelineUnit.Points,lineBaseline-bounds.Y));
+            top+=lineHeight+lineGap;
         }
         registry.EmitInto(scaffold,new Point(bounds.X,bounds.Y));return new(output,lines,scaffold,lines.Count==0?0:top-bounds.Y-lineGap);
     }

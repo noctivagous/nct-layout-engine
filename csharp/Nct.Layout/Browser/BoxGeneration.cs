@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null);
 
 /// <summary>The form-control families the control host contract covers.
 /// The list grows by family; every kind travels the one host path —
@@ -19,8 +19,11 @@ public enum ControlKind { TextInput, Button, Checkbox, Radio, TextArea, Select, 
 /// <summary>Host-measured intrinsic size of a form control, with the
 /// same semantics as a replaced element's intrinsic size: it is the
 /// content-box size CSS sizing starts from (padding and border add
-/// on top, as they do for images).</summary>
-public readonly record struct ControlMetrics(double Width, double Height);
+/// on top, as they do for images). Baseline, when the control has
+/// one, is the offset of its text baseline from its content-box top
+/// (a button aligns on its label's baseline, not its bottom edge);
+/// null means the bottom-edge fallback, as for replaced elements.</summary>
+public readonly record struct ControlMetrics(double Width, double Height, double? Baseline = null);
 
 /// <summary>The control host contract, engine side: box generation
 /// classifies control elements (tag + type attribute) and asks the
@@ -232,13 +235,14 @@ public static class BoxGeneration
             // Their content (a button's label) makes no child boxes — the
             // host paints it from the DOM, as with <svg>.
             var control = ClassifyControl(source);
+            double? controlBaseline = null;
             if (control is { } controlKind)
             {
                 if (display == "inline") kind = BoxKind.InlineBlock;
                 if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
-                { replacedWidth = metrics.Width; replacedHeight = metrics.Height; }
+                { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
