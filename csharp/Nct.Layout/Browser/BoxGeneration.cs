@@ -137,7 +137,7 @@ public static class BoxGeneration
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
             {
-                var textBox = tree.Add(NewId(), new(null, BoxKind.Inline, false, source.Text));
+                var textBox = tree.Add(NewId(), new(source.Id, BoxKind.Inline, false, source.Text));
                 all.Add(textBox); return textBox;
             }
             if (source.Kind != BrowserNodeKind.Element) return null;

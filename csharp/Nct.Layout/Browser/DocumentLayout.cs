@@ -1212,7 +1212,7 @@ public static class DocumentLayout
                     NoteFragment(node.Id);
                     return;
                 }
-                bool track = node.Value.Kind == BoxKind.Inline && node.Value.SourceNodeId is not null;
+                bool track = node.Value.Kind == BoxKind.Inline && node.Value.SourceNodeId is not null && node.Value.Text is null;
                 if (track) { inlineElements[node.Id] = (node, []); openElements.Add(node.Id); }
                 foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb);
                 if (track) openElements.Remove(node.Id);
