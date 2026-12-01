@@ -13,7 +13,7 @@ public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous 
 /// classification here, intrinsic measurement by the host, then layout
 /// box, painting, hit testing, focus and accessibility on the host
 /// side, keyed by source node id.</summary>
-public enum ControlKind { TextInput, Button }
+public enum ControlKind { TextInput, Button, Checkbox, Radio, TextArea, Select, Range, Color, File, ImageButton, Hidden }
 
 /// <summary>Host-measured intrinsic size of a form control, with the
 /// same semantics as a replaced element's intrinsic size: it is the
@@ -111,14 +111,23 @@ public static class BoxGeneration
         {
             if (controls is null) return null;
             if (string.Equals(source.Name, "button", StringComparison.OrdinalIgnoreCase)) return ControlKind.Button;
+            if (string.Equals(source.Name, "textarea", StringComparison.OrdinalIgnoreCase)) return ControlKind.TextArea;
+            if (string.Equals(source.Name, "select", StringComparison.OrdinalIgnoreCase)) return ControlKind.Select;
             if (!string.Equals(source.Name, "input", StringComparison.OrdinalIgnoreCase)) return null;
             var type = (source.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
             return type switch
             {
                 "button" or "submit" or "reset" => ControlKind.Button,
-                // Later families (checkbox, radio, ...) and non-rendered
-                // types are not controls yet: they keep ordinary boxes.
-                "checkbox" or "radio" or "file" or "image" or "hidden" or "range" or "color" or "date" or "time" or "datetime-local" or "month" or "week" => null,
+                "checkbox" => ControlKind.Checkbox,
+                "radio" => ControlKind.Radio,
+                "range" => ControlKind.Range,
+                "color" => ControlKind.Color,
+                "file" => ControlKind.File,
+                "image" => ControlKind.ImageButton,
+                "hidden" => ControlKind.Hidden,
+                // The date/time types are text-editable controls in
+                // this slice: they render, edit, validate and submit
+                // as text; calendar/clock picker UI is not modelled.
                 _ => ControlKind.TextInput,
             };
         }

@@ -102,6 +102,17 @@ public sealed class CssStylesheet
         // is not expanded by the cascade in this slice).
         sheet.Add("button", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676");
         sheet.Add("input", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676");
+        sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676");
+        sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676");
+        // Checkbox and radio draw their own box inside the content box;
+        // the generic input chrome would double-draw around it.
+        sheet.Add("input[type=checkbox]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=radio]", "background-color: transparent; border-width: 0px");
+        // Range, file and image inputs paint their own content too.
+        sheet.Add("input[type=range]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=file]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=image]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=hidden]", "background-color: transparent; border-width: 0px");
         // Chrome's UA block margins and heading sizes, so unstyled pages
         // stack the way every other browser stacks them.
         sheet.Add("p", "margin: 1em 0");
