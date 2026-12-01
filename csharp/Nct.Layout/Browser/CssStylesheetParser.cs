@@ -122,7 +122,7 @@ public static class CssStylesheetParser
             if (declaration.Length == 0) continue;
             int colon = declaration.IndexOf(':');
             if (colon < 1) { sheet.AddDiagnostic($"declaration dropped: '{FirstLine(declaration)}'"); continue; }
-            var property = declaration[..colon].Trim().ToLowerInvariant();
+            var property = CssStylesheet.NormalizeProperty(declaration[..colon].Trim());
             var value = declaration[(colon + 1)..].Trim();
             bool important = false;
             if (value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) { important = true; value = value[..^"!important".Length].Trim(); }

@@ -70,6 +70,9 @@ public sealed class CssStylesheet
     public IReadOnlyList<CssRule> Rules => rules.AsReadOnly();
     /// <summary>Non-fatal problems found while parsing this sheet's text (empty for built sheets).</summary>
     public IReadOnlyList<string> Diagnostics => diagnostics.AsReadOnly();
+    /// <summary>Property names are ASCII-lowercased, except custom properties
+    /// (--name), whose names are case-sensitive by specification.</summary>
+    internal static string NormalizeProperty(string property) => property.StartsWith("--", StringComparison.Ordinal) ? property : property.ToLowerInvariant();
     internal void AddDiagnostic(string diagnostic) => diagnostics.Add(diagnostic);
     internal void AddRule(CssRule rule) => rules.Add(rule);
     internal int NextOrder() => nextOrder++;
@@ -84,7 +87,7 @@ public sealed class CssStylesheet
         foreach (var part in source.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             int colon = part.IndexOf(':'); if (colon < 1) throw new FormatException($"Invalid declaration '{part}'.");
-            var property = part[..colon].Trim().ToLowerInvariant(); var value = part[(colon + 1)..].Trim(); bool important = false;
+            var property = NormalizeProperty(part[..colon].Trim()); var value = part[(colon + 1)..].Trim(); bool important = false;
             if (value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) { important = true; value = value[..^"!important".Length].Trim(); }
             if (property.Length == 0 || value.Length == 0) throw new FormatException($"Invalid declaration '{part}'.");
             result.Add(new(property, value, important));
@@ -145,7 +148,7 @@ public sealed class CssStylesheet
 public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values)
 {
     public IReadOnlyDictionary<string, string> Values => values;
-    public string? Get(string property) => values.TryGetValue(property.ToLowerInvariant(), out var value) ? value : null;
+    public string? Get(string property) => values.TryGetValue(CssStylesheet.NormalizeProperty(property), out var value) ? value : null;
 }
 
 /// <summary>
@@ -182,7 +185,7 @@ public static class Cascade
             int sequence = 0;
             void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order)
             {
-                var property = declaration.Property.ToLowerInvariant();
+                var property = CssStylesheet.NormalizeProperty(declaration.Property);
                 OfferValue(property, declaration.Value, tier, specificity, order);
                 // Shorthands also set their longhands at the same cascade
                 // position: background carries a color (or resets it to
@@ -222,14 +225,115 @@ public static class Cascade
                 for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i);
             }
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (initialValues is not null) foreach (var (property, value) in initialValues) values[property.ToLowerInvariant()] = value;
+            if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
             var parent = element.Parent;
             if (parent is not null && result.TryGetValue(parent.Id, out var parentStyle))
                 foreach (var property in InheritedProperties)
                     if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
-            foreach (var (property, winner) in winners) values[property] = winner.Value;
+            // Custom properties (--name) inherit by default and are resolved
+            // against the element's own environment (inherited values
+            // overlaid with its own declarations). A custom property whose
+            // value cannot be substituted — an undefined reference without
+            // a fallback, or a reference cycle — is invalid at
+            // computed-value time and behaves as unset: it inherits.
+            var customs = new Dictionary<string, string>(StringComparer.Ordinal);
+            ComputedStyle? parentComputed = parent is not null && result.TryGetValue(parent.Id, out var psFound) ? psFound : null;
+            if (parentComputed is not null)
+                foreach (var (key, value) in parentComputed.Values)
+                    if (key.StartsWith("--", StringComparison.Ordinal)) customs[key] = value;
+            var ownCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (property, winner) in winners)
+                if (property.StartsWith("--", StringComparison.Ordinal)) ownCustoms[property] = winner.Value;
+            var resolvedCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            string? ResolveCustom(string name, HashSet<string> visiting)
+            {
+                if (resolvedCustoms.TryGetValue(name, out var done)) return done;
+                if (!ownCustoms.TryGetValue(name, out var raw))
+                    return customs.TryGetValue(name, out var inheritedOnly) ? inheritedOnly : null;
+                if (!visiting.Add(name)) return null; // reference cycle
+                var substituted = SubstituteVars(raw, n => ResolveCustom(n, visiting));
+                visiting.Remove(name);
+                var resolved = substituted ?? (customs.TryGetValue(name, out var inh) ? inh : null);
+                if (resolved is not null) resolvedCustoms[name] = resolved;
+                return resolved;
+            }
+            foreach (var name in ownCustoms.Keys)
+            {
+                var resolved = ResolveCustom(name, new HashSet<string>(StringComparer.Ordinal));
+                if (resolved is not null) customs[name] = resolved; else customs.Remove(name);
+            }
+            // Ordinary properties: substitute var() references against the
+            // resolved custom properties. A value that cannot be
+            // substituted is invalid at computed-value time: the property
+            // is unset, leaving the inherited or initial value in place.
+            foreach (var (property, winner) in winners)
+            {
+                if (property.StartsWith("--", StringComparison.Ordinal)) continue;
+                var value = winner.Value;
+                if (value.Contains("var(", StringComparison.OrdinalIgnoreCase))
+                {
+                    var substituted = SubstituteVars(value, name => customs.TryGetValue(name, out var cv) ? cv : null);
+                    if (substituted is null) continue;
+                    value = substituted;
+                }
+                values[property] = value;
+            }
+            foreach (var (key, value) in customs) values[key] = value;
             result.Add(element.Id, new(values));
         }
         return result;
+    }
+
+    /// <summary>Substitutes var(--name) and var(--name, fallback) references.
+    /// Fallbacks may nest further var() references. Returns null when a
+    /// reference has no value and no fallback, or the syntax is malformed —
+    /// the CSS "invalid at computed-value time" outcome.</summary>
+    private static string? SubstituteVars(string value, Func<string, string?> lookup)
+    {
+        static bool IdentChar(char c) => char.IsLetterOrDigit(c) || c is '-' or '_' || c >= 0x80;
+        var builder = new System.Text.StringBuilder(value.Length);
+        int i = 0;
+        while (i < value.Length)
+        {
+            int at = value.IndexOf("var(", i, StringComparison.OrdinalIgnoreCase);
+            while (at > 0 && IdentChar(value[at - 1]))
+                at = value.IndexOf("var(", at + 1, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) { builder.Append(value, i, value.Length - i); break; }
+            builder.Append(value, i, at - i);
+            int j = at + 4;
+            while (j < value.Length && char.IsWhiteSpace(value[j])) j++;
+            int nameStart = j;
+            while (j < value.Length && IdentChar(value[j])) j++;
+            var name = value[nameStart..j];
+            if (!name.StartsWith("--", StringComparison.Ordinal) || name.Length < 3) return null;
+            while (j < value.Length && char.IsWhiteSpace(value[j])) j++;
+            string? fallback = null;
+            if (j < value.Length && value[j] == ',')
+            {
+                j++;
+                int depth = 1, fallbackStart = j;
+                while (j < value.Length && depth > 0)
+                {
+                    if (value[j] == '(') depth++;
+                    else if (value[j] == ')') { depth--; if (depth == 0) break; }
+                    j++;
+                }
+                if (depth != 0) return null;
+                fallback = value[fallbackStart..j].Trim();
+                j++; // past ')'
+            }
+            else if (j < value.Length && value[j] == ')') j++;
+            else return null;
+            var resolved = lookup(name);
+            if (resolved is null)
+            {
+                if (fallback is null) return null;
+                resolved = SubstituteVars(fallback, lookup);
+                if (resolved is null) return null;
+            }
+            builder.Append(resolved);
+            i = j;
+        }
+        return builder.ToString();
     }
 }
