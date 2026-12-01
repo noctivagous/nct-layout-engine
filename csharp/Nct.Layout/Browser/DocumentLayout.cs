@@ -1464,10 +1464,18 @@ public static class DocumentLayout
                             // font change (size, family, weight, style)
                             // breaks the run in browsers — each part is
                             // shaped with its own font and no kerning
-                            // crosses the seam.
+                            // crosses the seam. A color change or a
+                            // generated-content boundary (either side a
+                            // pseudo box's text) also breaks it: the
+                            // merged fragment paints with one color and
+                            // one identity.
+                            static string? PseudoKeyOf(TreeDocument<BoxData>.Node box) =>
+                                box.Value.SourceNodeId is { } sid && sid.Contains("::", StringComparison.Ordinal) ? sid : null;
                             bool sameShapingContext = lastSegmentId is not null
                                 && words[lastSegmentId].FontSize == nodeFontSize
                                 && words[lastSegmentId].Face == nodeFace
+                                && words[lastSegmentId].Color == nodeColor
+                                && PseudoKeyOf(words[lastSegmentId].Box) == PseudoKeyOf(node)
                                 && lastSegmentLh == (nodeLh == "normal" ? null : nodeLh);
                             if (!perChar && firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null && sameShapingContext)
                             {

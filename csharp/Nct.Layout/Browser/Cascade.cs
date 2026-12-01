@@ -173,18 +173,51 @@ public static class Cascade
 
     /// <summary>Cascade over several sheets with an explicit media context:
     /// rules inside @media blocks apply only when their condition matches.</summary>
-    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null)
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null) =>
+        ComputeCore(document, stylesheets, media, initialValues).Elements;
+
+    /// <summary>The cascade plus ::before/::after pseudo-element styles:
+    /// Pseudos is keyed by origin element id + "::before"/"::after" and
+    /// holds a computed style for every element a pseudo rule matches
+    /// (whether or not its content generates a box is box generation's
+    /// call). A pseudo style inherits from its origin element.</summary>
+    public static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeWithPseudos(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null) =>
+        ComputeCore(document, stylesheets, media, initialValues);
+
+    // Tiers: UA normal 0, author normal 1, inline normal 2, author
+    // important 3, inline important 4, UA important 5 (spec order).
+    private static int TierOf(CssOrigin origin, bool important) => (origin, important) switch
+    {
+        (CssOrigin.UserAgent, false) => 0,
+        (CssOrigin.Author, false) => 1,
+        (CssOrigin.Author, true) => 3,
+        (CssOrigin.UserAgent, true) => 5,
+        _ => 1
+    };
+
+    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
         var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
+        var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+        var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
-        // Descendants is preorder, so an element's parent is always computed before the element itself.
-        foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
+        // A fresh winner set with its offer functions (shorthand
+        // expansion included), for one element or one pseudo-element.
+        (Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet()
         {
             var winners = new Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>(StringComparer.Ordinal);
             int sequence = 0;
+            void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order)
+            {
+                var seq = sequence++;
+                (int, SelectorSpecificity, int, int) key = (tier, specificity, order, seq);
+                if (!winners.TryGetValue(property, out var current) ||
+                    key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
+                    winners[property] = (tier, specificity, order, seq, value);
+            }
             void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order)
             {
                 var property = CssStylesheet.NormalizeProperty(declaration.Property);
@@ -212,27 +245,16 @@ public static class Cascade
                     foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
             }
-            void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order)
-            {
-                var seq = sequence++;
-                (int, SelectorSpecificity, int, int) key = (tier, specificity, order, seq);
-                if (!winners.TryGetValue(property, out var current) ||
-                    key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
-                    winners[property] = (tier, specificity, order, seq, value);
-            }
-            // Tiers: UA normal 0, author normal 1, inline normal 2, author
-            // important 3, inline important 4, UA important 5 (spec order).
+            return (winners, Offer, OfferValue);
+        }
+        // Descendants is preorder, so an element's parent is always computed before the element itself.
+        foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
+        {
+            var (winners, Offer, OfferValue) = NewOfferSet();
             foreach (var (rule, origin, order, ids) in matches)
                 if (ids.Contains(element.Id))
                     foreach (var declaration in rule.Declarations)
-                        Offer(declaration, (origin, declaration.Important) switch
-                        {
-                            (CssOrigin.UserAgent, false) => 0,
-                            (CssOrigin.Author, false) => 1,
-                            (CssOrigin.Author, true) => 3,
-                            (CssOrigin.UserAgent, true) => 5,
-                            _ => 1
-                        }, rule.Selector.Specificity, order);
+                        Offer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order);
             // Presentational hints: HTML attributes that map to CSS. They
             // sit below every author rule — offered at the UA tier with
             // zero specificity, so UA tag rules still beat them and any
@@ -268,10 +290,48 @@ public static class Cascade
                 var declarations = CssStylesheet.ParseDeclarations(inline);
                 for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i);
             }
+            var parent = element.Parent;
+            ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
+            double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
+            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, media, initialValues);
+            result.Add(element.Id, style);
+            fontSizePx[element.Id] = fontPx;
+            if (pseudoRules.Length > 0)
+            {
+                foreach (var pseudo in new[] { "before", "after" })
+                {
+                    var (pw, pOffer, _) = NewOfferSet();
+                    bool any = false;
+                    foreach (var (rule, origin, order) in pseudoRules)
+                    {
+                        if (rule.Selector.PseudoElement != pseudo) continue;
+                        if (!rule.Selector.MatchesOrigin(document, document.DocumentNode, element)) continue;
+                        foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order); any = true; }
+                    }
+                    if (!any) continue;
+                    var (pStyle, _) = ResolveStyle(pw, style, fontPx, media, initialValues);
+                    pseudos[element.Id + "::" + pseudo] = pStyle;
+                }
+            }
+        }
+        return (result, pseudos);
+    }
+
+
+    /// <summary>Resolves one element's (or pseudo-element's) winning
+    /// declarations into a computed style: inheritance from the parent
+    /// style, custom-property resolution, var() substitution, the
+    /// pending-shorthand pass, and the line-height/font-size
+    /// computation. Returns the style and the element's font size in
+    /// px (the pseudo-element's parent size is its origin's).</summary>
+    private static (ComputedStyle Style, double FontPx) ResolveStyle(
+        Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
+        ComputedStyle? parentStyle, double parentFontPx, CssMediaContext media,
+        IReadOnlyDictionary<string, string>? initialValues)
+    {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
-            var parent = element.Parent;
-            if (parent is not null && result.TryGetValue(parent.Id, out var parentStyle))
+            if (parentStyle is not null)
                 foreach (var property in InheritedProperties)
                     if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
             // Custom properties (--name) inherit by default and are resolved
@@ -281,7 +341,7 @@ public static class Cascade
             // a fallback, or a reference cycle — is invalid at
             // computed-value time and behaves as unset: it inherits.
             var customs = new Dictionary<string, string>(StringComparer.Ordinal);
-            ComputedStyle? parentComputed = parent is not null && result.TryGetValue(parent.Id, out var psFound) ? psFound : null;
+            ComputedStyle? parentComputed = parentStyle;
             if (parentComputed is not null)
                 foreach (var (key, value) in parentComputed.Values)
                     if (key.StartsWith("--", StringComparison.Ordinal)) customs[key] = value;
@@ -381,11 +441,9 @@ public static class Cascade
             // the element's font size first becomes known — font
             // sizes resolve down this preorder walk exactly as layout
             // resolves them (em/% against the parent, root 16).
-            double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfs) ? pfs : 16;
             double fontPx = parentFontPx;
             if (values.TryGetValue("font-size", out var fontRaw))
                 fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
-            fontSizePx[element.Id] = fontPx;
             if (values.TryGetValue("line-height", out var lhRaw) && lhRaw != "normal"
                 && !double.TryParse(lhRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
@@ -396,9 +454,7 @@ public static class Cascade
                 }
                 catch (FormatException) { }
             }
-            result.Add(element.Id, new(values));
-        }
-        return result;
+            return (new(values), fontPx);
     }
 
     /// <summary>Substitutes var(--name) and var(--name, fallback) references.

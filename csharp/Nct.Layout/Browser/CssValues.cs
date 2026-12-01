@@ -226,6 +226,95 @@ public static class CssShorthand
     }
 }
 
+/// <summary>Resolution of the content property for generated boxes.</summary>
+public static class CssContent
+{
+    /// <summary>Resolves a content value to the text it generates:
+    /// quoted strings (with CSS escapes) and attr() references,
+    /// concatenated. Returns null when the value generates no box
+    /// (none / normal). Counters, quote keywords and url() images are
+    /// not generated yet: they contribute nothing and set
+    /// <paramref name="unsupported"/> so the caller can note it. An
+    /// empty result still generates a box (content: "").</summary>
+    public static string? ResolveText(string source, Func<string, string?> attr, out bool unsupported)
+    {
+        unsupported = false;
+        var trimmed = source.Trim();
+        if (trimmed is "none" or "normal") return null;
+        var result = new System.Text.StringBuilder();
+        int i = 0;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (char.IsWhiteSpace(c)) { i++; continue; }
+            if (c is '"' or '\'')
+            {
+                char quote = c; i++;
+                while (i < source.Length && source[i] != quote)
+                {
+                    if (source[i] == '\\' && i + 1 < source.Length)
+                    {
+                        i++;
+                        // A hexadecimal escape: up to 6 digits, one
+                        // following whitespace char is part of it.
+                        int hex = 0, digits = 0;
+                        while (i < source.Length && digits < 6 && Uri.IsHexDigit(source[i])) { hex = hex * 16 + (source[i] <= '9' ? source[i] - '0' : char.ToLowerInvariant(source[i]) - 'a' + 10); i++; digits++; }
+                        if (digits > 0)
+                        {
+                            if (i < source.Length && char.IsWhiteSpace(source[i])) i++;
+                            if (hex > 0 && hex <= 0x10FFFF) result.Append(char.ConvertFromUtf32(hex));
+                            continue;
+                        }
+                        result.Append(source[i]); i++;
+                        continue;
+                    }
+                    result.Append(source[i]); i++;
+                }
+                if (i < source.Length) i++; // closing quote
+                continue;
+            }
+            if (char.IsLetter(c) || c is '-' or '_')
+            {
+                int start = i;
+                while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] is '-' or '_')) i++;
+                var name = source[start..i];
+                if (i < source.Length && source[i] == '(')
+                {
+                    int depth = 0, j = i;
+                    while (j < source.Length)
+                    {
+                        if (source[j] == '(') depth++;
+                        else if (source[j] == ')') { depth--; if (depth == 0) break; }
+                        j++;
+                    }
+                    var inner = source[(i + 1)..Math.Min(j, source.Length)];
+                    if (name.Equals("attr", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var comma = inner.IndexOf(',');
+                        var attrName = (comma >= 0 ? inner[..comma] : inner).Trim();
+                        var value = attr(attrName);
+                        if (value is null && comma >= 0)
+                        {
+                            var fallback = inner[(comma + 1)..].Trim();
+                            if (fallback.Length > 0 && fallback[0] is '"' or '\'') value = ResolveText(fallback, attr, out _) ?? "";
+                        }
+                        result.Append(value ?? "");
+                    }
+                    else unsupported = true; // counter(), counters(), url(), …
+                    i = j + 1;
+                    continue;
+                }
+                // A bare keyword (open-quote, no-open-quote, …): quotes
+                // are not generated; other keywords contribute nothing.
+                if (name.EndsWith("quote", StringComparison.OrdinalIgnoreCase)) unsupported = true;
+                continue;
+            }
+            i++; // anything else (e.g. a stray slash) contributes nothing
+        }
+        return result.ToString();
+    }
+}
+
 /// <summary>An sRGB color with channels in 0..1. Supports #rgb, #rrggbb, #rrggbbaa, rgb()/rgba() and a small named set.</summary>
 public readonly record struct CssColor(double R, double G, double B, double A = 1)
 {

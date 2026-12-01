@@ -84,7 +84,7 @@ public static class BoxGeneration
         };
     }
 
-    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null)
+    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null, IReadOnlyDictionary<string, ComputedStyle>? pseudoStyles = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(styles);
         var tree = new TreeDocument<BoxData>();
@@ -157,6 +157,35 @@ public static class BoxGeneration
         }
         ControlKind? ClassifyControl(BrowserDocument.Node source) =>
             controls is null ? null : ClassifyControlNode(source);
+
+        // A ::before/::after generated box: created when the pseudo's
+        // computed style carries a content value other than none /
+        // normal and its display is not none. The box (and its text)
+        // carry the pseudo's style key (origin id + "::before") as
+        // their source id, so layout resolves the pseudo's style and
+        // fragments attribute to the pseudo of the origin element.
+        void BuildPseudo(BrowserDocument.Node origin, TreeDocument<BoxData>.Node parentBox, string pseudo)
+        {
+            if (pseudoStyles is null) return;
+            var key = origin.Id + "::" + pseudo;
+            if (!pseudoStyles.TryGetValue(key, out var pStyle)) return;
+            var content = pStyle.Get("content");
+            if (content is null) return;
+            var pDisplay = pStyle.Get("display") ?? "inline";
+            if (pDisplay == "none") return;
+            var text = CssContent.ResolveText(content, name => origin.GetAttribute(name), out var unsupported);
+            if (text is null) return;
+            if (unsupported) diagnostics.Add($"content on <{origin.Name}>::{pseudo} uses components that are not generated yet (counters, quotes, url images); its text parts were kept.");
+            var pBox = tree.Add(NewId(), new(key, KindFor(pDisplay, pseudo)));
+            all.Add(pBox);
+            tree.Move(pBox, parentBox);
+            if (text.Length > 0)
+            {
+                var textBox = tree.Add(NewId(), new(key, BoxKind.Inline, false, text));
+                all.Add(textBox);
+                tree.Move(textBox, pBox);
+            }
+        }
 
         TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16)
         {
@@ -247,11 +276,15 @@ public static class BoxGeneration
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
             if (!isSvg && control is null)
-            foreach (var child in children)
             {
-                if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
-                var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize));
-                if (childBox is not null) tree.Move(childBox, box);
+                BuildPseudo(source, box, "before");
+                foreach (var child in children)
+                {
+                    if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
+                    var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize));
+                    if (childBox is not null) tree.Move(childBox, box);
+                }
+                BuildPseudo(source, box, "after");
             }
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);
             if (kind is BoxKind.Table or BoxKind.TableRowGroup) WrapOrphanCells(box);

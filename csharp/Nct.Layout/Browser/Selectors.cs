@@ -18,13 +18,15 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 /// pseudo-elements parse but never match an element: this engine has no
 /// interaction state to answer them with and generates no pseudo boxes, so
 /// a rule like "a:hover, .b { … }" still styles .b instead of being
-/// dropped wholesale. Genuinely unmodelled syntax (:has(), :nth-col(),
-/// attribute operators other than =) is rejected with FormatException.
+/// dropped wholesale. :has() takes relative selectors (an optional
+/// leading combinator anchors the argument at the candidate element).
+/// Genuinely unmodelled syntax (:nth-col(), attribute operators other
+/// than =) is rejected with FormatException.
 /// </summary>
 public sealed class BrowserSelector
 {
     private enum Relation { None, Descendant, Child, NextSibling, Sibling }
-    private sealed record Simple(char Kind,string Name,string? Value=null,IReadOnlyList<BrowserSelector>? Args=null,(int A,int B)? Nth=null);
+    private sealed record Simple(char Kind,string Name,string? Value=null,IReadOnlyList<BrowserSelector>? Args=null,(int A,int B)? Nth=null,IReadOnlyList<Relation>? Anchors=null);
     private sealed record Part(Relation Relation,IReadOnlyList<Simple> Tests);
     private readonly IReadOnlyList<Part> parts;
     public SelectorSpecificity Specificity {get;}
@@ -34,10 +36,11 @@ public sealed class BrowserSelector
     private static readonly HashSet<string> StructuralPseudos = new(StringComparer.Ordinal)
     { "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "empty", "root" };
     private static readonly HashSet<string> StatePseudos = new(StringComparer.Ordinal)
-    { "link", "any-link", "checked", "disabled", "enabled", "required", "optional", "read-only", "read-write", "placeholder-shown" };
+    { "link", "any-link", "checked", "disabled", "enabled", "required", "optional", "read-only", "read-write", "placeholder-shown",
+      "valid", "invalid", "in-range", "out-of-range" };
     private static readonly HashSet<string> NeverMatchPseudos = new(StringComparer.Ordinal)
     { "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target",
-      "valid", "invalid", "user-valid", "user-invalid", "in-range", "out-of-range",
+      "user-valid", "user-invalid",
       "default", "indeterminate", "autofill", "fullscreen", "modal", "paused",
       "playing", "muted", "locked", "seeking", "buffering", "stalled",
       "picture-in-picture", "current", "past", "future", "enabled-state" };
@@ -108,6 +111,33 @@ public sealed class BrowserSelector
                                 tests.Add(new(':',name,null,args));
                                 continue;
                             }
+                            case "has":
+                            {
+                                // Relative selectors: an optional leading
+                                // combinator anchors the argument at the
+                                // candidate element (descendant by default).
+                                var args=new List<BrowserSelector>();
+                                var anchors=new List<Relation>();
+                                foreach(var piece in SplitTopLevel(arg))
+                                {
+                                    var trimmed=piece.Trim();
+                                    if(trimmed.Length==0)throw new FormatException("Empty selector in :has().");
+                                    var anchor=Relation.Descendant;
+                                    if(trimmed[0] is '>' or '+' or '~')
+                                    {
+                                        anchor=trimmed[0] switch { '>' => Relation.Child, '+' => Relation.NextSibling, _ => Relation.Sibling };
+                                        trimmed=trimmed[1..].Trim();
+                                        if(trimmed.Length==0)throw new FormatException("Missing selector after combinator in :has().");
+                                    }
+                                    args.Add(Parse(trimmed,0));
+                                    anchors.Add(anchor);
+                                }
+                                var best=args[0].Specificity;
+                                foreach(var a in args)if(a.Specificity.CompareTo(best)>0)best=a.Specificity;
+                                ids+=best.Ids;classes+=best.Classes;types+=best.Types;
+                                tests.Add(new(':',name,null,args,null,anchors));
+                                continue;
+                            }
                             case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type":
                                 tests.Add(new(':',name,null,null,ParseNth(arg,name)));classes++;continue;
                             case "lang": case "dir":
@@ -175,11 +205,53 @@ public sealed class BrowserSelector
         return d%nth.A==0&&d/nth.A>=0;
     }
 
+    /// <summary>The pseudo-element this selector targets: the
+    /// pseudo-element test in its last compound (::before, ::after, …),
+    /// or null when the selector styles elements directly. A
+    /// pseudo-element in a non-final compound is malformed; it is
+    /// reported here but never matches anything, origin included.</summary>
+    public string? PseudoElement
+    {
+        get
+        {
+            string? found=null;
+            for(int i=0;i<parts.Count;i++)
+                foreach(var test in parts[i].Tests)
+                    if(test.Kind=='E')
+                    {
+                        if(i!=parts.Count-1)return test.Name; // misplaced: never matches
+                        found??=test.Name;
+                    }
+            return found;
+        }
+    }
+
+    private bool PseudoMisplaced
+    {
+        get
+        {
+            for(int i=0;i<parts.Count-1;i++)
+                foreach(var test in parts[i].Tests)
+                    if(test.Kind=='E')return true;
+            return false;
+        }
+    }
+
     /// <summary>Matches one node against the whole selector, using scope as the outer ancestor boundary.</summary>
     public bool Matches(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(scope);ArgumentNullException.ThrowIfNull(node);
         return node.Kind==BrowserNodeKind.Element&&Match(document,scope,node,parts.Count-1);
+    }
+
+    /// <summary>Matches the ORIGIN element of the pseudo-element this
+    /// selector targets: the selector with its final pseudo-element
+    /// test treated as satisfied. Used to compute ::before/::after
+    /// styles for the element the pseudo box hangs off.</summary>
+    public bool MatchesOrigin(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node)
+    {
+        ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(scope);ArgumentNullException.ThrowIfNull(node);
+        return node.Kind==BrowserNodeKind.Element&&!PseudoMisplaced&&MatchCore(document,scope,node,parts.Count-1,out _,origin:true);
     }
 
     /// <summary>Matches descendants of scope, using scope itself as the outer ancestor boundary.</summary>
@@ -189,9 +261,18 @@ public sealed class BrowserSelector
         return document.Descendants(scope).Where(n=>Matches(document,scope,n)).ToArray();
     }
 
-    private bool Match(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index)
+    private bool Match(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index) =>
+        MatchCore(document,scope,node,index,out _);
+
+    /// <summary>Match, also reporting the node that matched the
+    /// selector's leftmost compound (the anchor point a :has()
+    /// argument is judged against). In origin mode the final
+    /// compound's pseudo-element test is treated as satisfied.</summary>
+    private bool MatchCore(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,out BrowserDocument.Node? leftmost,bool origin=false)
     {
-        if(!MatchesPart(document,scope,node,parts[index]))return false;if(index==0)return true;
+        leftmost=null;
+        if(!MatchesPart(document,scope,node,parts[index],origin&&index==parts.Count-1))return false;
+        if(index==0){leftmost=node;return true;}
         if(ReferenceEquals(node,scope))return false;
         if(parts[index].Relation is Relation.NextSibling or Relation.Sibling)
         {
@@ -204,28 +285,101 @@ public sealed class BrowserSelector
             for(int j=at-1;j>=0;j--)
             {
                 if(siblings[j].Kind!=BrowserNodeKind.Element)continue;
-                if(Match(document,scope,siblings[j],index-1))return true;
+                if(MatchCore(document,scope,siblings[j],index-1,out leftmost))return true;
                 if(parts[index].Relation==Relation.NextSibling)break;
             }
             return false;
         }
         var parent=node.Parent;while(parent is not null)
         {
-            if(Match(document,scope,parent,index-1))return true;
+            if(MatchCore(document,scope,parent,index-1,out leftmost))return true;
             if(parts[index].Relation==Relation.Child||ReferenceEquals(parent,scope))break;
             parent=parent.Parent;
         }
         return false;
     }
 
-    private bool MatchesPart(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Part part)
+    /// <summary>One :has() argument against one candidate element: the
+    /// argument selector must match some node in the anchor's search
+    /// space, with its leftmost compound standing in the anchor
+    /// relation to the candidate.</summary>
+    private bool HasMatch(BrowserDocument document,BrowserDocument.Node candidate,BrowserSelector arg,Relation anchor)
+    {
+        IEnumerable<BrowserDocument.Node> Space()
+        {
+            if(anchor is Relation.NextSibling or Relation.Sibling)
+            {
+                var parent=candidate.Parent;
+                if(parent is null)yield break;
+                bool past=false;
+                foreach(var sibling in parent.Children)
+                {
+                    if(!past){if(sibling.Id==candidate.Id)past=true;continue;}
+                    if(sibling.Kind!=BrowserNodeKind.Element)continue;
+                    yield return sibling;
+                    foreach(var d in document.Descendants(sibling))if(d.Kind==BrowserNodeKind.Element)yield return d;
+                    if(anchor==Relation.NextSibling)yield break;
+                }
+                yield break;
+            }
+            foreach(var d in document.Descendants(candidate))if(d.Kind==BrowserNodeKind.Element)yield return d;
+        }
+        foreach(var y in Space())
+        {
+            if(!arg.MatchCore(document,document.DocumentNode,y,arg.parts.Count-1,out var leftmost)||leftmost is null)continue;
+            bool holds=anchor switch
+            {
+                Relation.Child=>leftmost.Parent?.Id==candidate.Id,
+                Relation.NextSibling=>IsNextElementSibling(candidate,leftmost),
+                Relation.Sibling=>IsFollowingElementSibling(candidate,leftmost),
+                _=>leftmost.Id!=candidate.Id&&IsDescendantOf(leftmost,candidate),
+            };
+            if(holds)return true;
+        }
+        return false;
+    }
+
+    private static bool IsDescendantOf(BrowserDocument.Node node,BrowserDocument.Node ancestor)
+    {
+        for(var n=node.Parent;n is not null;n=n.Parent)if(n.Id==ancestor.Id)return true;
+        return false;
+    }
+
+    private static bool IsNextElementSibling(BrowserDocument.Node node,BrowserDocument.Node other)
+    {
+        var parent=node.Parent;if(parent is null||other.Parent?.Id!=parent.Id)return false;
+        bool past=false;
+        foreach(var sibling in parent.Children)
+        {
+            if(!past){if(sibling.Id==node.Id)past=true;continue;}
+            if(sibling.Kind!=BrowserNodeKind.Element)continue;
+            return sibling.Id==other.Id;
+        }
+        return false;
+    }
+
+    private static bool IsFollowingElementSibling(BrowserDocument.Node node,BrowserDocument.Node other)
+    {
+        var parent=node.Parent;if(parent is null||other.Parent?.Id!=parent.Id)return false;
+        bool past=false;
+        foreach(var sibling in parent.Children)
+        {
+            if(!past){if(sibling.Id==node.Id)past=true;continue;}
+            if(sibling.Id==other.Id)return true;
+        }
+        return false;
+    }
+
+    private bool MatchesPart(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Part part,bool skipPseudo=false)
     {
         if(node.Kind!=BrowserNodeKind.Element)return false;
         foreach(var test in part.Tests)
         {
             // A pseudo-element anywhere in the compound means the rule
-            // styles a generated box, never the element itself.
-            if(test.Kind=='E')return false;
+            // styles a generated box, never the element itself — except
+            // in origin mode, where the final compound's pseudo-element
+            // is the box being styled and its test is satisfied.
+            if(test.Kind=='E'){if(skipPseudo)continue;return false;}
             var value=test.Kind switch {'#'=>node.GetAttribute("id"),'.'=>node.GetAttribute("class"),'['=>node.GetAttribute(test.Name),_=>null};
             if(test.Kind=='t' && !string.Equals(node.Name,test.Name,node.Namespace is null or "http://www.w3.org/1999/xhtml"?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal))return false;
             if(test.Kind=='#'&&value!=test.Name)return false;
@@ -242,6 +396,10 @@ public sealed class BrowserSelector
         {
             case "not": return !test.Args!.Any(a=>a.Matches(document,scope,node));
             case "is": case "where": return test.Args!.Any(a=>a.Matches(document,scope,node));
+            case "has":
+                for(int ai=0;ai<test.Args!.Count;ai++)
+                    if(HasMatch(document,node,test.Args[ai],test.Anchors![ai]))return true;
+                return false;
             case "nth-child": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:false).Index);
             case "nth-last-child": { var p=SiblingPosition(node,ofType:false); return NthMatches(test.Nth!.Value,p.Count-p.Index+1); }
             case "nth-of-type": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:true).Index);
@@ -264,6 +422,10 @@ public sealed class BrowserSelector
             case "read-write": return (TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&node.GetAttribute("disabled") is null;
             case "read-only": return !((TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&node.GetAttribute("disabled") is null);
             case "placeholder-shown": return (TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("placeholder") is not null&&string.IsNullOrEmpty(node.GetAttribute("value"));
+            case "valid": return ValidityState(node)==true;
+            case "invalid": return ValidityState(node)==false;
+            case "in-range": return RangeState(node)==true;
+            case "out-of-range": return RangeState(node)==false;
             case "lang":
             {
                 var wanted=test.Value??"";
@@ -289,6 +451,75 @@ public sealed class BrowserSelector
             }
             default: return false; // dynamic pseudo-classes: no interaction state
         }
+    }
+
+    /// <summary>Constraint-validation state from the document alone
+    /// (the value attribute / text content, as :placeholder-shown reads
+    /// it — live edited values live in the host's control states):
+    /// true = satisfies its constraints, false = violates them, null =
+    /// not a candidate (wrong element, a barred type, or disabled /
+    /// read-only), matching neither :valid nor :invalid.</summary>
+    private static bool? ValidityState(BrowserDocument.Node node)
+    {
+        if(!IsFormAssociated(node)||!(TagIs(node,"input")||TagIs(node,"textarea")||TagIs(node,"select")))return null;
+        var type=(node.GetAttribute("type")??"text").Trim().ToLowerInvariant();
+        if(TagIs(node,"input")&&type is "hidden" or "reset" or "button")return null;
+        if(node.GetAttribute("disabled") is not null||node.GetAttribute("readonly") is not null)return null;
+        var value=ControlValue(node);
+        bool violations=false;
+        if(node.GetAttribute("required") is not null&&value.Length==0)violations=true;
+        if(value.Length>0)
+        {
+            if(TagIs(node,"input")&&type=="email"&&!IsPlausibleEmail(value))violations=true;
+            if(TagIs(node,"input")&&type=="url"&&!Uri.TryCreate(value,UriKind.Absolute,out _))violations=true;
+            if(node.GetAttribute("pattern") is { } pattern)
+            {
+                try{if(!System.Text.RegularExpressions.Regex.IsMatch(value,"\\A(?:"+pattern+")\\z"))violations=true;}
+                catch(ArgumentException){/* an uncompilable pattern constrains nothing */}
+            }
+            if(node.GetAttribute("minlength") is { } minL&&int.TryParse(minL,out var minLv)&&value.Length<minLv)violations=true;
+            if(RangeState(node)==false)violations=true;
+        }
+        if(node.GetAttribute("maxlength") is { } maxL&&int.TryParse(maxL,out var maxLv)&&value.Length>maxLv)violations=true;
+        return !violations;
+    }
+
+    /// <summary>Range state for the numeric input types with a min or
+    /// max: true = in range (an empty value is in range), false =
+    /// suffering underflow/overflow, null = no range applies.</summary>
+    private static bool? RangeState(BrowserDocument.Node node)
+    {
+        if(!TagIs(node,"input"))return null;
+        var type=(node.GetAttribute("type")??"text").Trim().ToLowerInvariant();
+        if(type is not ("number" or "range"))return null;
+        if(node.GetAttribute("disabled") is not null||node.GetAttribute("readonly") is not null)return null;
+        var minRaw=node.GetAttribute("min");var maxRaw=node.GetAttribute("max");
+        if(minRaw is null&&maxRaw is null)return null;
+        var value=ControlValue(node);
+        if(value.Length==0)return true;
+        if(!double.TryParse(value,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var v))return true;
+        if(minRaw is not null&&double.TryParse(minRaw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var min)&&v<min)return false;
+        if(maxRaw is not null&&double.TryParse(maxRaw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var max)&&v>max)return false;
+        return true;
+    }
+
+    private static string ControlValue(BrowserDocument.Node node)
+    {
+        if(TagIs(node,"textarea"))
+            return string.Concat(node.Children.Where(c=>c.Kind==BrowserNodeKind.Text).Select(c=>c.Text));
+        if(TagIs(node,"select"))
+        {
+            var options=node.Children.Where(c=>TagIs(c,"option")).ToArray();
+            var chosen=options.FirstOrDefault(o=>o.GetAttribute("selected") is not null)??options.FirstOrDefault();
+            return chosen?.GetAttribute("value")??(chosen is null?"":string.Concat(chosen.Children.Where(c=>c.Kind==BrowserNodeKind.Text).Select(c=>c.Text)).Trim());
+        }
+        return node.GetAttribute("value")??"";
+    }
+
+    private static bool IsPlausibleEmail(string value)
+    {
+        int at=value.IndexOf('@');
+        return at>0&&at==value.LastIndexOf('@')&&at<value.Length-1&&!value.Contains(' ');
     }
 
     private static bool TagIs(BrowserDocument.Node node,string tag) =>
