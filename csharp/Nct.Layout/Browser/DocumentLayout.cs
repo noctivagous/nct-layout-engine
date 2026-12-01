@@ -161,6 +161,24 @@ public static class DocumentLayout
             try { return CssLength.Parse(raw).Resolve(context); } catch (FormatException) { return null; }
         }
 
+        private readonly Dictionary<(double FontSize, FontFace Face), double> chCache = new();
+
+        /// <summary>A length context whose ch unit is measured: the
+        /// advance of "0" at the given font size and face, through the
+        /// same measurer that lays the text out. Cached per font — a
+        /// layout resolves many lengths against few fonts. Contexts
+        /// built without this helper carry no ch size, and a ch length
+        /// there resolves to null (unset) rather than a wrong size.</summary>
+        private CssLengthContext Ctx(double fontSize, FontFace face, double? percentBase, double vw, double vh)
+        {
+            if (!chCache.TryGetValue((fontSize, face), out var ch))
+            {
+                ch = measurer.Measure("0", fontSize, face).Size.Width;
+                chCache[(fontSize, face)] = ch;
+            }
+            return new(fontSize, 16, percentBase, vw, vh, ch);
+        }
+
         private CssEdges<double> Edges(ComputedStyle? style, string name, CssLengthContext context)
         {
             CssEdges<double> result = new(0, 0, 0, 0);
@@ -323,7 +341,7 @@ public static class DocumentLayout
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
-            var context = new CssLengthContext(fontSize, 16, null, viewportWidth, viewportHeight);
+            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", context);
             var padding = Edges(style, "padding", context);
             var border = Edges(style, "border-width", context);
@@ -365,7 +383,7 @@ public static class DocumentLayout
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
-            var context = new CssLengthContext(fontSize, 16, null, viewportWidth, viewportHeight);
+            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", context);
             var padding = Edges(style, "padding", context);
             var border = Edges(style, "border-width", context);
@@ -392,7 +410,7 @@ public static class DocumentLayout
         private (double Height, List<Fragment> Fragments) LayoutTableChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
         {
             if (style?.Get("border-collapse") == "collapse") note("border-collapse: collapse is treated as the separated model in this slice.");
-            var widthContext = new CssLengthContext(fontSize, 16, contentWidth, viewportWidth, viewportHeight);
+            var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             double columnGap = 0, rowGap = 0;
             var spacing = style?.Get("border-spacing");
             if (spacing is not null)
@@ -488,8 +506,8 @@ public static class DocumentLayout
                 if (pending.Fixed && !initial) { scope.Items.Add(pending); continue; }
                 var style = StyleOf(pending.Node);
                 var fontSize = FontSize(style, pending.ParentFontSize);
-                var ctxW = new CssLengthContext(fontSize, 16, containingBlock.Width, viewportWidth, viewportHeight);
-                var ctxH = new CssLengthContext(fontSize, 16, containingBlock.Height, viewportWidth, viewportHeight);
+                var ctxW = Ctx(fontSize, FaceOf(style, FontFace.Default), containingBlock.Width, viewportWidth, viewportHeight);
+                var ctxH = Ctx(fontSize, FaceOf(style, FontFace.Default), containingBlock.Height, viewportWidth, viewportHeight);
                 var left = Length(style, "left", ctxW); var right = Length(style, "right", ctxW);
                 var top = Length(style, "top", ctxH); var bottom = Length(style, "bottom", ctxH);
                 var margin = Edges(style, "margin", ctxW);
@@ -513,7 +531,7 @@ public static class DocumentLayout
 
         // ----- box layout -----
 
-        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null)
+        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -524,7 +542,10 @@ public static class DocumentLayout
             // does; an element's own cascaded (already inherited) values win.
             var effectiveLineHeight = style?.Get("line-height") ?? inheritedLineHeight;
             var effectiveTextAlign = style?.Get("text-align") ?? inheritedTextAlign;
-            var widthContext = new CssLengthContext(fontSize, 16, cbWidth, viewportWidth, viewportHeight);
+            var effectiveWhiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
+            var effectiveWordBreak = style?.Get("word-break") ?? inheritedWordBreak;
+            var effectiveLineBreak = style?.Get("line-break") ?? inheritedLineBreak;
+            var widthContext = Ctx(fontSize, effectiveFace, cbWidth, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", widthContext);
             var padding = Edges(style, "padding", widthContext);
             var border = Edges(style, "border-width", widthContext);
@@ -625,9 +646,9 @@ public static class DocumentLayout
             else if (box.Value.Kind == BoxKind.Table)
                 (naturalHeight, childFragments) = LayoutTableChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
             else
-                (naturalHeight, childFragments, childLines) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace);
+                (naturalHeight, childFragments, childLines) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak);
 
-            var specifiedHeight = forcedHeight ?? Length(style, "height", new CssLengthContext(fontSize, 16, null, viewportWidth, viewportHeight));
+            var specifiedHeight = forcedHeight ?? Length(style, "height", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight));
             // Replaced height: intrinsic, scaled by the used width when both
             // intrinsic dimensions are known; default object height 150 when
             // only a width is known.
@@ -650,7 +671,7 @@ public static class DocumentLayout
             if (position == "relative")
             {
                 offsetX = Length(style, "left", widthContext) ?? -(Length(style, "right", widthContext) ?? 0);
-                offsetY = Length(style, "top", new CssLengthContext(fontSize, 16, null, viewportWidth, viewportHeight)) ?? -(Length(style, "bottom", new CssLengthContext(fontSize, 16, null, viewportWidth, viewportHeight)) ?? 0);
+                offsetY = Length(style, "top", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight)) ?? -(Length(style, "bottom", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight)) ?? 0);
             }
             if (positioned)
             {
@@ -665,7 +686,7 @@ public static class DocumentLayout
             return new(borderBox, fragments, offsetX, offsetY) { Lines = childLines };
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null)
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null)
         {
             var floats = ambientFloats ?? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000));
             var fragments = new List<Fragment>();
@@ -680,7 +701,7 @@ public static class DocumentLayout
                 var child = children[i];
                 var childStyle = StyleOf(child);
                 var childFont = FontSize(childStyle, fontSize);
-                var childContext = new CssLengthContext(childFont, 16, contentWidth, viewportWidth, viewportHeight);
+                var childContext = Ctx(childFont, FaceOf(childStyle, face ?? FontFace.Default), contentWidth, viewportWidth, viewportHeight);
                 var childMargin = Edges(childStyle, "margin", childContext);
                 bool element = child.Value.Text is null;
 
@@ -692,7 +713,7 @@ public static class DocumentLayout
                 if (element && childStyle?.Get("float") is "left" or "right")
                 {
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
-                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face);
+                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak);
                     var marginSize = new Size(laid.BorderBox.Width + childMargin.Left + childMargin.Right, laid.BorderBox.Height + childMargin.Top + childMargin.Bottom);
                     var placed = floats.Place(child.Id, side, marginSize, cursor + (prevBottomMargin ?? 0), ClearOf(childStyle));
                     double dx = placed.Bounds.X + childMargin.Left - laid.BorderBox.X + laid.OffsetX;
@@ -713,7 +734,7 @@ public static class DocumentLayout
                     // absolute coordinates keep the shared float context consistent
                     // for descendant line boxes.
                     double finalY = cursor + Gap(childMargin.Top);
-                    var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face);
+                    var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak);
                     if (laid.OffsetX != 0 || laid.OffsetY != 0)
                     {
                         fragments.AddRange(Translate(laid.Fragments, laid.OffsetX, laid.OffsetY));
@@ -735,7 +756,7 @@ public static class DocumentLayout
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
-                var (runFragments, runHeight, runLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)));
+                var (runFragments, runHeight, runLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 cursor = runY + runHeight;
@@ -753,7 +774,7 @@ public static class DocumentLayout
             bool column = direction.StartsWith("column", StringComparison.Ordinal);
             if (direction.EndsWith("reverse", StringComparison.Ordinal)) note("Reverse flex directions lay out in source order in this slice.");
             bool wrap = style?.Get("flex-wrap") == "wrap";
-            var widthContext = new CssLengthContext(fontSize, 16, contentWidth, viewportWidth, viewportHeight);
+            var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             var (rowGap, columnGap) = Gaps(style, widthContext);
             double mainGap = column ? rowGap : columnGap, crossGap = column ? columnGap : rowGap;
             string justify = style?.Get("justify-content") ?? "flex-start";
@@ -766,7 +787,7 @@ public static class DocumentLayout
                 var childStyle = StyleOf(children[i]);
                 if (children[i].Value.Text is null && IsPositionedOutOfFlow(childStyle))
                 {
-                    var m = Edges(childStyle, "margin", new CssLengthContext(FontSize(childStyle, fontSize), 16, contentWidth, contentWidth, 0));
+                    var m = Edges(childStyle, "margin", Ctx(FontSize(childStyle, fontSize), FaceOf(childStyle, FontFace.Default), contentWidth, contentWidth, 0));
                     scope.Items.Add(new(children[i], contentX + m.Left, contentY + m.Top, fontSize, childStyle?.Get("position") == "fixed"));
                     i++; continue;
                 }
@@ -783,10 +804,10 @@ public static class DocumentLayout
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break")).Height : run!.Sum(r => InlineMaxWidth(r, fontSize)))); margins[id] = new(0, 0, 0, 0); continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
-                var itemContext = new CssLengthContext(itemFont, 16, contentWidth, contentWidth, 0);
+                var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
                 var m = Edges(itemStyle, "margin", itemContext);
                 margins[id] = m;
                 double grow = 0, shrink = 1; string? basisRaw = null;
@@ -806,16 +827,16 @@ public static class DocumentLayout
                 }
                 if (basisLength is { } b) hypothetical = b;
                 else if (!column && Length(itemStyle, "width", itemContext) is { } w) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? w : w + Edges(itemStyle, "padding", itemContext).Left + Edges(itemStyle, "padding", itemContext).Right + Edges(itemStyle, "border-width", itemContext).Left + Edges(itemStyle, "border-width", itemContext).Right;
-                else if (column && Length(itemStyle, "height", new CssLengthContext(itemFont, 16, null, contentWidth, 0)) is { } h) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? h : h + Edges(itemStyle, "padding", itemContext).Top + Edges(itemStyle, "padding", itemContext).Bottom + Edges(itemStyle, "border-width", itemContext).Top + Edges(itemStyle, "border-width", itemContext).Bottom;
+                else if (column && Length(itemStyle, "height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) is { } h) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? h : h + Edges(itemStyle, "padding", itemContext).Top + Edges(itemStyle, "padding", itemContext).Bottom + Edges(itemStyle, "border-width", itemContext).Top + Edges(itemStyle, "border-width", itemContext).Bottom;
                 else if (!column) hypothetical = MaxContentOuter(node, fontSize) - m.Left - m.Right;
                 else hypothetical = LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null).BorderBox.Height;
-                double minMain = (column ? Length(itemStyle, "min-height", new CssLengthContext(itemFont, 16, null, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext)) ?? 0;
-                double maxMain = (column ? Length(itemStyle, "max-height", new CssLengthContext(itemFont, 16, null, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
+                double minMain = (column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext)) ?? 0;
+                double maxMain = (column ? Length(itemStyle, "max-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
                 flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right));
             }
 
             double containerMain = column
-                ? Length(style, "height", new CssLengthContext(fontSize, 16, null, contentWidth, 0)) ?? double.PositiveInfinity
+                ? Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), null, contentWidth, 0)) ?? double.PositiveInfinity
                 : contentWidth;
             var resolved = FlexFormatting.ResolveMain(flexItems, containerMain, wrap, mainGap, justify);
 
@@ -831,7 +852,7 @@ public static class DocumentLayout
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
-                        var (runFragments, runHeight, _) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style));
+                        var (runFragments, runHeight, _) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         laid.Add((placement, runBorder, runFragments, m, true, 0, 0));
                     }
@@ -841,7 +862,7 @@ public static class DocumentLayout
                             ? LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize)
                             : LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize);
                         var itemStyle = StyleOf(entry.Node!);
-                        bool crossAuto = column ? Length(itemStyle, "width", widthContext) is null : Length(itemStyle, "height", new CssLengthContext(fontSize, 16, null, contentWidth, 0)) is null;
+                        bool crossAuto = column ? Length(itemStyle, "width", widthContext) is null : Length(itemStyle, "height", Ctx(fontSize, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) is null;
                         laid.Add((placement, itemLayout.BorderBox, itemLayout.Fragments, m, crossAuto, itemLayout.OffsetX, itemLayout.OffsetY));
                     }
                 }
@@ -886,7 +907,7 @@ public static class DocumentLayout
 
         private (double Height, List<Fragment> Fragments) LayoutGridChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
         {
-            var widthContext = new CssLengthContext(fontSize, 16, contentWidth, viewportWidth, viewportHeight);
+            var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             var (rowGap, columnGap) = Gaps(style, widthContext);
             IReadOnlyList<GridTrack> tracks;
             var template = style?.Get("grid-template-columns");
@@ -904,7 +925,7 @@ public static class DocumentLayout
                 var childStyle = StyleOf(children[i]);
                 if (children[i].Value.Text is null && IsPositionedOutOfFlow(childStyle))
                 {
-                    var m = Edges(childStyle, "margin", new CssLengthContext(FontSize(childStyle, fontSize), 16, contentWidth, contentWidth, 0));
+                    var m = Edges(childStyle, "margin", Ctx(FontSize(childStyle, fontSize), FaceOf(childStyle, FontFace.Default), contentWidth, contentWidth, 0));
                     scope.Items.Add(new(children[i], contentX + m.Left, contentY + m.Top, fontSize, childStyle?.Get("position") == "fixed"));
                     i++; continue;
                 }
@@ -929,7 +950,7 @@ public static class DocumentLayout
                 var entry = entries[index];
                 if (entry.Run is not null)
                 {
-                    var (runFragments, runHeight, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style));
+                    var (runFragments, runHeight, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
@@ -937,7 +958,7 @@ public static class DocumentLayout
                 {
                     var itemLayout = LayoutBox(entry.Node!, 0, 0, trackWidths[col], fontSize, scope, null);
                     var itemStyle = StyleOf(entry.Node!);
-                    var m = Edges(itemStyle, "margin", new CssLengthContext(FontSize(itemStyle, fontSize), 16, trackWidths[col], trackWidths[col], 0));
+                    var m = Edges(itemStyle, "margin", Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), trackWidths[col], trackWidths[col], 0));
                     laid.Add((index, itemLayout.BorderBox, itemLayout.Fragments, m.Top, m.Left, itemLayout.OffsetX, itemLayout.OffsetY));
                     rowHeights[row] = Math.Max(rowHeights[row], itemLayout.BorderBox.Height + m.Top + m.Bottom);
                 }
@@ -956,7 +977,7 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null)
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null)
         {
             var inlineFragments = new List<InlineFragment>();
             var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
@@ -978,80 +999,202 @@ public static class DocumentLayout
             {
                 foreach (var open in openElements) inlineElements[open].FragmentIds.Add(id);
             }
-            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace)
+            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace, string? inheritedWs, string? inheritedWb, string? inheritedLb)
             {
                 var nodeStyle = StyleOf(node);
                 var nodeFontSize = FontSize(nodeStyle, inheritedFontSize);
                 var nodeColor = nodeStyle?.Get("color") ?? inheritedColor;
                 var nodeFace = FaceOf(nodeStyle, inheritedFace);
+                var nodeWs = nodeStyle?.Get("white-space") ?? inheritedWs;
+                var nodeWb = nodeStyle?.Get("word-break") ?? inheritedWb;
+                var nodeLb = nodeStyle?.Get("line-break") ?? inheritedLb;
                 if (node.Value.Text is { } text)
                 {
-                    // Scan the raw text into breakable segments:
-                    // whitespace-separated words, each further split at CJK
-                    // boundaries (a CJK character is its own segment —
-                    // UAX #14 lets lines break between them). The scan
-                    // tracks every segment's offset in its node and in the
-                    // run, which the bidi levels and the source mapping use.
+                    // Whitespace and line-breaking behaviour for this
+                    // text: the node's own (cascade-inherited) properties,
+                    // resolved at Collect entry, decide the mode.
                     static bool IsWs(char c) => c is ' ' or '\t' or '\r' or '\n' or '\f';
+                    bool perChar = nodeWb == "break-all" || nodeLb == "anywhere";
                     int nodeBase = runText.Length;
                     runText.Append(text);
-                    int i = 0, segmentIndex = 0;
-                    bool firstPieceOfNode = true;
-                    while (i < text.Length)
+                    int segmentIndex = 0;
+                    void Emit(string piece, int sourceOffset)
                     {
-                        while (i < text.Length && IsWs(text[i])) i++;
-                        if (i >= text.Length) break;
-                        int wordStart = i;
-                        while (i < text.Length && !IsWs(text[i])) i++;
-                        var wordText = text[wordStart..i];
-                        bool moreWords = false;
-                        for (int k = i; k < text.Length; k++) if (!IsWs(text[k])) { moreWords = true; break; }
-                        var pieces = BreakableSegments(wordText).ToArray();
-                        int pieceOffset = wordStart;
-                        for (int j = 0; j < pieces.Length; j++)
+                        var measured = measurer.Measure(piece, nodeFontSize, nodeFace);
+                        var id = $"{node.Id}#{segmentIndex++}";
+                        inlineFragments.Add(new(id, measured.Size, measured.Baseline));
+                        words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + sourceOffset, sourceOffset);
+                        NoteFragment(id);
+                        lastSegmentId = id;
+                    }
+                    void EmitBreak()
+                    {
+                        lastSegmentOpen = false;
+                        inlineFragments.Add(new($"{node.Id}#br{segmentIndex++}", new Size(0, 0), null, 0, true));
+                    }
+
+                    // Measures a word's pieces. Under per-character
+                    // breaking the pieces are break opportunities, not
+                    // shaping units: each piece's advance is its step in
+                    // the shaped whole word (successive prefix measures),
+                    // so kerning survives and the pieces sum to the
+                    // word's true advance. Shaping the pieces separately
+                    // would inflate the line by the word's total kerning
+                    // and wrap it early.
+                    List<(string Text, Size Size, double? Baseline, double Hang)> MeasurePieces(string word, bool lastCarriesSpace)
+                    {
+                        var result = new List<(string, Size, double?, double)>();
+                        double spaceAdvance = lastCarriesSpace ? measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width : 0;
+                        if (!perChar)
                         {
-                            var piece = pieces[j];
-                            bool partEnd = j == pieces.Length - 1 && moreWords;
-                            if (firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null)
+                            var segments = BreakableSegments(word).ToArray();
+                            for (int j = 0; j < segments.Length; j++)
                             {
-                                // The previous text node ended mid-word and
-                                // this one continues it: shape them as ONE
-                                // segment, or joining scripts (Arabic) break
-                                // at the seam. The merged segment keeps the
-                                // first node's identity and offsets (an
-                                // inline element opened around the second
-                                // part loses its union fragment for the word
-                                // — the word paints correctly, which is the
-                                // point of the merge).
+                                bool last = j == segments.Length - 1;
+                                var m = measurer.Measure(last && lastCarriesSpace ? segments[j] + " " : segments[j], nodeFontSize, nodeFace);
+                                result.Add((segments[j], m.Size, m.Baseline, last && lastCarriesSpace ? spaceAdvance : 0));
+                            }
+                            return result;
+                        }
+                        var whole = measurer.Measure(lastCarriesSpace ? word + " " : word, nodeFontSize, nodeFace);
+                        double prev = 0;
+                        for (int k = 0; k < word.Length; k++)
+                        {
+                            int len = char.IsHighSurrogate(word[k]) && k + 1 < word.Length ? 2 : 1;
+                            bool lastPiece = k + len >= word.Length;
+                            double upto = lastPiece ? whole.Size.Width : measurer.Measure(word[..(k + len)], nodeFontSize, nodeFace).Size.Width;
+                            result.Add((word.Substring(k, len), new Size(upto - prev, whole.Size.Height), whole.Baseline, lastPiece && lastCarriesSpace ? spaceAdvance : 0));
+                            prev = upto;
+                            k += len - 1;
+                        }
+                        return result;
+                    }
+                    if (nodeWs == "pre")
+                    {
+                        // Preserved text, no soft wrapping: each source
+                        // line is one unbreakable segment and newlines
+                        // are forced breaks. (A blank source line
+                        // contributes only its break — no height of its
+                        // own in this slice.)
+                        lastSegmentOpen = false;
+                        int start = 0, i = 0;
+                        while (i <= text.Length)
+                        {
+                            if (i == text.Length || text[i] is '\n' or '\r' or '\f')
+                            {
+                                if (i > start) Emit(text[start..i], start);
+                                if (i < text.Length)
+                                {
+                                    if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                                    EmitBreak();
+                                }
+                                start = i + 1;
+                            }
+                            i++;
+                        }
+                        return;
+                    }
+                    if (nodeWs is "pre-wrap" or "break-spaces")
+                    {
+                        // Preserved whitespace: every space is its own
+                        // item, newlines force breaks, words segment as
+                        // usual. A pre-wrap space may hang past a line end
+                        // (its whole advance is hang); a break-spaces
+                        // space never hangs — it wraps like a character,
+                        // which is the defining difference of the mode.
+                        // Cross-node word merging is not attempted in
+                        // preserved modes in this slice.
+                        lastSegmentOpen = false;
+                        int i = 0;
+                        while (i < text.Length)
+                        {
+                            char c = text[i];
+                            if (c is '\n' or '\r' or '\f')
+                            {
+                                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                                i++;
+                                EmitBreak();
+                                continue;
+                            }
+                            if (c is ' ' or '\t')
+                            {
+                                var m = measurer.Measure(c.ToString(), nodeFontSize, nodeFace);
+                                var id = $"{node.Id}#{segmentIndex++}";
+                                inlineFragments.Add(new(id, m.Size, m.Baseline, nodeWs == "pre-wrap" ? m.Size.Width : 0));
+                                words[id] = (node, c.ToString(), nodeFontSize, nodeColor, nodeFace, nodeBase + i, i);
+                                NoteFragment(id);
+                                lastSegmentId = id;
+                                i++;
+                                continue;
+                            }
+                            int wordStart = i;
+                            while (i < text.Length && text[i] is not (' ' or '\t' or '\r' or '\n' or '\f')) i++;
+                            int pieceOffset = wordStart;
+                            foreach (var (piece, pieceSize, pieceBaseline, _) in MeasurePieces(text[wordStart..i], false))
+                            {
+                                var id = $"{node.Id}#{segmentIndex++}";
+                                inlineFragments.Add(new(id, pieceSize, pieceBaseline));
+                                words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + pieceOffset, pieceOffset);
+                                NoteFragment(id);
+                                lastSegmentId = id;
+                                pieceOffset += piece.Length;
+                            }
+                        }
+                        return;
+                    }
+                    // normal / nowrap: whitespace collapses between
+                    // words; a word followed by more text in its node
+                    // carries its trailing space as hang, and a word
+                    // split across text nodes merges into one segment
+                    // (not under per-character breaking, where every
+                    // character must stay its own segment).
+                    int scan = 0;
+                    bool firstPieceOfNode = true;
+                    while (scan < text.Length)
+                    {
+                        while (scan < text.Length && IsWs(text[scan])) scan++;
+                        if (scan >= text.Length) break;
+                        int wordStart = scan;
+                        while (scan < text.Length && !IsWs(text[scan])) scan++;
+                        var wordText = text[wordStart..scan];
+                        bool moreWords = false;
+                        for (int k = scan; k < text.Length; k++) if (!IsWs(text[k])) { moreWords = true; break; }
+                        var pieces = MeasurePieces(wordText, moreWords);
+                        int pieceOffset = wordStart;
+                        for (int j = 0; j < pieces.Count; j++)
+                        {
+                            var (piece, pieceSize, pieceBaseline, pieceHang) = pieces[j];
+                            bool partEnd = j == pieces.Count - 1 && moreWords;
+                            if (!perChar && firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null)
+                            {
+                                // The previous text node ended mid-word
+                                // and this one continues it: shape them
+                                // as ONE segment, or joining scripts
+                                // (Arabic) break at the seam.
                                 var prev = words[lastSegmentId];
                                 var mergedText = prev.Text + piece;
                                 var m = measurer.Measure(partEnd ? mergedText + " " : mergedText, prev.FontSize, prev.Face);
-                                // A segment measured with its trailing
-                                // space: that space may hang past a line end,
-                                // so it must not count against the segment
-                                // when it is the line's last item.
                                 double mHang = partEnd ? measurer.Measure(" ", prev.FontSize, prev.Face).Size.Width : 0;
                                 inlineFragments[^1] = new(lastSegmentId, m.Size, m.Baseline, mHang);
                                 words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
                             }
                             else
                             {
-                                var measured = measurer.Measure(partEnd ? piece + " " : piece, nodeFontSize, nodeFace);
-                                double hang = partEnd ? measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width : 0;
                                 var id = $"{node.Id}#{segmentIndex++}";
-                                inlineFragments.Add(new(id, measured.Size, measured.Baseline, hang));
+                                inlineFragments.Add(new(id, pieceSize, pieceBaseline, pieceHang));
                                 words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + pieceOffset, pieceOffset);
                                 NoteFragment(id);
                                 lastSegmentId = id;
                             }
                             firstPieceOfNode = false;
                             pieceOffset += piece.Length;
-                            lastSegmentOpen = j == pieces.Length - 1 && !moreWords;
+                            lastSegmentOpen = j == pieces.Count - 1 && !moreWords;
                         }
                     }
                     if (text.Length == 0 || IsWs(text[^1])) lastSegmentOpen = false;
                     return;
                 }
+
                 if (node.Value.ForcedBreak)
                 {
                     // <br>: a zero-size item that ends the current line and
@@ -1071,10 +1214,10 @@ public static class DocumentLayout
                 }
                 bool track = node.Value.Kind == BoxKind.Inline && node.Value.SourceNodeId is not null;
                 if (track) { inlineElements[node.Id] = (node, []); openElements.Add(node.Id); }
-                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace);
+                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb);
                 if (track) openElements.Remove(node.Id);
             }
-            foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default);
+            foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak);
             if (inlineFragments.Count == 0) return ([], 0, []);
             // Bidirectional resolution for the whole run: the document
             // stays in logical order; the levels arrange each line's items
@@ -1197,7 +1340,7 @@ public static class DocumentLayout
                     double segLeft = absX, segRight = absX + width;
                     if (floats is not null)
                     {
-                        var interval = floats.AvailableAt(line.Bounds.Y, line.Bounds.Height);
+                        var interval = floats.LineIntervalAt(line.Bounds.Y, line.Bounds.Height);
                         segLeft = Math.Max(absX, interval.Left); segRight = Math.Min(absX + width, interval.Right);
                     }
                     dx = align == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
@@ -1271,7 +1414,7 @@ public static class DocumentLayout
                     // which can be wider than this run (nested blocks): the
                     // segment the line was actually broken against is the
                     // intersection, exactly as LineBuilder clamps it.
-                    var interval = floats.AvailableAt(line.Bounds.Y, line.Bounds.Height);
+                    var interval = floats.LineIntervalAt(line.Bounds.Y, line.Bounds.Height);
                     segLeft = Math.Max(absX, interval.Left); segRight = Math.Min(absX + width, interval.Right);
                 }
                 double dy = line.Fragments.Count > 0 && shifts.TryGetValue(line.Fragments[0], out var s0) ? s0.Dy : 0;

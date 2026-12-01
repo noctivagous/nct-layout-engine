@@ -25,21 +25,35 @@ public static class LineBuilder
         LineSpace Query(double top,double height,double required)
         {
             var result=space(top,height,required);
-            if(!double.IsFinite(result.Top)||!double.IsFinite(result.Left)||!double.IsFinite(result.Right)||result.Top<top||(required==0&&result.Top!=top)) throw new InvalidOperationException("Invalid available-space result.");
+            // Left/Right may be infinite: a space provider can report an
+            // interval narrowed only by obstacles, unbounded on a side
+            // where nothing intrudes (the caller clamps it to the line
+            // bounds before use). NaN is never valid.
+            if(!double.IsFinite(result.Top)||double.IsNaN(result.Left)||double.IsNaN(result.Right)||result.Top<top||(required==0&&result.Top!=top)) throw new InvalidOperationException("Invalid available-space result.");
             return result;
         }
         var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var lines=new List<BuiltLine>();var scaffold=new Scaffold("LineBuilder");var registry=new ElementRegistry();double top=bounds.Y;int index=0;
         while(index<items.Count)
         {
             var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
-            var members=new List<LineItem>();double width=0,ascent=0,descent=0,left=0;
+            var members=new List<LineItem>();double width=0,ascent=0,descent=0,left=0,trailingRun=0;
             while(index<items.Count)
             {
                 var f=items[index];var baseline=f.Baseline??f.Size.Height/2;var nextAscent=Math.Max(ascent,baseline);var nextDescent=Math.Max(descent,f.Size.Height-baseline);
                 var available=Query(top,nextAscent+nextDescent,0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
-                if(members.Count>0&&nextWidth-f.TrailingHang>Math.Max(0,candidateRight-candidateLeft))break;
+                // The discount is the hang at the candidate's trailing
+                // edge: the candidate's own hang, extended by the run of
+                // hang already trailing the line when the candidate is
+                // itself pure hang (a preserved space). A run of hanging
+                // spaces therefore hangs as a whole, however long it is;
+                // hang that ends up interior (a word follows) counts in
+                // full, as before.
+                bool pureHang=f.Size.Width>0&&f.TrailingHang>=f.Size.Width;
+                double discount=f.TrailingHang+(pureHang?trailingRun:0);
+                if(members.Count>0&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft))break;
                 left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;members.Add(f);index++;
+                trailingRun=f.TrailingHang+(pureHang?trailingRun:0);
                 if(f.BreakAfter)break;
             }
             var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;

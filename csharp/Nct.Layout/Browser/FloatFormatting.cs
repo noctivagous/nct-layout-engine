@@ -33,10 +33,19 @@ public sealed class FloatFormatting
         return copy;
     }
 
-    public FloatInterval AvailableAt(double top, double height)
+    public FloatInterval AvailableAt(double top, double height) => Available(top, height, clip: true);
+
+    /// <summary>The interval a line box may use at a band: narrowed only
+    /// by floats, NOT clipped to this context's bounds. A child whose
+    /// content box extends past the context's edge (negative margins)
+    /// still gets its full width — no float exists out there to exclude
+    /// it. Float placement keeps using the clipped AvailableAt.</summary>
+    public FloatInterval LineIntervalAt(double top, double height) => Available(top, height, clip: false);
+
+    private FloatInterval Available(double top, double height, bool clip)
     {
         if (!double.IsFinite(top) || !double.IsFinite(height) || height < 0) throw new ArgumentException("Invalid line band.");
-        double left = bounds.X, right = bounds.X + bounds.Width;
+        double left = clip ? bounds.X : double.NegativeInfinity, right = clip ? bounds.X + bounds.Width : double.PositiveInfinity;
         foreach (var f in floats)
         {
             // Zero-height floats do not exclude line boxes.
@@ -57,12 +66,24 @@ public sealed class FloatFormatting
     }
 
     /// <summary>Find the first band at or below top that can accommodate a measured line.</summary>
-    public (double Top, FloatInterval Interval) FindLineBand(double top, double height, double requiredWidth)
+    public (double Top, FloatInterval Interval) FindLineBand(double top, double height, double requiredWidth) => FindBand(top, height, requiredWidth, clip: true);
+
+    /// <summary>FindLineBand over the unclipped line interval (see
+    /// LineIntervalAt): the first band at or below top whose float-free
+    /// span, clamped to the run's own bounds, fits the required width.
+    /// The returned interval stays unclipped — placement clamps it to
+    /// the run bounds itself; only the fit judgment needs them, since
+    /// an unbounded span would otherwise "fit" every item beside a
+    /// float instead of moving below it.</summary>
+    public (double Top, FloatInterval Interval) FindLineBandForLine(double top, double height, double requiredWidth, Rect runBounds) => FindBand(top, height, requiredWidth, clip: false, runBounds);
+
+    private (double Top, FloatInterval Interval) FindBand(double top, double height, double requiredWidth, bool clip, Rect? runBounds = null)
     {
         if (!double.IsFinite(requiredWidth) || requiredWidth < 0) throw new ArgumentException("Invalid line width.");
         while (true)
         {
-            var interval = AvailableAt(top, height);
+            var interval = Available(top, height, clip);
+            if (runBounds is { } run) interval = new(Math.Max(interval.Left, run.X), Math.Min(interval.Right, run.X + run.Width));
             if (interval.Width >= requiredWidth) return (top, interval);
             var bottoms = floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < top + height && f.Bounds.Y + f.Bounds.Height > top)
                 .Select(f => f.Bounds.Y + f.Bounds.Height).ToArray();
