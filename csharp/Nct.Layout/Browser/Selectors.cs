@@ -14,15 +14,33 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 /// with selector-list arguments; state pseudo-classes answered from the
 /// document (:link, :any-link, :checked, :disabled, :enabled, :required,
 /// :optional, :read-only, :read-write, :placeholder-shown, :lang(), :dir()).
-/// Dynamic pseudo-classes (:hover, :focus, :visited, …) and all
-/// pseudo-elements parse but never match an element: this engine has no
-/// interaction state to answer them with and generates no pseudo boxes, so
-/// a rule like "a:hover, .b { … }" still styles .b instead of being
-/// dropped wholesale. :has() takes relative selectors (an optional
+/// Dynamic pseudo-classes (:hover, :active, :focus, :focus-visible,
+/// :focus-within, :target) match against the InteractionState the host
+/// supplies at cascade time; without one they never match, so a rule
+/// like "a:hover, .b { … }" still styles .b instead of being dropped
+/// wholesale. (:visited and :user-valid/:user-invalid have no state
+/// model here and never match.) :has() takes relative selectors (an optional
 /// leading combinator anchors the argument at the candidate element).
 /// Genuinely unmodelled syntax (:nth-col(), attribute operators other
 /// than =) is rejected with FormatException.
 /// </summary>
+/// <summary>
+/// The interaction snapshot dynamic pseudo-classes answer from,
+/// supplied by the host each time it computes styles: the element
+/// under the pointer (hover), the element being pressed (active),
+/// the focused element, and the current URL's fragment (target).
+/// Node ids are BrowserDocument node ids. :hover/:active apply to
+/// the named element and its ancestors; :focus-within likewise for
+/// the focused element. :focus-visible shares :focus's answer in
+/// this model — focus here arrives by keyboard, key-click or tap on
+/// a control, and the engine keeps no modality history to separate
+/// them. A null state (the default everywhere) matches nothing.
+/// </summary>
+public sealed record InteractionState(string? HoveredNodeId = null, string? FocusedNodeId = null, string? ActiveNodeId = null, string? FragmentId = null)
+{
+    public static readonly InteractionState None = new();
+}
+
 public sealed class BrowserSelector
 {
     private enum Relation { None, Descendant, Child, NextSibling, Sibling }
@@ -38,8 +56,10 @@ public sealed class BrowserSelector
     private static readonly HashSet<string> StatePseudos = new(StringComparer.Ordinal)
     { "link", "any-link", "checked", "disabled", "enabled", "required", "optional", "read-only", "read-write", "placeholder-shown",
       "valid", "invalid", "in-range", "out-of-range" };
+    private static readonly HashSet<string> DynamicPseudos = new(StringComparer.Ordinal)
+    { "hover", "active", "focus", "focus-visible", "focus-within", "target" };
     private static readonly HashSet<string> NeverMatchPseudos = new(StringComparer.Ordinal)
-    { "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target",
+    { "visited",
       "user-valid", "user-invalid",
       "default", "indeterminate", "autofill", "fullscreen", "modal", "paused",
       "playing", "muted", "locked", "seeking", "buffering", "stalled",
@@ -146,7 +166,7 @@ public sealed class BrowserSelector
                                 throw new FormatException($"Unsupported functional pseudo-class :{name}().");
                         }
                     }
-                    if(StructuralPseudos.Contains(name)||StatePseudos.Contains(name)){tests.Add(new(':',name));classes++;continue;}
+                    if(StructuralPseudos.Contains(name)||StatePseudos.Contains(name)||DynamicPseudos.Contains(name)){tests.Add(new(':',name));classes++;continue;}
                     if(NeverMatchPseudos.Contains(name)||name.StartsWith('-')){tests.Add(new(':',name));classes++;continue;}
                     throw new FormatException($"Unsupported pseudo-class :{name}.");
                 }
@@ -238,40 +258,40 @@ public sealed class BrowserSelector
     }
 
     /// <summary>Matches one node against the whole selector, using scope as the outer ancestor boundary.</summary>
-    public bool Matches(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node)
+    public bool Matches(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,InteractionState? interaction=null)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(scope);ArgumentNullException.ThrowIfNull(node);
-        return node.Kind==BrowserNodeKind.Element&&Match(document,scope,node,parts.Count-1);
+        return node.Kind==BrowserNodeKind.Element&&Match(document,scope,node,parts.Count-1,interaction);
     }
 
     /// <summary>Matches the ORIGIN element of the pseudo-element this
     /// selector targets: the selector with its final pseudo-element
     /// test treated as satisfied. Used to compute ::before/::after
     /// styles for the element the pseudo box hangs off.</summary>
-    public bool MatchesOrigin(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node)
+    public bool MatchesOrigin(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,InteractionState? interaction=null)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(scope);ArgumentNullException.ThrowIfNull(node);
-        return node.Kind==BrowserNodeKind.Element&&!PseudoMisplaced&&MatchCore(document,scope,node,parts.Count-1,out _,origin:true);
+        return node.Kind==BrowserNodeKind.Element&&!PseudoMisplaced&&MatchCore(document,scope,node,parts.Count-1,out _,interaction,origin:true);
     }
 
     /// <summary>Matches descendants of scope, using scope itself as the outer ancestor boundary.</summary>
-    public IReadOnlyList<BrowserDocument.Node> QueryAll(BrowserDocument document,BrowserDocument.Node scope)
+    public IReadOnlyList<BrowserDocument.Node> QueryAll(BrowserDocument document,BrowserDocument.Node scope,InteractionState? interaction=null)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(scope);
-        return document.Descendants(scope).Where(n=>Matches(document,scope,n)).ToArray();
+        return document.Descendants(scope).Where(n=>Matches(document,scope,n,interaction)).ToArray();
     }
 
-    private bool Match(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index) =>
-        MatchCore(document,scope,node,index,out _);
+    private bool Match(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,InteractionState? interaction) =>
+        MatchCore(document,scope,node,index,out _,interaction);
 
     /// <summary>Match, also reporting the node that matched the
     /// selector's leftmost compound (the anchor point a :has()
     /// argument is judged against). In origin mode the final
     /// compound's pseudo-element test is treated as satisfied.</summary>
-    private bool MatchCore(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,out BrowserDocument.Node? leftmost,bool origin=false)
+    private bool MatchCore(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,out BrowserDocument.Node? leftmost,InteractionState? interaction=null,bool origin=false)
     {
         leftmost=null;
-        if(!MatchesPart(document,scope,node,parts[index],origin&&index==parts.Count-1))return false;
+        if(!MatchesPart(document,scope,node,parts[index],interaction,origin&&index==parts.Count-1))return false;
         if(index==0){leftmost=node;return true;}
         if(ReferenceEquals(node,scope))return false;
         if(parts[index].Relation is Relation.NextSibling or Relation.Sibling)
@@ -285,14 +305,14 @@ public sealed class BrowserSelector
             for(int j=at-1;j>=0;j--)
             {
                 if(siblings[j].Kind!=BrowserNodeKind.Element)continue;
-                if(MatchCore(document,scope,siblings[j],index-1,out leftmost))return true;
+                if(MatchCore(document,scope,siblings[j],index-1,out leftmost,interaction))return true;
                 if(parts[index].Relation==Relation.NextSibling)break;
             }
             return false;
         }
         var parent=node.Parent;while(parent is not null)
         {
-            if(MatchCore(document,scope,parent,index-1,out leftmost))return true;
+            if(MatchCore(document,scope,parent,index-1,out leftmost,interaction))return true;
             if(parts[index].Relation==Relation.Child||ReferenceEquals(parent,scope))break;
             parent=parent.Parent;
         }
@@ -303,7 +323,7 @@ public sealed class BrowserSelector
     /// argument selector must match some node in the anchor's search
     /// space, with its leftmost compound standing in the anchor
     /// relation to the candidate.</summary>
-    private bool HasMatch(BrowserDocument document,BrowserDocument.Node candidate,BrowserSelector arg,Relation anchor)
+    private bool HasMatch(BrowserDocument document,BrowserDocument.Node candidate,BrowserSelector arg,Relation anchor,InteractionState? interaction=null)
     {
         IEnumerable<BrowserDocument.Node> Space()
         {
@@ -326,7 +346,7 @@ public sealed class BrowserSelector
         }
         foreach(var y in Space())
         {
-            if(!arg.MatchCore(document,document.DocumentNode,y,arg.parts.Count-1,out var leftmost)||leftmost is null)continue;
+            if(!arg.MatchCore(document,document.DocumentNode,y,arg.parts.Count-1,out var leftmost,interaction)||leftmost is null)continue;
             bool holds=anchor switch
             {
                 Relation.Child=>leftmost.Parent?.Id==candidate.Id,
@@ -370,7 +390,7 @@ public sealed class BrowserSelector
         return false;
     }
 
-    private bool MatchesPart(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Part part,bool skipPseudo=false)
+    private bool MatchesPart(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Part part,InteractionState? interaction=null,bool skipPseudo=false)
     {
         if(node.Kind!=BrowserNodeKind.Element)return false;
         foreach(var test in part.Tests)
@@ -385,21 +405,27 @@ public sealed class BrowserSelector
             if(test.Kind=='#'&&value!=test.Name)return false;
             if(test.Kind=='.'&&(value is null||!value.Split([' ','\t','\r','\n','\f'],StringSplitOptions.RemoveEmptyEntries).Contains(test.Name,StringComparer.Ordinal)))return false;
             if(test.Kind=='['&&(value is null||test.Value is not null&&value!=test.Value))return false;
-            if(test.Kind==':'&&!MatchesPseudo(document,scope,node,test))return false;
+            if(test.Kind==':'&&!MatchesPseudo(document,scope,node,test,interaction))return false;
         }
         return true;
     }
 
-    private bool MatchesPseudo(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Simple test)
+    private bool MatchesPseudo(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Simple test,InteractionState? interaction=null)
     {
         switch(test.Name)
         {
-            case "not": return !test.Args!.Any(a=>a.Matches(document,scope,node));
-            case "is": case "where": return test.Args!.Any(a=>a.Matches(document,scope,node));
+            case "not": return !test.Args!.Any(a=>a.Matches(document,scope,node,interaction));
+            case "is": case "where": return test.Args!.Any(a=>a.Matches(document,scope,node,interaction));
             case "has":
                 for(int ai=0;ai<test.Args!.Count;ai++)
-                    if(HasMatch(document,node,test.Args[ai],test.Anchors![ai]))return true;
+                    if(HasMatch(document,node,test.Args[ai],test.Anchors![ai],interaction))return true;
                 return false;
+            case "hover": return IsSelfOrAncestor(document,node,interaction?.HoveredNodeId);
+            case "active": return IsSelfOrAncestor(document,node,interaction?.ActiveNodeId);
+            case "focus": return interaction?.FocusedNodeId is { } focusId&&node.Id==focusId;
+            case "focus-visible": return interaction?.FocusedNodeId is { } visibleId&&node.Id==visibleId;
+            case "focus-within": return IsSelfOrAncestor(document,node,interaction?.FocusedNodeId);
+            case "target": return interaction?.FragmentId is { Length: > 0 } fragment&&node.GetAttribute("id")==fragment;
             case "nth-child": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:false).Index);
             case "nth-last-child": { var p=SiblingPosition(node,ofType:false); return NthMatches(test.Nth!.Value,p.Count-p.Index+1); }
             case "nth-of-type": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:true).Index);
@@ -449,8 +475,20 @@ public sealed class BrowserSelector
                 }
                 return wanted=="ltr";
             }
-            default: return false; // dynamic pseudo-classes: no interaction state
+            default: return false; // no interaction state supplied, or a pseudo-class with no state model here
         }
+    }
+
+    /// <summary>True when node is the named element or one of its
+    /// ancestors — the shape of :hover, :active and :focus-within,
+    /// which apply up the ancestor chain from the element actually
+    /// pointed at, pressed, or focused.</summary>
+    private static bool IsSelfOrAncestor(BrowserDocument document,BrowserDocument.Node node,string? targetId)
+    {
+        if(targetId is null)return false;
+        var target=document.Descendants(document.DocumentNode).FirstOrDefault(n=>n.Id==targetId);
+        for(var n=target;n is not null;n=n.Parent)if(n.Id==node.Id)return true;
+        return false;
     }
 
     /// <summary>Constraint-validation state from the document alone

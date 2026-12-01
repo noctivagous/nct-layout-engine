@@ -36,6 +36,17 @@ public interface ITextMeasurer
     /// face-less overload, so existing measurers keep working; hosts that can
     /// resolve families override it — layout always calls this overload.</summary>
     TextMeasure Measure(string text, double fontSize, FontFace face) => Measure(text, fontSize);
+
+    /// <summary>Per-character advances of the text shaped as a whole, one
+    /// entry per UTF-16 code unit in logical order, or null when the host
+    /// cannot provide them. Layout uses these to slice a word that is
+    /// shaped as one segment across an element boundary: re-measuring a
+    /// prefix shapes it as if it ended the word, which mis-prices joining
+    /// scripts (Arabic letter forms change at word end; ligatures span
+    /// the cut). A ligature's advance belongs to its first character and
+    /// the characters it covers get 0, so range sums are exact at cluster
+    /// boundaries. The entries should sum to Measure's width.</summary>
+    System.Collections.Generic.IReadOnlyList<double>? ClusterAdvances(string text, double fontSize, FontFace face) => null;
 }
 
 /// <summary>The paragraph direction a bidi resolution is requested for:

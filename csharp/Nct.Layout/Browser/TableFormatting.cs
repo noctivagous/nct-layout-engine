@@ -9,7 +9,7 @@ public sealed record TableLayout(IReadOnlyDictionary<string, Rect> Cells, IReadO
 /// <summary>A measured, separated-border table grid with auto-sized columns.</summary>
 public static class TableFormatting
 {
-    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null)
+    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null, bool fixedLayout = false, IReadOnlyList<double?>? fixedColumns = null)
     {
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || rows < 1 || columns < 1 || !double.IsFinite(availableWidth) || availableWidth < 0 || !double.IsFinite(columnGap) || columnGap < 0 || !double.IsFinite(rowGap) || rowGap < 0)
             throw new ArgumentException("Invalid table dimensions or spacing.");
@@ -32,7 +32,10 @@ public static class TableFormatting
         }
         foreach (var cell in cells.OrderBy(c => c.RowSpan))
             GrowTo(heights, cell.Row, cell.RowSpan, Math.Max(0, cell.Height - rowGap * (cell.RowSpan - 1)));
-        var gaps = columnGap * (columns - 1);
+        // Spacing lives between tracks only; the caller offsets the
+        // origin and pads the table's size for the separated model's
+        // edge spacing (border-spacing applies at the table's edges).
+        var gaps = columnGap * Math.Max(0, columns - 1);
         var intrinsic = new IntrinsicWidths(min.Sum() + gaps, max.Sum() + gaps);
         // A table with a specified width fills it exactly: its columns
         // take the full width (never below their min-content sum, where
@@ -61,7 +64,24 @@ public static class TableFormatting
                 percent[cell.Column] = Math.Max(percent[cell.Column] ?? 0, sp);
         }
         double[] widths;
-        if (specified.Any(s => s is not null) || percent.Any(s => s is not null))
+        if (fixedLayout)
+        {
+            // Fixed layout (CSS 2.1 §17.5.2.2): column widths come from
+            // the column elements and the first row's cells alone —
+            // content never sizes a column. Columns without an assigned
+            // width share what the table's width leaves them; the
+            // table's width is its specified width, else the available
+            // width when any column is unassigned, else the sum.
+            var assigned = new double?[columns];
+            if (fixedColumns is not null) for (int i = 0; i < Math.Min(columns, fixedColumns.Count); i++) assigned[i] = fixedColumns[i];
+            double assignedSum = assigned.Sum(a => a ?? 0);
+            int unassigned = assigned.Count(a => a is null);
+            double basis = exactWidth ?? (unassigned > 0 ? availableWidth : assignedSum + gaps);
+            double share = unassigned > 0 ? Math.Max(0, basis - assignedSum - gaps) / unassigned : 0;
+            widths = new double[columns];
+            for (int i = 0; i < columns; i++) widths[i] = assigned[i] ?? share;
+        }
+        else if (specified.Any(s => s is not null) || percent.Any(s => s is not null))
         {
             var desired = new double[columns];
             double budget = target;
@@ -111,7 +131,7 @@ public static class TableFormatting
             var rect = new Rect(x[cell.Column], y[cell.Row], widths.Skip(cell.Column).Take(cell.ColumnSpan).Sum() + columnGap * (cell.ColumnSpan - 1), heights.Skip(cell.Row).Take(cell.RowSpan).Sum() + rowGap * (cell.RowSpan - 1));
             boxes.Add(cell.Id, rect); registry.RegisterBox(cell.Id, rect);
         }
-        return new(boxes, widths, heights, intrinsic, new Rect(origin.X, origin.Y, widths.Sum() + gaps, heights.Sum() + rowGap * (rows - 1)), registry.EmitInto(new Scaffold("BrowserTable"), origin));
+        return new(boxes, widths, heights, intrinsic, new Rect(origin.X, origin.Y, widths.Sum() + gaps, heights.Sum() + rowGap * Math.Max(0, rows - 1)), registry.EmitInto(new Scaffold("BrowserTable"), origin));
     }
 
     private static void GrowTo(double[] tracks, int start, int count, double required)

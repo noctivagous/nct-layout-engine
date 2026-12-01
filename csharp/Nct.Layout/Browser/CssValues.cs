@@ -224,6 +224,19 @@ public static class CssShorthand
         if (color is not null) result.Add(("border-color", color));
         return result;
     }
+
+    /// <summary>Expands a border side shorthand (border-top and its
+    /// siblings) into that side's longhands: border-&lt;side&gt;-width,
+    /// -style and -color, with the same token rules as the border
+    /// shorthand itself.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandBorderSide(string side, string source)
+        => ExpandBorder(source).Select(e => (Property: e.Property switch
+        {
+            "border-width" => $"border-{side}-width",
+            "border-style" => $"border-{side}-style",
+            "border-color" => $"border-{side}-color",
+            _ => e.Property,
+        }, e.Value)).ToArray();
 }
 
 /// <summary>Resolution of the content property for generated boxes.</summary>

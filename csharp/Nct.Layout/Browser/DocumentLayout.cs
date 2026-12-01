@@ -4,7 +4,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false);
 
 /// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
 /// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
@@ -33,11 +33,14 @@ public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double Cont
 {
     /// <summary>Line-level detail for text runs (see LayoutLine), in layout order.</summary>
     public IReadOnlyList<LayoutLine> Lines { get; init; } = [];
-    /// <summary>Deepest fragment under the point, scanning paint order from the top.</summary>
+    /// <summary>Deepest fragment under the point, scanning paint order from the top.
+    /// Hit-transparent fragments (table structure boxes) are skipped: a point over a
+    /// row lands on the cell under it, or on the table where no cell covers it.</summary>
     public Fragment? HitTest(double x, double y)
     {
         for (int i = Fragments.Count - 1; i >= 0; i--)
         {
+            if (Fragments[i].HitTestTransparent) continue;
             var r = Fragments[i].BorderBox;
             if (x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height) return Fragments[i];
         }
@@ -143,6 +146,12 @@ public static class DocumentLayout
             /// when the box has no baseline of its own (an inline-block
             /// then aligns on its bottom margin edge).</summary>
             public double? Baseline { get; init; }
+
+            /// <summary>The box's FIRST in-flow line box's baseline, on
+            /// the same terms as <see cref="Baseline"/> — flexbox
+            /// baseline alignment uses the first baseline set, where
+            /// inline layout uses the last.</summary>
+            public double? FirstBaseline { get; init; }
         }
 
         internal static LayoutLine TranslateLine(LayoutLine line, double dx, double dy) => line with
@@ -207,7 +216,16 @@ public static class DocumentLayout
                 }
                 catch (FormatException) { }
             }
-            double Side(string side, double fallback) => Length(style, $"{name}-{side}", context) ?? fallback;
+            // The border group's per-side longhands sit the other way
+            // round (border-top-width, not border-width-top).
+            string Longhand(string side) => name switch
+            {
+                "border-width" => $"border-{side}-width",
+                "border-style" => $"border-{side}-style",
+                "border-color" => $"border-{side}-color",
+                _ => $"{name}-{side}",
+            };
+            double Side(string side, double fallback) => Length(style, Longhand(side), context) ?? fallback;
             return new(Side("top", result.Top), Side("right", result.Right), Side("bottom", result.Bottom), Side("left", result.Left));
         }
 
@@ -322,6 +340,19 @@ public static class DocumentLayout
         // ----- max-content -----
 
         private double InlineMaxWidth(TreeDocument<BoxData>.Node node, double parentFontSize, FontFace? parentFace = null)
+            => InlineInfo(node, parentFontSize, parentFace).Width;
+
+        /// <summary>An inline node's max-content width plus the boundary
+        /// spaces at its edges: Lead/Trail are the advances of a collapsed
+        /// space the node starts/ends with (0 when it does not), and
+        /// Content says whether it contributes any non-space advance.
+        /// A sequence of siblings joins with ONE space wherever a
+        /// trailing space of the left node or a leading space of the
+        /// right node exists — the same rule layout applies across
+        /// text-node boundaries (see the pending-space flush in
+        /// LayoutRun); measuring each node in isolation drops those
+        /// spaces and under-measures the run.</summary>
+        private (double Width, double Lead, double Trail, bool Content) InlineInfo(TreeDocument<BoxData>.Node node, double parentFontSize, FontFace? parentFace = null)
         {
             var style = StyleOf(node);
             var fontSize = FontSize(style, parentFontSize);
@@ -331,18 +362,31 @@ public static class DocumentLayout
                 var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
                 double total = 0;
                 for (int i = 0; i < parts.Length; i++) total += measurer.Measure(i + 1 < parts.Length ? parts[i] + " " : parts[i], fontSize, face).Size.Width;
-                return total;
+                double space = parts.Length > 0 || text.Length > 0 ? measurer.Measure(" ", fontSize, face).Size.Width : 0;
+                bool lead = text.Length > 0 && text[0] is ' ' or '\t' or '\r' or '\n' or '\f';
+                bool trail = text.Length > 0 && text[^1] is ' ' or '\t' or '\r' or '\n' or '\f';
+                return (total, lead ? space : 0, trail ? space : 0, parts.Length > 0);
             }
-            if (node.Value.Kind == BoxKind.InlineBlock) return MaxContentOuter(node, parentFontSize);
+            if (node.Value.Kind == BoxKind.InlineBlock) return (MaxContentOuter(node, parentFontSize), 0, 0, true);
             // A forced break (<br>) splits the run into segments; the
             // max-content contribution is the widest segment, not the sum.
-            double segment = 0, widest = 0;
+            double segment = 0, widest = 0, pend = 0, segLead = 0, segTrail = 0;
+            bool have = false, leadSet = false;
             foreach (var c in node.Children)
             {
-                if (c.Value.ForcedBreak) { widest = Math.Max(widest, segment); segment = 0; continue; }
-                segment += InlineMaxWidth(c, fontSize, face);
+                if (c.Value.ForcedBreak) { widest = Math.Max(widest, segment); segment = 0; have = false; pend = 0; continue; }
+                var info = InlineInfo(c, fontSize, face);
+                if (!leadSet) { segLead = info.Lead; if (info.Content || info.Lead > 0) leadSet = true; }
+                if (info.Content)
+                {
+                    if (have) segment += pend > 0 ? pend : info.Lead;
+                    segment += info.Width; have = true; pend = info.Trail;
+                }
+                else if (pend == 0) pend = Math.Max(info.Lead, info.Trail);
             }
-            return Math.Max(widest, segment);
+            segTrail = have ? pend : 0;
+            if (!have) { segLead = pend; segTrail = pend; }
+            return (Math.Max(widest, segment), segLead, segTrail, have);
         }
 
         /// <summary>Outer (margin-inclusive) max-content width of a box, approximating CSS max-content sizing.</summary>
@@ -364,16 +408,27 @@ public static class DocumentLayout
                 // items along the main axis (plus gaps); other containers
                 // take their widest block child or their inline sum.
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
-                double content = 0, inlineSum = 0;
+                double content = 0, inlineSum = 0, inlinePend = 0;
+                bool inlineHave = false;
                 foreach (var child in box.Children)
                 {
-                    if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; continue; }
+                    if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; inlineHave = false; inlinePend = 0; continue; }
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
                         if (flexRow) inlineSum += MaxContentOuter(child, fontSize);
                         else content = Math.Max(content, MaxContentOuter(child, fontSize));
                     }
-                    else inlineSum += InlineMaxWidth(child, fontSize, FaceOf(style, FontFace.Default));
+                    else if (flexRow) inlineSum += InlineMaxWidth(child, fontSize, FaceOf(style, FontFace.Default));
+                    else
+                    {
+                        var info = InlineInfo(child, fontSize, FaceOf(style, FontFace.Default));
+                        if (info.Content)
+                        {
+                            if (inlineHave) inlineSum += inlinePend > 0 ? inlinePend : info.Lead;
+                            inlineSum += info.Width; inlineHave = true; inlinePend = info.Trail;
+                        }
+                        else if (inlinePend == 0) inlinePend = Math.Max(info.Lead, info.Trail);
+                    }
                 }
                 if (flexRow && box.Children.Count > 1) inlineSum += Gaps(style, context).Column * (box.Children.Count - 1);
                 borderWidth = Math.Max(content, inlineSum) + extras;
@@ -451,21 +506,26 @@ public static class DocumentLayout
                 }
                 catch (FormatException) { }
             }
-            var rowBoxes = new List<TreeDocument<BoxData>.Node>();
+            var rowEntries = new List<(TreeDocument<BoxData>.Node Row, TreeDocument<BoxData>.Node? Group)>();
+            var columnBoxes = new List<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group)>();
             foreach (var child in box.Children)
             {
-                if (child.Value.Kind == BoxKind.TableRow) rowBoxes.Add(child);
-                else if (child.Value.Kind == BoxKind.TableRowGroup) rowBoxes.AddRange(child.Children.Where(c => c.Value.Kind == BoxKind.TableRow));
+                if (child.Value.Kind == BoxKind.TableRow) rowEntries.Add((child, null));
+                else if (child.Value.Kind == BoxKind.TableRowGroup)
+                    foreach (var row in child.Children.Where(c => c.Value.Kind == BoxKind.TableRow)) rowEntries.Add((row, child));
+                else if (child.Value.Kind == BoxKind.TableColumn) columnBoxes.Add((child, null));
+                else if (child.Value.Kind == BoxKind.TableColumnGroup)
+                    foreach (var col in child.Children.Where(c => c.Value.Kind == BoxKind.TableColumn)) columnBoxes.Add((col, child));
                 else note("A non-row child of a table is skipped in this slice.");
             }
-            int rows = rowBoxes.Count;
+            int rows = rowEntries.Count;
             var occupied = new HashSet<(int, int)>();
             var cells = new List<(TreeDocument<BoxData>.Node Cell, int Row, int Col)>();
             int columns = 0;
             for (int r = 0; r < rows; r++)
             {
                 int c = 0;
-                foreach (var cell in rowBoxes[r].Children.Where(ch => ch.Value.Kind == BoxKind.TableCell))
+                foreach (var cell in rowEntries[r].Row.Children.Where(ch => ch.Value.Kind == BoxKind.TableCell))
                 {
                     while (occupied.Contains((r, c))) c++;
                     int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
@@ -499,7 +559,42 @@ public static class DocumentLayout
             // The table's own specified width (style or width-attribute
             // hint) makes its columns fill the resolved content width.
             double? exactWidth = style?.Get("width") is { } tableWidth && tableWidth != "auto" ? contentWidth : null;
-            var widths = TableFormatting.Layout(new Point(contentX, contentY), rows, columns, proto, contentWidth, columnGap, rowGap, exactWidth).ColumnWidths;
+            // Fixed layout: column widths come from the <col> elements
+            // (a column group's width covers its columns when a column
+            // has none), then from the first row's cells; percentages
+            // resolve against the table's used content width.
+            bool fixedLayout = style?.Get("table-layout") == "fixed";
+            double?[]? fixedColumns = null;
+            if (fixedLayout)
+            {
+                double basis = exactWidth ?? contentWidth;
+                double? ResolveSpec(TreeDocument<BoxData>.Node node)
+                {
+                    var sp = SpecifiedOf(node);
+                    return sp.Px ?? (sp.Pct is { } pc ? pc * basis : null);
+                }
+                var specs = new List<double?>();
+                foreach (var (col, group) in columnBoxes)
+                {
+                    var w = ResolveSpec(col) ?? (group is not null ? ResolveSpec(group) : null);
+                    for (int k = 0; k < Math.Max(1, col.Value.ColumnSpan); k++) specs.Add(w);
+                }
+                fixedColumns = new double?[columns];
+                for (int i = 0; i < Math.Min(columns, specs.Count); i++) fixedColumns[i] = specs[i];
+                foreach (var x in cells)
+                {
+                    if (x.Row != 0 || x.Cell.Value.ColumnSpan != 1 || fixedColumns[x.Col] is not null) continue;
+                    fixedColumns[x.Col] = ResolveSpec(x.Cell);
+                }
+            }
+            // TableFormatting works in track space (spacing between
+            // tracks only); the separated model also puts spacing at
+            // the table's edges, so the origin shifts by one gap and
+            // the track space is the content box minus both edges.
+            var trackOrigin = new Point(contentX + columnGap, contentY + rowGap);
+            double trackAvailable = Math.Max(0, contentWidth - 2 * columnGap);
+            double? trackExact = exactWidth is { } ew ? Math.Max(0, ew - 2 * columnGap) : null;
+            var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns).ColumnWidths;
             var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid)>();
             var finalCells = new List<TableCell>();
             foreach (var x in cells)
@@ -510,8 +605,8 @@ public static class DocumentLayout
                 finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, fs.Px, fs.Pct));
                 laidCells.Add((x, laid));
             }
-            var table = TableFormatting.Layout(new Point(contentX, contentY), rows, columns, finalCells, contentWidth, columnGap, rowGap, exactWidth);
-            var fragments = new List<Fragment>();
+            var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns);
+            var cellsByRow = new Dictionary<int, List<Fragment>>();
             foreach (var (x, laid) in laidCells)
             {
                 var rect = table.Cells[x.Cell.Id];
@@ -526,9 +621,70 @@ public static class DocumentLayout
                         ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, rect.Width - (f.BorderBox.Width - f.ContentBox.Width)), Math.Max(0, rect.Height - (f.BorderBox.Height - f.ContentBox.Height)))
                     };
                 }
-                fragments.AddRange(translated);
+                if (!cellsByRow.TryGetValue(x.Row, out var bucket)) cellsByRow[x.Row] = bucket = new List<Fragment>();
+                bucket.AddRange(translated);
             }
-            return (table.Bounds.Height, table.Bounds.Width, fragments);
+            // Structure geometry (GEOMETRY-CONTRACT class 1): rows, row
+            // groups, columns and column groups are real CSS boxes and
+            // are emitted as fragments. In the separated model they all
+            // live in track space: a row spans the tracks at its row's
+            // y/height, a row group is the union of its rows (with the
+            // spacing between them), a column is its track's x/width
+            // over the tracks' full height, a column group the union of
+            // its columns — the boxes Chrome reports. They paint in the
+            // table's layer order (column groups, columns, row groups,
+            // rows, then cells) and are never hit-test targets.
+            static Fragment Structure(TreeDocument<BoxData>.Node node, Rect rect) => new(node.Id, node.Value.SourceNodeId, rect, rect, null, HitTestTransparent: true);
+            var fragments = new List<Fragment>();
+            var rowY = new double[rows];
+            {
+                double yy = table.Bounds.Y;
+                for (int r = 0; r < rows; r++) { rowY[r] = yy; yy += table.RowHeights[r] + rowGap; }
+            }
+            var colRects = new List<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group, Rect Rect)>();
+            {
+                int ci = 0;
+                foreach (var (col, group) in columnBoxes)
+                {
+                    int span = Math.Max(1, col.Value.ColumnSpan);
+                    if (ci + span > columns) span = Math.Max(0, columns - ci);
+                    if (span > 0)
+                    {
+                        double cx = table.Bounds.X;
+                        for (int k = 0; k < ci; k++) cx += table.ColumnWidths[k] + columnGap;
+                        double cw = 0;
+                        for (int k = 0; k < span; k++) cw += table.ColumnWidths[ci + k] + (k > 0 ? columnGap : 0);
+                        colRects.Add((col, group, new Rect(cx, table.Bounds.Y, cw, table.Bounds.Height)));
+                    }
+                    ci += Math.Max(1, col.Value.ColumnSpan);
+                }
+            }
+            var emittedGroups = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (_, group, _) in colRects)
+            {
+                if (group is null || group.Value.SourceNodeId is null || !emittedGroups.Add(group.Id)) continue;
+                var own = colRects.Where(cr => ReferenceEquals(cr.Group, group)).Select(cr => cr.Rect).ToList();
+                var union = new Rect(own[0].X, own[0].Y, own[^1].X + own[^1].Width - own[0].X, own[0].Height);
+                fragments.Add(Structure(group, union));
+            }
+            foreach (var (col, _, rect) in colRects)
+                if (col.Value.SourceNodeId is not null) fragments.Add(Structure(col, rect));
+            var emittedRowGroups = new HashSet<string>(StringComparer.Ordinal);
+            for (int r = 0; r < rows; r++)
+            {
+                var (rowNode, groupNode) = rowEntries[r];
+                if (groupNode is not null && groupNode.Value.SourceNodeId is not null && emittedRowGroups.Add(groupNode.Id))
+                {
+                    int last = r;
+                    while (last + 1 < rows && ReferenceEquals(rowEntries[last + 1].Group, groupNode)) last++;
+                    var groupRect = new Rect(table.Bounds.X, rowY[r], table.Bounds.Width, rowY[last] + table.RowHeights[last] - rowY[r]);
+                    fragments.Add(Structure(groupNode, groupRect));
+                }
+                if (rowNode.Value.SourceNodeId is not null)
+                    fragments.Add(Structure(rowNode, new Rect(table.Bounds.X, rowY[r], table.Bounds.Width, table.RowHeights[r])));
+                if (cellsByRow.TryGetValue(r, out var rowFragments)) fragments.AddRange(rowFragments);
+            }
+            return (table.Bounds.Height + 2 * rowGap, table.Bounds.Width + 2 * columnGap, fragments);
         }
 
         // ----- positioned resolution -----
@@ -692,6 +848,7 @@ public static class DocumentLayout
             double naturalHeight; List<Fragment> childFragments;
             IReadOnlyList<LayoutLine> childLines = [];
             double? childBaseline = null;
+            double? childFirstBaseline = null;
             if (box.Value.Kind == BoxKind.Flex)
                 (naturalHeight, childFragments) = LayoutFlexChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
             else if (box.Value.Kind == BoxKind.Grid)
@@ -710,7 +867,7 @@ public static class DocumentLayout
                 }
             }
             else
-                (naturalHeight, childFragments, childLines, childBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
+                (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize));
 
@@ -721,9 +878,14 @@ public static class DocumentLayout
             if (box.Value.Kind == BoxKind.TableCell && forcedHeight is null && specifiedHeight is { } cellH) { cellHeightFloor = cellH; specifiedHeight = null; }
             // Replaced height: intrinsic, scaled by the used width when both
             // intrinsic dimensions are known; default object height 150 when
-            // only a width is known.
+            // only a width is known. The scaling is the intrinsic-ratio
+            // rule for images and SVG; form controls have an intrinsic
+            // size but no intrinsic ratio — a CSS width leaves a
+            // control's height at its intrinsic height. (An image button
+            // is the exception: its size comes from a real image.)
             double? replacedHeight = null;
-            if (box.Value.ReplacedHeight is { } rh) replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 ? rh * (contentWidth / rw) : rh;
+            if (box.Value.ReplacedHeight is { } rh)
+                replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 && (box.Value.Control is null || box.Value.Control == ControlKind.ImageButton) ? rh * (contentWidth / rw) : rh;
             else if (box.Value.ReplacedWidth is not null) replacedHeight = 150;
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
@@ -777,6 +939,9 @@ public static class DocumentLayout
             double? ownBaseline = childBaseline is { } cb && (style?.Get("overflow") ?? "visible") == "visible"
                 ? cb - borderBox.Y
                 : box.Value.ControlBaseline is { } ctlBase ? contentY - borderBox.Y + ctlBase : null;
+            double? ownFirstBaseline = childFirstBaseline is { } cfb && (style?.Get("overflow") ?? "visible") == "visible"
+                ? cfb - borderBox.Y
+                : ownBaseline;
             if (positioned)
             {
                 var paddingBox = new Rect(borderX + border.Left, borderY + border.Top,
@@ -787,7 +952,7 @@ public static class DocumentLayout
                 scope.Items.AddRange(childScope.Items); // fixed boxes bubble to the initial containing block
                 childScope.Items.Clear();
             }
-            return new(borderBox, fragments, offsetX, offsetY) { Lines = childLines, Baseline = ownBaseline };
+            return new(borderBox, fragments, offsetX, offsetY) { Lines = childLines, Baseline = ownBaseline, FirstBaseline = ownFirstBaseline };
         }
 
         // ----- margin collapsing through a block -----
@@ -853,16 +1018,23 @@ public static class DocumentLayout
             return own;
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false)
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false)
         {
             var floats = ambientFloats ?? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000));
             var fragments = new List<Fragment>();
             var lines = new List<LayoutLine>();
             double? lastBaseline = null;
+            double? firstBaseline = null;
             var children = box.Children;
             double cursor = contentY;
             double? prevBottomMargin = null;
             bool placedAny = false;
+            // When this box collapses through at the top, the leading
+            // margin chain was already applied where this box itself
+            // was placed: leading children add nothing inside until
+            // the first solid (non-self-collapsing) child closes the
+            // chain.
+            bool topChainSpent = !collapseTop;
             double Gap(double marginTop) => prevBottomMargin is { } prev ? BlockFormatting.CollapseMargins([prev, marginTop]) : marginTop;
 
             for (int i = 0; i < children.Count;)
@@ -908,7 +1080,7 @@ public static class DocumentLayout
                     // child's margin was already applied where this box
                     // was placed, so it adds nothing inside.
                     double effTop = EffectiveTopMargin(child, contentWidth, fontSize);
-                    double finalY = cursor + (!placedAny && collapseTop ? 0 : Gap(effTop));
+                    double finalY = cursor + (!topChainSpent ? 0 : Gap(effTop));
                     var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak);
                     // A table narrower than its container centres under
                     // text-align: center (the HTML centring quirk every
@@ -923,8 +1095,35 @@ public static class DocumentLayout
                     }
                     else { fragments.AddRange(laid.Fragments); lines.AddRange(laid.Lines); }
                     if (laid.Baseline is { } childBaseline) lastBaseline = childBaseline + laid.BorderBox.Y + laid.OffsetY;
+                    if (firstBaseline is null && laid.FirstBaseline is { } childFirst) firstBaseline = childFirst + laid.BorderBox.Y + laid.OffsetY;
+                    // An empty block whose own top and bottom margins
+                    // are adjoining (no border, padding, content or
+                    // clearance separates them) collapses through
+                    // itself: its two margins join the neighbours'
+                    // chain as ONE collapsed margin. The block is
+                    // positioned as if it had a bottom border — its
+                    // top margin against the preceding chain — while
+                    // the cursor stays at the last solid content edge
+                    // and the chain carries forward whole.
+                    bool selfCollapses = clear == ClearSide.None
+                        && laid.BorderBox.Height == 0
+                        && CollapsesThrough(child, childStyle, true, childFont)
+                        && CollapsesThrough(child, childStyle, false, childFont);
+                    if (selfCollapses)
+                    {
+                        if (topChainSpent)
+                        {
+                            double effBottom = EffectiveBottomMargin(child, contentWidth, fontSize);
+                            prevBottomMargin = prevBottomMargin is { } pb
+                                ? BlockFormatting.CollapseMargins([pb, effTop, effBottom])
+                                : BlockFormatting.CollapseMargins([effTop, effBottom]);
+                        }
+                        placedAny = true;
+                        i++; continue;
+                    }
                     cursor = finalY + laid.BorderBox.Height;
                     prevBottomMargin = EffectiveBottomMargin(child, contentWidth, fontSize);
+                    topChainSpent = true;
                     placedAny = true;
                     i++; continue;
                 }
@@ -939,16 +1138,18 @@ public static class DocumentLayout
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
+                topChainSpent = true;
                 var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 if (rawLines.Count > 0) lastBaseline = rawLines[^1].Baseline;
+                if (firstBaseline is null && rawLines.Count > 0) firstBaseline = rawLines[0].Baseline;
                 cursor = runY + runHeight;
                 prevBottomMargin = 0;
                 placedAny = true;
             }
             double height = cursor - contentY + (collapseBottom ? 0 : (prevBottomMargin ?? 0));
-            return (height, fragments, lines, lastBaseline);
+            return (height, fragments, lines, lastBaseline, firstBaseline);
         }
 
         // ----- flex -----
@@ -1025,21 +1226,27 @@ public static class DocumentLayout
                 : contentWidth;
             var resolved = FlexFormatting.ResolveMain(flexItems, containerMain, wrap, mainGap, justify);
 
+            if (column && align == "baseline") note("align-items: baseline in a column flex container falls back to flex-start in this slice.");
             var fragments = new List<Fragment>();
             double lineStart = 0, totalCross = 0, usedMain = 0;
             for (int line = 0; line < resolved.LineCount; line++)
             {
                 var linePlacements = resolved.Placements.Where(p => p.Line == line).ToList();
-                var laid = new List<(FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY)>();
+                var laid = new List<(FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline)>();
                 foreach (var placement in linePlacements)
                 {
                     var entry = entries.Single(e => e.Id == placement.Id);
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
-                        var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
+                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
-                        laid.Add((placement, runBorder, runFragments, m, true, 0, 0));
+                        // The raw lines include wordless ones (a line
+                        // holding only an inline-block or a control);
+                        // the line records skip those, and a flex item
+                        // that is a lone control still has a baseline.
+                        double? runBaseline = rawLines.Count > 0 ? rawLines[0].Baseline : runLines.Count > 0 ? runLines[0].Baseline : null;
+                        laid.Add((placement, runBorder, runFragments, m, true, 0, 0, runBaseline));
                     }
                     else
                     {
@@ -1048,7 +1255,13 @@ public static class DocumentLayout
                             : LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, suppressCollapse: true);
                         var itemStyle = StyleOf(entry.Node!);
                         bool crossAuto = column ? Length(itemStyle, "width", widthContext) is null : Length(itemStyle, "height", Ctx(fontSize, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) is null;
-                        laid.Add((placement, itemLayout.BorderBox, itemLayout.Fragments, m, crossAuto, itemLayout.OffsetX, itemLayout.OffsetY));
+                        // A flex item's baseline is its FIRST line's
+                        // baseline (flexbox baseline alignment uses the
+                        // first baseline set, unlike inline-blocks, which
+                        // use the last); a control with no line boxes
+                        // reports its host baseline through LayoutBox.
+                        double? itemBaseline = itemLayout.FirstBaseline ?? itemLayout.Baseline;
+                        laid.Add((placement, itemLayout.BorderBox, itemLayout.Fragments, m, crossAuto, itemLayout.OffsetX, itemLayout.OffsetY, itemBaseline));
                     }
                 }
                 double lineCross = laid.Count == 0 ? 0 : laid.Max(l => (column ? l.Border.Width : l.Border.Height) + (column ? l.Margin.Left + l.Margin.Right : l.Margin.Top + l.Margin.Bottom));
@@ -1058,7 +1271,21 @@ public static class DocumentLayout
                 // rather than the tallest item's height.
                 if (!column && resolved.LineCount == 1 && Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight)) is { } definiteH)
                     lineCross = style?.Get("box-sizing") == "border-box" ? Math.Max(0, definiteH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : definiteH;
-                foreach (var (placement, border, itemFragments, m, crossAuto, offsetX, offsetY) in laid)
+                // Baseline alignment (row direction): every item's
+                // first baseline lands on one shared line baseline,
+                // placed at the deepest item baseline measured from the
+                // items' margin-box tops. An item with no baseline uses
+                // its bottom margin edge (the synthesized baseline).
+                double lineBaseline = 0;
+                if (!column && align == "baseline" && laid.Count > 0)
+                {
+                    double BaselineFromMarginTop((FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline) l)
+                        => l.Margin.Top + (l.Baseline ?? (l.Border.Height + l.Margin.Bottom));
+                    lineBaseline = laid.Max(BaselineFromMarginTop);
+                    double belowBaseline = Math.Max(0, laid.Max(l => l.Margin.Top + l.Border.Height + l.Margin.Bottom - BaselineFromMarginTop(l)));
+                    lineCross = Math.Max(lineCross, lineBaseline + belowBaseline);
+                }
+                foreach (var (placement, border, itemFragments, m, crossAuto, offsetX, offsetY, itemBaseline) in laid)
                 {
                     double crossSize = column ? border.Width : border.Height;
                     double crossMarginStart = column ? m.Left : m.Top, crossMarginEnd = column ? m.Right : m.Bottom;
@@ -1066,6 +1293,7 @@ public static class DocumentLayout
                     {
                         "center" => (lineCross - crossMarginStart - crossMarginEnd - crossSize) / 2,
                         "flex-end" or "end" => lineCross - crossMarginStart - crossMarginEnd - crossSize,
+                        "baseline" when !column => lineBaseline - crossMarginStart - (itemBaseline ?? (crossSize + crossMarginEnd)),
                         _ => 0.0
                     };
                     double finalMain = (column ? contentY : contentX) + placement.MainOffset;
@@ -1203,6 +1431,56 @@ public static class DocumentLayout
             // (owning element's box id, margin width on that side, isStart).
             var inlineEdges = new Dictionary<string, (string Owner, double Margin, bool IsStart)>(StringComparer.Ordinal);
             var openElements = new List<string>();
+            // A collapsed space that falls on a text-node boundary (a
+            // node ending or starting with whitespace, or a
+            // whitespace-only node between elements) has no word of
+            // its own to carry it — the scan below only carries spaces
+            // between words of ONE node as hang. It waits here and is
+            // flushed onto the preceding item as hang when the next
+            // content item arrives; if the run ends first it is never
+            // flushed, which trims it exactly like a line-final space.
+            // pendingOwners are the inline elements open where the
+            // space character lives: they decide, at union time,
+            // whether the space counts into an element's reported box
+            // (a space inside an element is its content; a space
+            // between elements belongs to neither).
+            double pendingSpace = 0;
+            string[] pendingOwners = [];
+            int gapSerial = 0;
+            (double Advance, string[] Owners)? lastGap = null;
+            var hangOwners = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            var gapBefore = new Dictionary<string, (double Advance, string[] Owners)>(StringComparer.Ordinal);
+            void FlushPendingSpace()
+            {
+                if (pendingSpace <= 0) return;
+                var sp = pendingSpace; var owners = pendingOwners;
+                pendingSpace = 0; pendingOwners = [];
+                if (inlineFragments.Count == 0) return;
+                var last = inlineFragments[^1];
+                if (breakNodes.ContainsKey(last.Id)) return; // line-leading after a break: trimmed
+                if (last.TrailingHang > 0) return; // a space is already carried: collapse keeps one
+                lastGap = (sp, owners);
+                if (inlineEdges.ContainsKey(last.Id))
+                {
+                    // The space sits outside the element whose edge is
+                    // last: it belongs to neither element, so it becomes
+                    // its own pure-hang item (invisible, unpainted, in
+                    // no element's union).
+                    var gapItem = new InlineFragment($"gap#{gapSerial++}", new Size(sp, 0), null, sp);
+                    inlineFragments.Add(gapItem);
+                    gapBefore[gapItem.Id] = (sp, owners);
+                    lastGap = null;
+                    return;
+                }
+                inlineFragments[^1] = last with { Size = new Size(last.Size.Width + sp, last.Size.Height), TrailingHang = sp };
+                hangOwners[last.Id] = owners;
+            }
+            void AddItem(InlineFragment fragment)
+            {
+                FlushPendingSpace();
+                inlineFragments.Add(fragment);
+                if (lastGap is { } g) { gapBefore[fragment.Id] = g; lastGap = null; }
+            }
             // Registers a fragment (or one character range of a merged
             // segment) under every inline element currently open, so each
             // element's union fragment can be sliced to its own content
@@ -1442,6 +1720,11 @@ public static class DocumentLayout
                     // split across text nodes merges into one segment
                     // (not under per-character breaking, where every
                     // character must stay its own segment).
+                    if (text.Length > 0 && IsWs(text[0]) && inlineFragments.Count > 0 && pendingSpace <= 0)
+                    {
+                        pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
+                        pendingOwners = openElements.ToArray();
+                    }
                     int scan = 0;
                     bool firstPieceOfNode = true;
                     while (scan < text.Length)
@@ -1507,7 +1790,7 @@ public static class DocumentLayout
                             else
                             {
                                 var id = $"{node.Id}#{segmentIndex++}";
-                                inlineFragments.Add(new(id, pieceSize, pieceBaseline, pieceHang));
+                                AddItem(new(id, pieceSize, pieceBaseline, pieceHang));
                                 words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + pieceOffset, pieceOffset);
                                 NoteFragment(id, 0, piece.Length);
                                 lastSegmentId = id;
@@ -1517,6 +1800,11 @@ public static class DocumentLayout
                             pieceOffset += piece.Length;
                             lastSegmentOpen = j == pieces.Count - 1 && !moreWords;
                         }
+                    }
+                    if (text.Length > 0 && IsWs(text[^1]) && inlineFragments.Count > 0 && pendingSpace <= 0)
+                    {
+                        pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
+                        pendingOwners = openElements.ToArray();
                     }
                     if (text.Length == 0 || IsWs(text[^1])) lastSegmentOpen = false;
                     return;
@@ -1531,7 +1819,7 @@ public static class DocumentLayout
                     // otherwise empty one — takes that height.
                     lastSegmentOpen = false;
                     var strut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
-                    inlineFragments.Add(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true));
+                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true));
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
@@ -1558,7 +1846,7 @@ public static class DocumentLayout
                     double ibBaseline = ibMargin.Top + (ibLayout.Baseline ?? ibLayout.BorderBox.Height);
                     double ibHeight = Math.Max(ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom, ibBaseline);
                     var ibAlign = nodeStyle?.Get("vertical-align") switch { "top" => LineAlign.Top, "bottom" => LineAlign.Bottom, _ => LineAlign.Baseline };
-                    inlineFragments.Add(new(node.Id, new Size(ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right, ibHeight), ibBaseline, 0, false, ibAlign));
+                    AddItem(new(node.Id, new Size(ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right, ibHeight), ibBaseline, 0, false, ibAlign));
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin);
                     if (node.Value.Control == ControlKind.Hidden) hiddenItems.Add(node.Id);
                     NoteFragment(node.Id);
@@ -1586,7 +1874,7 @@ public static class DocumentLayout
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeL";
-                        inlineFragments.Add(new(edgeId, new Size(startW, 0), 0));
+                        AddItem(new(edgeId, new Size(startW, 0), 0));
                         inlineEdges[edgeId] = (node.Id, eMargin.Left, true);
                         NoteFragment(edgeId, 0, -2);
                     }
@@ -1595,7 +1883,7 @@ public static class DocumentLayout
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeR";
-                        inlineFragments.Add(new(edgeId, new Size(endW, 0), 0));
+                        AddItem(new(edgeId, new Size(endW, 0), 0));
                         inlineEdges[edgeId] = (node.Id, eMargin.Right, false);
                         NoteFragment(edgeId, 0, -3);
                     }
@@ -1748,10 +2036,12 @@ public static class DocumentLayout
                 extraY += totalGrowth;
                 double dx = 0;
                 // text-align start/end resolve against the paragraph
-                // direction; the rest are physical.
+                // direction; the rest are physical. An unspecified
+                // text-align is the property's initial value, start —
+                // without this, RTL paragraphs never right-anchor.
                 var align = textAlign switch
                 {
-                    "start" => bidiResult?.IsRightToLeft == true ? "right" : "left",
+                    "start" or null => bidiResult?.IsRightToLeft == true ? "right" : "left",
                     "end" => bidiResult?.IsRightToLeft == true ? "left" : "right",
                     _ => textAlign,
                 };
@@ -1847,8 +2137,17 @@ public static class DocumentLayout
                 var ownNat = measurer.Measure(" ", elemFontSize, elemFace);
                 double left = double.MaxValue, top = double.MaxValue, right = double.MinValue, bottom = double.MinValue;
                 var lineExtents = new Dictionary<int, (double L, double R)>();
-                foreach (var (id, start, len) in parts)
+                var firstPartOnLine = new Dictionary<int, int>();
+                var lastPartOnLine = new Dictionary<int, int>();
+                for (int pj = 0; pj < parts.Count; pj++)
                 {
+                    if (!lineIndexOf.TryGetValue(parts[pj].Id, out var pli)) continue;
+                    if (!firstPartOnLine.ContainsKey(pli)) firstPartOnLine[pli] = pj;
+                    lastPartOnLine[pli] = pj;
+                }
+                for (int pi = 0; pi < parts.Count; pi++)
+                {
+                    var (id, start, len) = parts[pi];
                     var rect = Placed(id);
                     // An inline-block's placed rect is its margin box;
                     // the element's own box is the border box inside it.
@@ -1874,14 +2173,32 @@ public static class DocumentLayout
                     // shaped prefix advances — from the left for LTR
                     // segments, from the right for RTL ones, whose first
                     // logical characters sit rightmost.
+                    bool wasSliced = len >= 0 && words.TryGetValue(id, out var wvS) && (start > 0 || len < wvS.Text.Length);
                     if (len >= 0 && words.TryGetValue(id, out var wv) && (start > 0 || len < wv.Text.Length))
                     {
                         double glyphsX = rect.X + GlyphOffsetOf(id);
-                        double before = start > 0 ? measurer.Measure(wv.Text[..start], wv.FontSize, wv.Face).Size.Width : 0;
-                        double upto = measurer.Measure(wv.Text[..(start + len)], wv.FontSize, wv.Face).Size.Width;
+                        double before, upto, total;
+                        if (measurer.ClusterAdvances(wv.Text, wv.FontSize, wv.Face) is { } clusters && clusters.Count == wv.Text.Length)
+                        {
+                            // Slice by the whole word's shaped cluster
+                            // advances: exact at cluster boundaries in
+                            // any script.
+                            before = 0; upto = 0; total = 0;
+                            for (int ci = 0; ci < clusters.Count; ci++)
+                            {
+                                total += clusters[ci];
+                                if (ci < start) before += clusters[ci];
+                                if (ci < start + len) upto += clusters[ci];
+                            }
+                        }
+                        else
+                        {
+                            before = start > 0 ? measurer.Measure(wv.Text[..start], wv.FontSize, wv.Face).Size.Width : 0;
+                            upto = measurer.Measure(wv.Text[..(start + len)], wv.FontSize, wv.Face).Size.Width;
+                            total = measurer.Measure(wv.Text, wv.FontSize, wv.Face).Size.Width;
+                        }
                         if (bidiResult is not null && LevelOf(wv.RunOffset) % 2 == 1)
                         {
-                            double total = measurer.Measure(wv.Text, wv.FontSize, wv.Face).Size.Width;
                             subX = glyphsX + (total - upto); subW = upto - before;
                         }
                         else { subX = glyphsX + before; subW = upto - before; }
@@ -1889,17 +2206,45 @@ public static class DocumentLayout
                     // A word that ends its line hangs its trailing
                     // space past the line's edge; the union follows the
                     // accounted extent (as the line records do), not
-                    // the painted advance.
-                    if (words.TryGetValue(id, out var wHang) && hangOf.TryGetValue(id, out var hang) && hang > 0
+                    // the painted advance. A SLICED part is already
+                    // character-exact — its slice never included the
+                    // hang (the glyph origin skips it), so trimming
+                    // here would take the space's width out of the
+                    // part's own characters a second time.
+                    if (!wasSliced && words.TryGetValue(id, out var wHang) && hangOf.TryGetValue(id, out var hang) && hang > 0
                         && (len < 0 || start + len >= wHang.Text.Length))
                     {
                         if (hangRightWords.Contains(id)) subW = Math.Max(0, subW - hang);
                         else if (hangLeftWords.Contains(id)) { subX += hang; subW = Math.Max(0, subW - hang); }
+                        else if (lineIndexOf.TryGetValue(id, out var hli) && lastPartOnLine.TryGetValue(hli, out var lpi) && lpi == pi
+                            && !(hangOwners.TryGetValue(id, out var hOwners) && hOwners.Contains(box.Id)))
+                        {
+                            // The element's last word on the line carries
+                            // a boundary space that is not the element's
+                            // own content (it lives between elements, or
+                            // in a sibling): the union stops at the word,
+                            // as it does for a line-final hang. A space
+                            // that lives inside this element stays — it
+                            // is the element's content.
+                            if (bidiResult is not null && LevelOf(wHang.RunOffset) % 2 == 1) { subX += hang; subW = Math.Max(0, subW - hang); }
+                            else subW = Math.Max(0, subW - hang);
+                        }
                     }
+                    // A boundary space that lives inside this element
+                    // and precedes its first part on the line (the
+                    // element's text starts with a space) belongs to
+                    // the element's box: extend the extent over it.
+                    double leadGap = 0;
+                    if (len != -2 && lineIndexOf.TryGetValue(id, out var gli) && firstPartOnLine.TryGetValue(gli, out var fpi) && fpi == pi
+                        && gapBefore.TryGetValue(id, out var gap) && gap.Owners.Contains(box.Id))
+                        leadGap = gap.Advance;
                     if (lineIndexOf.TryGetValue(id, out var li))
                     {
-                        if (lineExtents.TryGetValue(li, out var ext)) lineExtents[li] = (Math.Min(ext.L, subX), Math.Max(ext.R, subX + subW));
-                        else lineExtents[li] = (subX, subX + subW);
+                        bool rtlPart = words.TryGetValue(id, out var rtp) && bidiResult is not null && LevelOf(rtp.RunOffset) % 2 == 1;
+                        double extL = rtlPart ? subX : subX - leadGap;
+                        double extR = rtlPart ? subX + subW + leadGap : subX + subW;
+                        if (lineExtents.TryGetValue(li, out var ext)) lineExtents[li] = (Math.Min(ext.L, extL), Math.Max(ext.R, extR));
+                        else lineExtents[li] = (extL, extR);
                     }
                     else
                     {

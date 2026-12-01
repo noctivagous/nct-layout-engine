@@ -3,7 +3,7 @@ using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
-public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell }
+public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell, TableColumnGroup, TableColumn }
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
@@ -52,7 +52,7 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// carried from the source attributes, and anonymous rows wrapping orphan cells.
 /// Not implemented: splitting inline boxes around block-level descendants,
 /// display:contents promotion (approximated as inline with a diagnostic), and the
-/// remaining table-internal displays (caption, column, column-group), which are
+/// remaining table-internal display (caption), which is
 /// approximated as block with a diagnostic.
 /// </summary>
 public static class BoxGeneration
@@ -106,6 +106,8 @@ public static class BoxGeneration
                 case "table-row": return BoxKind.TableRow;
                 case "table-cell": return BoxKind.TableCell;
                 case "table-row-group": case "table-header-group": case "table-footer-group": return BoxKind.TableRowGroup;
+                case "table-column": return BoxKind.TableColumn;
+                case "table-column-group": return BoxKind.TableColumnGroup;
                 case "contents": diagnostics.Add($"display:contents on <{tag}> approximated as inline; child promotion is not implemented."); return BoxKind.Inline;
                 default:
                     if (display.StartsWith("table-", StringComparison.Ordinal)) { diagnostics.Add($"display:{display} on <{tag}> approximated as block; this table-internal display is not implemented."); return BoxKind.Block; }
@@ -213,6 +215,9 @@ public static class BoxGeneration
                 if (source.GetAttribute("colspan") is { } cs && int.TryParse(cs, out var csv) && csv >= 1) columnSpan = csv;
                 if (source.GetAttribute("rowspan") is { } rs && int.TryParse(rs, out var rsv) && rsv >= 1) rowSpan = rsv;
             }
+            // A column's span attribute is the number of grid columns it
+            // covers; it rides the same field cells use for colspan.
+            if (kind == BoxKind.TableColumn && source.GetAttribute("span") is { } spn && int.TryParse(spn, out var spv) && spv >= 1) columnSpan = spv;
             double? replacedWidth = null, replacedHeight = null;
             bool isSvg = string.Equals(source.Name, "svg", StringComparison.OrdinalIgnoreCase);
             if (isSvg)

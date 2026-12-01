@@ -134,11 +134,14 @@ public sealed class CssStylesheet
         sheet.Add("strong", "font-weight: bold");
         sheet.Add("i", "font-style: italic");
         sheet.Add("em", "font-style: italic");
-        sheet.Add("table", "display: table");
+        sheet.Add("table", "display: table; border-spacing: 2px");
+        sheet.Add("col", "display: table-column");
+        sheet.Add("colgroup", "display: table-column-group");
         sheet.Add("center", "display: block; text-align: center");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base", "noscript" })
             sheet.Add(tag, "display: none");
         sheet.Add("tr", "display: table-row");
+        foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "padding: 1px");
         foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "display: table-cell");
         foreach (var tag in new[] { "thead", "tbody", "tfoot" }) sheet.Add(tag, "display: table-row-group");
         return sheet;
@@ -163,26 +166,26 @@ public static class Cascade
     { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "visibility", "white-space", "cursor", "list-style-type", "direction", "word-break", "line-break" };
 
     public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null) =>
-        Compute(document, [stylesheet], initialValues);
+        Compute(document, [stylesheet], initialValues, null);
 
     /// <summary>Cascade over several sheets in order (user-agent first, then author
     /// sheets in document order). Source order is global across the sheets.
     /// Media-conditioned rules evaluate against CssMediaContext.Default.</summary>
-    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, IReadOnlyDictionary<string, string>? initialValues = null) =>
-        Compute(document, stylesheets, CssMediaContext.Default, initialValues);
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null) =>
+        Compute(document, stylesheets, CssMediaContext.Default, initialValues, interaction);
 
     /// <summary>Cascade over several sheets with an explicit media context:
     /// rules inside @media blocks apply only when their condition matches.</summary>
-    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null) =>
-        ComputeCore(document, stylesheets, media, initialValues).Elements;
+    public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null) =>
+        ComputeCore(document, stylesheets, media, initialValues, interaction).Elements;
 
     /// <summary>The cascade plus ::before/::after pseudo-element styles:
     /// Pseudos is keyed by origin element id + "::before"/"::after" and
     /// holds a computed style for every element a pseudo rule matches
     /// (whether or not its content generates a box is box generation's
     /// call). A pseudo style inherits from its origin element.</summary>
-    public static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeWithPseudos(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null) =>
-        ComputeCore(document, stylesheets, media, initialValues);
+    public static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeWithPseudos(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null) =>
+        ComputeCore(document, stylesheets, media, initialValues, interaction);
 
     // Tiers: UA normal 0, author normal 1, inline normal 2, author
     // important 3, inline important 4, UA important 5 (spec order).
@@ -195,11 +198,11 @@ public static class Cascade
         _ => 1
     };
 
-    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues)
+    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
-        var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode).Select(n => n.Id)))).ToArray();
+        var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode, interaction).Select(n => n.Id)))).ToArray();
         var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
@@ -238,6 +241,9 @@ public static class Cascade
                 else if (property == "border")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorder(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
+                else if (property is "border-top" or "border-right" or "border-bottom" or "border-left")
+                    foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order);
                 else if (property == "font")
                     foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
@@ -260,7 +266,11 @@ public static class Cascade
             // zero specificity, so UA tag rules still beat them and any
             // author or inline declaration overrides them.
             var tag = element.Name?.ToLowerInvariant();
-            void Hint(string property, string value) => OfferValue(property, value, 0, new(0, 0, 0), 0);
+            // Presentational hints sit between the UA sheet and author
+            // rules in the cascade (the HTML rendering model): they beat
+            // UA defaults — a type selector at a large order — and lose
+            // to every author declaration (tier 1 and up).
+            void Hint(string property, string value) => OfferValue(property, value, 0, new(0, 0, 1), 1_000_000);
             static string? Dimension(string? raw)
             {
                 if (raw is null) return null;
@@ -273,6 +283,22 @@ public static class Cascade
             {
                 if (Dimension(element.GetAttribute("width")) is { } hintW) Hint("width", hintW);
                 if (Dimension(element.GetAttribute("height")) is { } hintH) Hint("height", hintH);
+            }
+            if (tag is "table")
+            {
+                if (Dimension(element.GetAttribute("cellspacing")) is { } cellspacing) Hint("border-spacing", cellspacing);
+            }
+            if (tag is "td" or "th")
+            {
+                // cellpadding is the table's attribute, applied to its
+                // cells: the nearest ancestor table supplies it.
+                for (var ancestor = element.Parent; ancestor is not null; ancestor = ancestor.Parent)
+                {
+                    if ((ancestor.Name?.ToLowerInvariant() ?? "") != "table") continue;
+                    if (Dimension(ancestor.GetAttribute("cellpadding")) is { } cellpadding)
+                        Offer(new CssDeclaration("padding", cellpadding), 0, new(0, 0, 1), 1_000_000);
+                    break;
+                }
             }
             if (tag is "td" or "th")
             {
@@ -305,7 +331,7 @@ public static class Cascade
                     foreach (var (rule, origin, order) in pseudoRules)
                     {
                         if (rule.Selector.PseudoElement != pseudo) continue;
-                        if (!rule.Selector.MatchesOrigin(document, document.DocumentNode, element)) continue;
+                        if (!rule.Selector.MatchesOrigin(document, document.DocumentNode, element, interaction)) continue;
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order); any = true; }
                     }
                     if (!any) continue;
@@ -394,7 +420,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "font", "margin", "padding" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
@@ -406,6 +432,7 @@ public static class Cascade
                     {
                         "background" => [("background-color", CssShorthand.ExtractColor(substituted) ?? "transparent")],
                         "border" => CssShorthand.ExpandBorder(substituted),
+                        "border-top" or "border-right" or "border-bottom" or "border-left" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
                         "font" => CssShorthand.ExpandFont(substituted),
                         _ => CssShorthand.ExpandEdgeShorthand(shorthand, substituted),
                     };
@@ -413,6 +440,7 @@ public static class Cascade
                 {
                     "background" => new[] { "background-color" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
+                    "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
