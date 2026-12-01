@@ -132,7 +132,7 @@ public sealed class CssStylesheet
         sheet.Add("i", "font-style: italic");
         sheet.Add("em", "font-style: italic");
         sheet.Add("table", "display: table");
-        foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base" })
+        foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base", "noscript" })
             sheet.Add(tag, "display: none");
         sheet.Add("tr", "display: table-row");
         foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "display: table-cell");

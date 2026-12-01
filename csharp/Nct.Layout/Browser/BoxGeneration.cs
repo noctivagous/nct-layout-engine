@@ -53,6 +53,33 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// </summary>
 public static class BoxGeneration
 {
+    /// <summary>Which control kind an element is, by tag and (for
+    /// input) type - the one classification the box generator and the
+    /// host's control-state creation share. Null for non-controls.</summary>
+    public static ControlKind? ClassifyControlNode(BrowserDocument.Node source)
+    {
+        if (string.Equals(source.Name, "button", StringComparison.OrdinalIgnoreCase)) return ControlKind.Button;
+        if (string.Equals(source.Name, "textarea", StringComparison.OrdinalIgnoreCase)) return ControlKind.TextArea;
+        if (string.Equals(source.Name, "select", StringComparison.OrdinalIgnoreCase)) return ControlKind.Select;
+        if (!string.Equals(source.Name, "input", StringComparison.OrdinalIgnoreCase)) return null;
+        var type = (source.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
+        return type switch
+        {
+            "button" or "submit" or "reset" => ControlKind.Button,
+            "checkbox" => ControlKind.Checkbox,
+            "radio" => ControlKind.Radio,
+            "range" => ControlKind.Range,
+            "color" => ControlKind.Color,
+            "file" => ControlKind.File,
+            "image" => ControlKind.ImageButton,
+            "hidden" => ControlKind.Hidden,
+            // The date/time types are text-editable controls in
+            // this slice: they render, edit, validate and submit
+            // as text; calendar/clock picker UI is not modelled.
+            _ => ControlKind.TextInput,
+        };
+    }
+
     public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(styles);
@@ -107,30 +134,8 @@ public static class BoxGeneration
             bool italic = style.Get("font-style") is "italic" or "oblique";
             return new FontFace(style.Get("font-family"), weight, italic);
         }
-        ControlKind? ClassifyControl(BrowserDocument.Node source)
-        {
-            if (controls is null) return null;
-            if (string.Equals(source.Name, "button", StringComparison.OrdinalIgnoreCase)) return ControlKind.Button;
-            if (string.Equals(source.Name, "textarea", StringComparison.OrdinalIgnoreCase)) return ControlKind.TextArea;
-            if (string.Equals(source.Name, "select", StringComparison.OrdinalIgnoreCase)) return ControlKind.Select;
-            if (!string.Equals(source.Name, "input", StringComparison.OrdinalIgnoreCase)) return null;
-            var type = (source.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
-            return type switch
-            {
-                "button" or "submit" or "reset" => ControlKind.Button,
-                "checkbox" => ControlKind.Checkbox,
-                "radio" => ControlKind.Radio,
-                "range" => ControlKind.Range,
-                "color" => ControlKind.Color,
-                "file" => ControlKind.File,
-                "image" => ControlKind.ImageButton,
-                "hidden" => ControlKind.Hidden,
-                // The date/time types are text-editable controls in
-                // this slice: they render, edit, validate and submit
-                // as text; calendar/clock picker UI is not modelled.
-                _ => ControlKind.TextInput,
-            };
-        }
+        ControlKind? ClassifyControl(BrowserDocument.Node source) =>
+            controls is null ? null : ClassifyControlNode(source);
 
         TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16)
         {
