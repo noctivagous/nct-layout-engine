@@ -3,7 +3,7 @@ using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
-public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell, TableColumnGroup, TableColumn }
+public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGroup, TableRow, TableCell, TableColumnGroup, TableColumn, TableCaption }
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
@@ -50,10 +50,12 @@ public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? Root
 /// sibling exists, anonymous block boxes wrapping inline runs inside block containers,
 /// blockification of flex/grid items, table row/cell/group boxes with colspan/rowspan
 /// carried from the source attributes, and anonymous rows wrapping orphan cells.
+/// Table fixup follows CSS 2.1 §17.2.1: whitespace-only text inside a table,
+/// row group or row generates no box, and content that is not table-internal
+/// (a misplaced element or text run — a script-inserted form is the classic
+/// case) is wrapped in anonymous row/cell boxes instead of being dropped.
 /// Not implemented: splitting inline boxes around block-level descendants,
-/// display:contents promotion (approximated as inline with a diagnostic), and the
-/// remaining table-internal display (caption), which is
-/// approximated as block with a diagnostic.
+/// and display:contents promotion (approximated as inline with a diagnostic).
 /// </summary>
 public static class BoxGeneration
 {
@@ -110,6 +112,7 @@ public static class BoxGeneration
                 case "table-row-group": case "table-header-group": case "table-footer-group": return BoxKind.TableRowGroup;
                 case "table-column": return BoxKind.TableColumn;
                 case "table-column-group": return BoxKind.TableColumnGroup;
+                case "table-caption": return BoxKind.TableCaption;
                 case "contents": diagnostics.Add($"display:contents on <{tag}> approximated as inline; child promotion is not implemented."); return BoxKind.Inline;
                 default:
                     if (display.StartsWith("table-", StringComparison.Ordinal)) { diagnostics.Add($"display:{display} on <{tag}> approximated as block; this table-internal display is not implemented."); return BoxKind.Block; }
@@ -334,6 +337,13 @@ public static class BoxGeneration
                         if (!isFirstSummary) continue;
                         summaryKept = true;
                     }
+                    // Whitespace-only text inside a table, row group or
+                    // row generates no box at all (CSS 2.1 §17.2.1) —
+                    // the general mixed-container rule below would keep
+                    // it, since a row group is not a "block-level
+                    // sibling", and table layout then had to drop it.
+                    if (child.Kind == BrowserNodeKind.Text && kind is BoxKind.Table or BoxKind.TableRowGroup or BoxKind.TableRow
+                        && string.IsNullOrWhiteSpace(child.Text)) continue;
                     if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)
                         && !(InlineSide(ci, -1) && InlineSide(ci, +1))) continue;
                     bool straddle = isFieldset && !legendClaimed
@@ -350,8 +360,50 @@ public static class BoxGeneration
                 BuildPseudo(source, box, "after");
             }
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);
-            if (kind is BoxKind.Table or BoxKind.TableRowGroup) WrapOrphanCells(box);
+            if (kind is BoxKind.Table) { WrapOrphanCells(box); WrapMisplaced(box, [BoxKind.TableRowGroup, BoxKind.TableRow, BoxKind.TableColumnGroup, BoxKind.TableColumn, BoxKind.TableCaption]); }
+            else if (kind is BoxKind.TableRowGroup) { WrapOrphanCells(box); WrapMisplaced(box, [BoxKind.TableRow]); }
+            else if (kind is BoxKind.TableRow) WrapMisplacedInRow(box);
             return box;
+        }
+
+        // Table fixup: a run of consecutive children that are not
+        // table-internal boxes for this parent (a misplaced element,
+        // a text run, a nested block) is wrapped in an anonymous row
+        // holding one anonymous cell, as CSS 2.1 §17.2.1 requires —
+        // the content renders inside the table instead of being
+        // dropped by table layout. Form semantics survive: a form
+        // element wrapped this way keeps its box and its controls.
+        void WrapMisplaced(TreeDocument<BoxData>.Node box, BoxKind[] allowed)
+        {
+            var snapshot = box.Children.ToList();
+            int i = 0;
+            while (i < snapshot.Count)
+            {
+                if (allowed.Contains(snapshot[i].Value.Kind)) { i++; continue; }
+                int j = i; while (j < snapshot.Count && !allowed.Contains(snapshot[j].Value.Kind)) j++;
+                var anonRow = tree.Add(NewId(), new(null, BoxKind.TableRow, true), box, i);
+                var anonCell = tree.Add(NewId(), new(null, BoxKind.TableCell, true), anonRow, 0);
+                all.Add(anonRow); all.Add(anonCell);
+                for (int k = i; k < j; k++) tree.Move(snapshot[k], anonCell);
+                snapshot.Insert(i, anonRow); snapshot.RemoveRange(i + 1, j - i); i++;
+            }
+        }
+
+        // Table fixup inside a row: anything that is not a cell is
+        // wrapped in an anonymous cell.
+        void WrapMisplacedInRow(TreeDocument<BoxData>.Node box)
+        {
+            var snapshot = box.Children.ToList();
+            int i = 0;
+            while (i < snapshot.Count)
+            {
+                if (snapshot[i].Value.Kind == BoxKind.TableCell) { i++; continue; }
+                int j = i; while (j < snapshot.Count && snapshot[j].Value.Kind != BoxKind.TableCell) j++;
+                var anonCell = tree.Add(NewId(), new(null, BoxKind.TableCell, true), box, i);
+                all.Add(anonCell);
+                for (int k = i; k < j; k++) tree.Move(snapshot[k], anonCell);
+                snapshot.Insert(i, anonCell); snapshot.RemoveRange(i + 1, j - i); i++;
+            }
         }
 
         // Table fixup: cells that are direct children of a table or row group are

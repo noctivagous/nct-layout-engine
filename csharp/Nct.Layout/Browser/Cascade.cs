@@ -173,6 +173,7 @@ public sealed class CssStylesheet
         sheet.Add("table", "display: table; border-spacing: 2px");
         sheet.Add("col", "display: table-column");
         sheet.Add("colgroup", "display: table-column-group");
+        sheet.Add("caption", "display: table-caption");
         sheet.Add("center", "display: block; text-align: center");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base", "noscript" })
             sheet.Add(tag, "display: none");

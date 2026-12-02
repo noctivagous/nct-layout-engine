@@ -508,6 +508,8 @@ public static class DocumentLayout
             }
             var rowEntries = new List<(TreeDocument<BoxData>.Node Row, TreeDocument<BoxData>.Node? Group)>();
             var columnBoxes = new List<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group)>();
+            var topCaptions = new List<TreeDocument<BoxData>.Node>();
+            var bottomCaptions = new List<TreeDocument<BoxData>.Node>();
             foreach (var child in box.Children)
             {
                 if (child.Value.Kind == BoxKind.TableRow) rowEntries.Add((child, null));
@@ -516,7 +518,20 @@ public static class DocumentLayout
                 else if (child.Value.Kind == BoxKind.TableColumn) columnBoxes.Add((child, null));
                 else if (child.Value.Kind == BoxKind.TableColumnGroup)
                     foreach (var col in child.Children.Where(c => c.Value.Kind == BoxKind.TableColumn)) columnBoxes.Add((col, child));
+                else if (child.Value.Kind == BoxKind.TableCaption)
+                    (StyleOf(child)?.Get("caption-side") == "bottom" ? bottomCaptions : topCaptions).Add(child);
                 else note("A non-row child of a table is skipped in this slice.");
+            }
+            // Captions lay out as blocks at the table's content width,
+            // above the rows (caption-side: top, the default) or below
+            // them; their height is part of the table's height.
+            var captionFragments = new List<Fragment>();
+            double captionTopHeight = 0;
+            foreach (var caption in topCaptions)
+            {
+                var laid = LayoutBox(caption, contentX, contentY + captionTopHeight, contentWidth, fontSize, scope, null);
+                captionFragments.AddRange(laid.Fragments);
+                captionTopHeight += laid.BorderBox.Height;
             }
             int rows = rowEntries.Count;
             var occupied = new HashSet<(int, int)>();
@@ -535,7 +550,19 @@ public static class DocumentLayout
                     c += cs;
                 }
             }
-            if (rows == 0 || columns == 0 || cells.Count == 0) return (0, 0, []);
+            if (rows == 0 || columns == 0 || cells.Count == 0)
+            {
+                // No grid: any bottom captions still render, stacked
+                // under the top ones.
+                double restHeight = captionTopHeight;
+                foreach (var caption in bottomCaptions)
+                {
+                    var laid = LayoutBox(caption, contentX, contentY + restHeight, contentWidth, fontSize, scope, null);
+                    captionFragments.AddRange(laid.Fragments);
+                    restHeight += laid.BorderBox.Height;
+                }
+                return captionFragments.Count > 0 ? (restHeight, contentWidth, captionFragments) : (0, 0, []);
+            }
             var intrinsics = cells.ToDictionary(x => x.Cell.Id, x =>
             {
                 double max = MaxContentOuter(x.Cell, fontSize);
@@ -591,7 +618,7 @@ public static class DocumentLayout
             // tracks only); the separated model also puts spacing at
             // the table's edges, so the origin shifts by one gap and
             // the track space is the content box minus both edges.
-            var trackOrigin = new Point(contentX + columnGap, contentY + rowGap);
+            var trackOrigin = new Point(contentX + columnGap, contentY + captionTopHeight + rowGap);
             double trackAvailable = Math.Max(0, contentWidth - 2 * columnGap);
             double? trackExact = exactWidth is { } ew ? Math.Max(0, ew - 2 * columnGap) : null;
             var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns).ColumnWidths;
@@ -684,7 +711,17 @@ public static class DocumentLayout
                     fragments.Add(Structure(rowNode, new Rect(table.Bounds.X, rowY[r], table.Bounds.Width, table.RowHeights[r])));
                 if (cellsByRow.TryGetValue(r, out var rowFragments)) fragments.AddRange(rowFragments);
             }
-            return (table.Bounds.Height + 2 * rowGap, table.Bounds.Width + 2 * columnGap, fragments);
+            double captionBottomHeight = 0;
+            var bottomFragments = new List<Fragment>();
+            foreach (var caption in bottomCaptions)
+            {
+                var laid = LayoutBox(caption, contentX, contentY + captionTopHeight + table.Bounds.Height + 2 * rowGap + captionBottomHeight, contentWidth, fontSize, scope, null);
+                bottomFragments.AddRange(laid.Fragments);
+                captionBottomHeight += laid.BorderBox.Height;
+            }
+            fragments.InsertRange(0, captionFragments);
+            fragments.AddRange(bottomFragments);
+            return (table.Bounds.Height + 2 * rowGap + captionTopHeight + captionBottomHeight, table.Bounds.Width + 2 * columnGap, fragments);
         }
 
         // ----- positioned resolution -----
