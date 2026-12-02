@@ -48,6 +48,236 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
     };
 }
 
+/// <summary>A CSS calc() value: a typed arithmetic sum over lengths,
+/// percentages and numbers (CSS Values 4 §10). A value is either
+/// NUMBER-typed (a pure number, no unit terms) or LENGTH-typed (a
+/// coefficient per unit; lengths and percentages mix freely). The
+/// type rules are enforced while parsing: a number cannot be added
+/// to a length, two lengths cannot be multiplied, and the divisor
+/// must be a non-zero number — violations raise FormatException, so
+/// an invalid calc behaves exactly like an invalid length at every
+/// call site (the declaration is treated as unset). Nesting and
+/// parentheses are supported; a nested calc() is a parenthesised
+/// group. min()/max()/clamp() are not part of this type. Parse also
+/// accepts a plain length, percentage or number, so a call site can
+/// route every value through it. Tokenisation follows CSS: a sign
+/// directly attached to digits is part of the number token, which
+/// is what makes "calc(100% -10px)" invalid (two operands, no
+/// operator) while "calc(100% - 10px)" parses.</summary>
+public readonly record struct CssCalc
+{
+    private readonly double[]? terms; // by (int)CssLengthUnit; null iff number-typed
+    public double Number { get; }
+    public bool IsNumber => terms is null;
+
+    private CssCalc(double number) { terms = null; Number = number; }
+    private CssCalc(double[] terms) { this.terms = terms; Number = 0; }
+
+    private static CssCalc FromLength(CssLength length)
+    {
+        var terms = new double[Enum.GetValues<CssLengthUnit>().Length];
+        terms[(int)length.Unit] = length.Value;
+        return new(terms);
+    }
+
+    public static CssCalc Parse(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var trimmed = source.Trim();
+        if (!trimmed.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
+        {
+            if (CssLength.TryParse(trimmed, out var length)) return FromLength(length);
+            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)) return new(number);
+            throw new FormatException($"Invalid CSS value '{source}'.");
+        }
+        var tokens = Tokenize(trimmed);
+        var parser = new Parser(tokens);
+        var result = parser.ParseExpression();
+        if (!parser.AtEnd) throw new FormatException($"Trailing input in calc value '{source}'.");
+        return result;
+    }
+
+    public static bool TryParse(string source, out CssCalc value)
+    {
+        try { value = Parse(source); return true; }
+        catch (FormatException) { value = default; return false; }
+    }
+
+    /// <summary>The value as a length in pixels against the context.
+    /// Null when the value is a non-zero pure number (not a length)
+    /// or a term cannot resolve (a percentage with no base, a ch
+    /// length with no measured ch size). A zero pure number is the
+    /// length zero.</summary>
+    public double? ResolveLength(CssLengthContext context)
+    {
+        if (IsNumber) return Number == 0 ? 0 : null;
+        double total = 0;
+        foreach (var unit in Enum.GetValues<CssLengthUnit>())
+        {
+            var coefficient = terms![(int)unit];
+            if (coefficient == 0) continue;
+            var resolved = new CssLength(coefficient, unit).Resolve(context);
+            if (resolved is null) return null;
+            total += resolved.Value;
+        }
+        return total;
+    }
+
+    private static CssCalc Add(CssCalc a, CssCalc b, bool subtract)
+    {
+        if (a.IsNumber && b.IsNumber) return new(a.Number + (subtract ? -b.Number : b.Number));
+        if (a.IsNumber || b.IsNumber) throw new FormatException("calc(): a number cannot be added to a length or percentage.");
+        var terms = new double[a.terms!.Length];
+        for (int i = 0; i < terms.Length; i++) terms[i] = a.terms[i] + (subtract ? -b.terms![i] : b.terms![i]);
+        return new(terms);
+    }
+
+    private static CssCalc Multiply(CssCalc a, CssCalc b)
+    {
+        if (a.IsNumber && b.IsNumber) return new(a.Number * b.Number);
+        if (a.IsNumber) return Scale(b, a.Number);
+        if (b.IsNumber) return Scale(a, b.Number);
+        throw new FormatException("calc(): two lengths cannot be multiplied.");
+    }
+
+    private static CssCalc Divide(CssCalc a, CssCalc b)
+    {
+        if (!b.IsNumber) throw new FormatException("calc(): the divisor must be a number.");
+        if (b.Number == 0) throw new FormatException("calc(): division by zero.");
+        return a.IsNumber ? new(a.Number / b.Number) : Scale(a, 1 / b.Number);
+    }
+
+    private static CssCalc Scale(CssCalc value, double factor)
+    {
+        var terms = new double[value.terms!.Length];
+        for (int i = 0; i < terms.Length; i++) terms[i] = value.terms[i] * factor;
+        return new(terms);
+    }
+
+    private enum TokKind { Value, Plus, Minus, Star, Slash, LParen, RParen }
+    private readonly record struct Tok(TokKind Kind, CssCalc Leaf);
+
+    private static List<Tok> Tokenize(string source)
+    {
+        var tokens = new List<Tok>();
+        int i = 0;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (char.IsWhiteSpace(c)) { i++; continue; }
+            switch (c)
+            {
+                case '(': tokens.Add(new(TokKind.LParen, default)); i++; continue;
+                case ')': tokens.Add(new(TokKind.RParen, default)); i++; continue;
+                case '*': tokens.Add(new(TokKind.Star, default)); i++; continue;
+                case '/': tokens.Add(new(TokKind.Slash, default)); i++; continue;
+                case '+': case '-':
+                    if (i + 1 < source.Length && (char.IsDigit(source[i + 1]) || source[i + 1] == '.' && i + 2 < source.Length && char.IsDigit(source[i + 2])))
+                    { tokens.Add(new(TokKind.Value, ScanNumber(source, ref i))); continue; }
+                    tokens.Add(new(c == '+' ? TokKind.Plus : TokKind.Minus, default)); i++; continue;
+            }
+            if (char.IsDigit(c) || c == '.' && i + 1 < source.Length && char.IsDigit(source[i + 1]))
+            { tokens.Add(new(TokKind.Value, ScanNumber(source, ref i))); continue; }
+            if (char.IsLetter(c))
+            {
+                int start = i;
+                while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] is '-' or '_')) i++;
+                var name = source[start..i];
+                if (name.Equals("calc", StringComparison.OrdinalIgnoreCase))
+                {
+                    while (i < source.Length && char.IsWhiteSpace(source[i])) i++;
+                    if (i < source.Length && source[i] == '(') { tokens.Add(new(TokKind.LParen, default)); i++; continue; }
+                }
+                throw new FormatException($"Unsupported identifier '{name}' in a calc value.");
+            }
+            throw new FormatException($"Unexpected character '{c}' in a calc value.");
+        }
+        return tokens;
+    }
+
+    /// <summary>Scans one number token (optional attached sign, optional
+    /// exponent, optional unit or %) starting at i; advances i past it.</summary>
+    private static CssCalc ScanNumber(string source, ref int i)
+    {
+        int start = i;
+        if (source[i] is '+' or '-') i++;
+        while (i < source.Length && (char.IsDigit(source[i]) || source[i] == '.')) i++;
+        if (i < source.Length && source[i] is 'e' or 'E')
+        {
+            int j = i + 1;
+            if (j < source.Length && source[j] is '+' or '-') j++;
+            if (j < source.Length && char.IsDigit(source[j])) { i = j; while (i < source.Length && char.IsDigit(source[i])) i++; }
+        }
+        var numberText = source[start..i];
+        if (!double.TryParse(numberText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            throw new FormatException($"Invalid number '{numberText}' in a calc value.");
+        if (i < source.Length && source[i] == '%') { i++; return FromLength(new(value, CssLengthUnit.Percent)); }
+        if (i < source.Length && char.IsLetter(source[i]))
+        {
+            int unitStart = i;
+            while (i < source.Length && char.IsLetter(source[i])) i++;
+            var unit = source[unitStart..i].ToLowerInvariant() switch
+            {
+                "px" => CssLengthUnit.Px, "em" => CssLengthUnit.Em, "rem" => CssLengthUnit.Rem,
+                "vw" => CssLengthUnit.Vw, "vh" => CssLengthUnit.Vh, "ch" => CssLengthUnit.Ch,
+                "pt" => CssLengthUnit.Pt, "pc" => CssLengthUnit.Pc,
+                var other => throw new FormatException($"Unsupported unit '{other}' in a calc value.")
+            };
+            return FromLength(new(value, unit));
+        }
+        return new(value);
+    }
+
+    private sealed class Parser(List<Tok> tokens)
+    {
+        private int pos;
+        public bool AtEnd => pos >= tokens.Count;
+        private TokKind? Peek => AtEnd ? null : tokens[pos].Kind;
+
+        public CssCalc ParseExpression()
+        {
+            var left = ParseTerm();
+            while (Peek is TokKind.Plus or TokKind.Minus)
+            {
+                var subtract = tokens[pos++].Kind == TokKind.Minus;
+                left = Add(left, ParseTerm(), subtract);
+            }
+            return left;
+        }
+
+        private CssCalc ParseTerm()
+        {
+            var left = ParseFactor();
+            while (Peek is TokKind.Star or TokKind.Slash)
+            {
+                var divide = tokens[pos++].Kind == TokKind.Slash;
+                left = divide ? Divide(left, ParseFactor()) : Multiply(left, ParseFactor());
+            }
+            return left;
+        }
+
+        private CssCalc ParseFactor()
+        {
+            if (AtEnd) throw new FormatException("Unexpected end of a calc value.");
+            var token = tokens[pos++];
+            return token.Kind switch
+            {
+                TokKind.Value => token.Leaf,
+                TokKind.LParen => ParseGroup(),
+                _ => throw new FormatException("Expected a value or '(' in a calc value.")
+            };
+        }
+
+        private CssCalc ParseGroup()
+        {
+            var inner = ParseExpression();
+            if (Peek != TokKind.RParen) throw new FormatException("Unbalanced '(' in a calc value.");
+            pos++;
+            return inner;
+        }
+    }
+}
+
 /// <summary>Resolves a font-size value to pixels: a length (em/% against
 /// the parent size, root 16) or a keyword. The absolute keywords use the
 /// browser table anchored at medium = 16px; smaller/larger step relative
@@ -70,7 +300,7 @@ public static class CssFontSize
             case "smaller": return parentPx / 1.2;
             case "larger": return parentPx * 1.2;
         }
-        try { return CssLength.Parse(raw).Resolve(new(parentPx, 16, parentPx, viewportWidth, viewportHeight)); }
+        try { return CssCalc.Parse(raw).ResolveLength(new(parentPx, 16, parentPx, viewportWidth, viewportHeight)); }
         catch (FormatException) { return null; }
     }
 }
@@ -84,9 +314,9 @@ public readonly record struct CssEdges<T>(T Top, T Right, T Bottom, T Left)
 /// <summary>CSS shorthand expansion for margin/padding-style edge lists.</summary>
 public static class CssShorthand
 {
-    public static CssEdges<CssLength> ExpandEdges(IReadOnlyList<CssLength> values) => values.Count switch
+    public static CssEdges<T> ExpandEdges<T>(IReadOnlyList<T> values) => values.Count switch
     {
-        1 => CssEdges<CssLength>.All(values[0]),
+        1 => CssEdges<T>.All(values[0]),
         2 => new(values[0], values[1], values[0], values[1]),
         3 => new(values[0], values[1], values[2], values[1]),
         4 => new(values[0], values[1], values[2], values[3]),
@@ -166,7 +396,7 @@ public static class CssShorthand
             var token = tokens[i];
             var slash = token.IndexOf('/');
             var head = slash >= 0 ? token[..slash] : token;
-            if (CssLength.TryParse(head, out _)) { sizeIndex = i; size = head; if (slash >= 0) lineHeight = token[(slash + 1)..]; break; }
+            if (CssLength.TryParse(head, out _) || CssCalc.TryParse(head, out var headCalc) && !headCalc.IsNumber) { sizeIndex = i; size = head; if (slash >= 0) lineHeight = token[(slash + 1)..]; break; }
         }
         if (sizeIndex < 0 || size is null) return [];
         var result = new List<(string, string)>();
@@ -208,7 +438,7 @@ public static class CssShorthand
                 case "medium": width = "3px"; break;
                 case "thick": width = "5px"; break;
                 default:
-                    if (CssLength.TryParse(token, out _)) width = token;
+                    if (CssLength.TryParse(token, out _) || CssCalc.TryParse(token, out var widthCalc) && !widthCalc.IsNumber) width = token;
                     else if (CssColor.TryParse(token, out _)) color = token;
                     break;
             }

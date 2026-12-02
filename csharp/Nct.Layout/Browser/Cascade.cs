@@ -37,8 +37,8 @@ public sealed record CssMediaContext(double ViewportWidth, double ViewportHeight
         if (query.MediaType is not null and not "all" && !string.Equals(query.MediaType, MediaType, StringComparison.OrdinalIgnoreCase)) return false;
         foreach (var (feature, value) in query.Features)
         {
-            if (!CssLength.TryParse(value, out var length)) return false;
-            var resolved = length.Resolve(new(16, 16, null, ViewportWidth, ViewportHeight));
+            if (!CssCalc.TryParse(value, out var length)) return false;
+            var resolved = length.ResolveLength(new(16, 16, null, ViewportWidth, ViewportHeight));
             if (resolved is null) return false;
             bool ok = feature switch
             {
@@ -513,7 +513,12 @@ public static class Cascade
             {
                 try
                 {
-                    if (CssLength.Parse(lhRaw).Resolve(new(fontPx, 16, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
+                    // A calc() whose result is a pure number inherits
+                    // as the number, like a bare number (handled by
+                    // the TryParse guard above only for literals), so
+                    // only a length-typed calc is baked to pixels here.
+                    var lhCalc = CssCalc.Parse(lhRaw);
+                    if (!lhCalc.IsNumber && lhCalc.ResolveLength(new(fontPx, 16, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
                         values["line-height"] = lhPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
                 }
                 catch (FormatException) { }

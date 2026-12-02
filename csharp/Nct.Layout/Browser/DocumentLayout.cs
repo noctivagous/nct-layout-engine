@@ -177,7 +177,7 @@ public static class DocumentLayout
         {
             var raw = style?.Get(property);
             if (raw is null || raw == "auto") return null;
-            try { return CssLength.Parse(raw).Resolve(context); } catch (FormatException) { return null; }
+            try { return CssCalc.Parse(raw).ResolveLength(context); } catch (FormatException) { return null; }
         }
 
         private readonly Dictionary<(double FontSize, FontFace Face), double> chCache = new();
@@ -211,8 +211,8 @@ public static class DocumentLayout
                     // sides — the classic case is "margin: -2.75em auto 0"
                     // on a centred replaced element.
                     var parsed = CssShorthand.ExpandEdges(CssShorthand.Tokenize(shorthand)
-                        .Select(t => CssLength.TryParse(t, out var len) ? len : CssLength.Zero).ToArray());
-                    result = new(parsed.Top.Resolve(context) ?? 0, parsed.Right.Resolve(context) ?? 0, parsed.Bottom.Resolve(context) ?? 0, parsed.Left.Resolve(context) ?? 0);
+                        .Select(t => CssCalc.TryParse(t, out var len) ? len.ResolveLength(context) ?? 0 : 0).ToArray());
+                    result = new(parsed.Top, parsed.Right, parsed.Bottom, parsed.Left);
                 }
                 catch (FormatException) { }
             }
@@ -267,11 +267,11 @@ public static class DocumentLayout
             var gap = style?.Get("gap");
             if (gap is not null)
             {
-                var parts = gap.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = CssShorthand.Tokenize(gap);
                 try
                 {
-                    if (parts.Length >= 1) row = CssLength.Parse(parts[0]).Resolve(context) ?? 0;
-                    column = parts.Length >= 2 ? CssLength.Parse(parts[1]).Resolve(context) ?? 0 : row;
+                    if (parts.Count >= 1) row = CssCalc.Parse(parts[0]).ResolveLength(context) ?? 0;
+                    column = parts.Count >= 2 ? CssCalc.Parse(parts[1]).ResolveLength(context) ?? 0 : row;
                 }
                 catch (FormatException) { }
             }
@@ -498,11 +498,11 @@ public static class DocumentLayout
             var spacing = style?.Get("border-spacing");
             if (spacing is not null)
             {
-                var parts = spacing.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = CssShorthand.Tokenize(spacing);
                 try
                 {
-                    if (parts.Length >= 1) columnGap = CssLength.Parse(parts[0]).Resolve(widthContext) ?? 0;
-                    rowGap = parts.Length >= 2 ? CssLength.Parse(parts[1]).Resolve(widthContext) ?? 0 : columnGap;
+                    if (parts.Count >= 1) columnGap = CssCalc.Parse(parts[0]).ResolveLength(widthContext) ?? 0;
+                    rowGap = parts.Count >= 2 ? CssCalc.Parse(parts[1]).ResolveLength(widthContext) ?? 0 : columnGap;
                 }
                 catch (FormatException) { }
             }
@@ -553,7 +553,7 @@ public static class DocumentLayout
                 w = w.Trim();
                 if (w.EndsWith('%') && double.TryParse(w[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pct))
                     return (null, pct / 100);
-                try { return (CssLength.Parse(w).Resolve(widthContext), null); } catch (FormatException) { return (null, null); }
+                try { return (CssCalc.Parse(w).ResolveLength(widthContext), null); } catch (FormatException) { return (null, null); }
             }
             var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, s.Px, s.Pct); }).ToList();
             // The table's own specified width (style or width-attribute
@@ -1254,7 +1254,7 @@ public static class DocumentLayout
                 double? basisLength = null;
                 if (basisRaw is not null and not "auto")
                 {
-                    try { basisLength = CssLength.Parse(basisRaw).Resolve(itemContext); } catch (FormatException) { }
+                    try { basisLength = CssCalc.Parse(basisRaw).ResolveLength(itemContext); } catch (FormatException) { }
                 }
                 if (basisLength is { } b) hypothetical = b;
                 else if (!column && Length(itemStyle, "width", itemContext) is { } w) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? w : w + Edges(itemStyle, "padding", itemContext).Left + Edges(itemStyle, "padding", itemContext).Right + Edges(itemStyle, "border-width", itemContext).Left + Edges(itemStyle, "border-width", itemContext).Right;
@@ -1550,7 +1550,7 @@ public static class DocumentLayout
                 if (lh is not null && lh != "normal")
                 {
                     if (double.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var factor)) height = Math.Max(0, factor * fontSize);
-                    else try { if (CssLength.Parse(lh).Resolve(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v) height = Math.Max(0, v); } catch (FormatException) { }
+                    else try { var c = CssCalc.Parse(lh); if (c.IsNumber) height = Math.Max(0, c.Number * fontSize); else if (c.ResolveLength(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v) height = Math.Max(0, v); } catch (FormatException) { }
                 }
                 // The baseline sits at ascent plus half the leading,
                 // the leading being the used height minus the font's
@@ -1577,7 +1577,9 @@ public static class DocumentLayout
                 if (double.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)) return lh;
                 try
                 {
-                    if (CssLength.Parse(lh).Resolve(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v)
+                    var c = CssCalc.Parse(lh);
+                    if (c.IsNumber) return lh; // a number-typed calc inherits as the number, like a bare number
+                    if (c.ResolveLength(Ctx(fontSize, face, fontSize, viewportWidth, viewportHeight)) is { } v)
                         return v.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
                 }
                 catch (FormatException) { }
@@ -2036,7 +2038,7 @@ public static class DocumentLayout
             if (lineHeight is not null && lineHeight != "normal")
             {
                 if (double.TryParse(lineHeight, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var factor)) specifiedLineHeight = factor * fontSize;
-                else { try { specifiedLineHeight = CssLength.Parse(lineHeight).Resolve(new CssLengthContext(fontSize, 16, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
+                else { try { var c = CssCalc.Parse(lineHeight); specifiedLineHeight = c.IsNumber ? c.Number * fontSize : c.ResolveLength(new CssLengthContext(fontSize, 16, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
             }
             var shifts = new Dictionary<string, (double Dx, double Dy)>(StringComparer.Ordinal);
             // Every line box also contains the block's strut: a

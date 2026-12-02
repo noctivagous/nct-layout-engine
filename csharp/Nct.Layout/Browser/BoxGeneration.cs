@@ -144,7 +144,7 @@ public static class BoxGeneration
         double ResolveFontSize(BrowserDocument.Node node, double parent)
         {
             if (!styles.TryGetValue(node.Id, out var style) || style.Get("font-size") is not { } raw) return parent;
-            try { return CssLength.Parse(raw).Resolve(new(parent, 16, parent, 0, 0)) ?? parent; }
+            try { return CssCalc.Parse(raw).ResolveLength(new(parent, 16, parent, 0, 0)) ?? parent; }
             catch (FormatException) { return parent; }
         }
         FontFace FaceOf(BrowserDocument.Node node)
