@@ -307,6 +307,27 @@ public sealed class BrowserSelector
         }
     }
 
+    /// <summary>An index key for this selector's rightmost compound:
+    /// one simple test every match must satisfy on the candidate
+    /// node itself — an id test if the compound has one, else a
+    /// class test, else a type test (lowercased) — or null when the
+    /// compound has none of the three. Callers may use it to narrow
+    /// candidates through a document index, but must still confirm
+    /// each candidate with Matches: the key is necessary, never
+    /// sufficient.</summary>
+    public (char Kind,string Name)? RightmostIndexKey()
+    {
+        var tests=parts[parts.Count-1].Tests;
+        (char,string)? classKey=null,typeKey=null;
+        foreach(var test in tests)
+        {
+            if(test.Kind=='#')return ('#',test.Name);
+            if(test.Kind=='.'&&classKey is null)classKey=('.',test.Name);
+            if(test.Kind=='t'&&typeKey is null)typeKey=('t',test.Name.ToLowerInvariant());
+        }
+        return classKey??typeKey;
+    }
+
     /// <summary>Matches one node against the whole selector, using scope as the outer ancestor boundary.</summary>
     public bool Matches(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,InteractionState? interaction=null)
     {

@@ -264,8 +264,39 @@ public static class Cascade
         _ => 1
     };
 
+    /// <summary>Diagnostics from the most recent ComputeCore on
+    /// this thread's last completed call: how the cascade's time
+    /// split between selector matching and per-element resolution,
+    /// and how many rules took the unindexed full-walk path. A
+    /// diagnostics surface only (hosts log it for heavy pages);
+    /// concurrent computations overwrite it.</summary>
+    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, int Rules, int FallbackRules, int Elements) LastTimings { get; private set; }
+
+    /// <summary>Each computed style's extracted custom-property
+    /// set, cached on the style object itself: children inherit
+    /// the set, and extracting it once per style (instead of once
+    /// per child) is what makes the sharing in ResolveStyle
+    /// possible. Entries die with their style.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComputedStyle, Dictionary<string, string>> CustomsByStyle = new();
+
+    /// <summary>The values an element starts its winner resolution
+    /// from: normalized initial values overlaid with the parent's
+    /// inherited properties. ResolveStyle builds this eagerly as
+    /// its working dictionary; the pending-shorthand failure path
+    /// rebuilds it lazily (see there).</summary>
+    private static Dictionary<string, string> BuildPreWinnerValues(ComputedStyle? parentStyle, IReadOnlyDictionary<string, string>? initialValues)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
+        if (parentStyle is not null)
+            foreach (var property in InheritedProperties)
+                if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
+        return values;
+    }
+
     private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null)
     {
+        var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
         // The document's cascade-layer order: first mention wins,
@@ -288,8 +319,103 @@ public static class Cascade
             var rank = layerRank.TryGetValue(layer, out var r) ? r : layerRank.Count;
             return important ? -rank : rank;
         }
-        var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode, interaction).Select(n => n.Id)))).ToArray();
+        // Rule matching, indexed (responsiveness work): a full
+        // document walk per rule made the cascade scale as
+        // rules × elements — a utility-framework page carries
+        // ~20,000 rules, and its first cascade took tens of
+        // seconds. One document pass builds id/class/tag indexes;
+        // a rule whose rightmost compound carries an index key
+        // (see BrowserSelector.RightmostIndexKey) tests only that
+        // key's bucket, confirming each candidate with the full
+        // match. Rules without a key keep the full walk. The
+        // matched sets are then inverted once, so the per-element
+        // loop below visits only the rules that matched it
+        // instead of scanning every rule per element.
+        var allElements = document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element).ToArray();
+        var byId = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
+        var byClass = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
+        var byTag = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.OrdinalIgnoreCase);
+        void IndexAdd(Dictionary<string, List<BrowserDocument.Node>> index, string key, BrowserDocument.Node node)
+        {
+            if (!index.TryGetValue(key, out var list)) index[key] = list = new List<BrowserDocument.Node>();
+            list.Add(node);
+        }
+        foreach (var element in allElements)
+        {
+            if (element.GetAttribute("id") is { Length: > 0 } idAttr) IndexAdd(byId, idAttr, element);
+            if (element.GetAttribute("class") is { Length: > 0 } classAttr)
+                foreach (var token in classAttr.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries))
+                    IndexAdd(byClass, token, element);
+            if (element.Name is { Length: > 0 } tagName) IndexAdd(byTag, tagName, element);
+        }
+        var fallbackRules = 0;
+        var matches = allRules.Select((entry, index) =>
+        {
+            HashSet<string> ids;
+            if (entry.rule.Selector.RightmostIndexKey() is { } key)
+            {
+                ids = new HashSet<string>(StringComparer.Ordinal);
+                var bucket = key.Kind == '#' ? byId : key.Kind == '.' ? byClass : byTag;
+                if (bucket.TryGetValue(key.Name, out var candidates))
+                    foreach (var candidate in candidates)
+                        if (entry.rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                            ids.Add(candidate.Id);
+            }
+            else
+            {
+                // No index key (universal, attribute-only or
+                // pseudo-only rightmost compounds): test the one
+                // cached element list instead of re-walking the
+                // tree per rule.
+                fallbackRules++;
+                ids = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var candidate in allElements)
+                    if (entry.rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                        ids.Add(candidate.Id);
+            }
+            return (entry.rule, entry.Origin, order: index, ids);
+        }).ToArray();
+        var matchMs = computeWatch.ElapsedMilliseconds;
         var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
+        var rulesByElement = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>(StringComparer.Ordinal);
+        foreach (var (rule, origin, order, ids) in matches)
+            foreach (var id in ids)
+            {
+                if (!rulesByElement.TryGetValue(id, out var list)) rulesByElement[id] = list = new List<(CssRule, CssOrigin, int)>();
+                list.Add((rule, origin, order));
+            }
+        // Pseudo-element rules get the same treatment: their
+        // origin matches are computed ONCE per rule (indexed like
+        // element rules), not once per element per rule. The
+        // per-element × per-rule MatchesOrigin scan this replaces
+        // was the cascade's dominant cost on real pages — a
+        // framework sheet carries hundreds of ::before/::after
+        // rules, and 4,350 elements × 2 pseudos × hundreds of
+        // rules is millions of ancestor-walking matches.
+        var pseudoMatches = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>>(StringComparer.Ordinal);
+        foreach (var (rule, origin, order) in pseudoRules)
+        {
+            var pseudo = rule.Selector.PseudoElement;
+            if (pseudo is not "before" and not "after") continue;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (rule.Selector.RightmostIndexKey() is { } key)
+            {
+                var bucket = key.Kind == '#' ? byId : key.Kind == '.' ? byClass : byTag;
+                if (bucket.TryGetValue(key.Name, out var candidates))
+                    foreach (var candidate in candidates)
+                        if (rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction))
+                            ids.Add(candidate.Id);
+            }
+            else
+                foreach (var candidate in allElements)
+                    if (rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction))
+                        ids.Add(candidate.Id);
+            foreach (var id in ids)
+            {
+                if (!pseudoMatches.TryGetValue(id, out var list)) pseudoMatches[id] = list = new List<(CssRule, CssOrigin, int, string)>();
+                list.Add((rule, origin, order, pseudo));
+            }
+        }
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -343,12 +469,14 @@ public static class Cascade
             }
             return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
+        long offerTicks = 0, resolveStyleTicks = 0;
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
         {
+            var offerStart = computeWatch.ElapsedTicks;
             var (winners, Offer, OfferValue) = NewOfferSet();
-            foreach (var (rule, origin, order, ids) in matches)
-                if (ids.Contains(element.Id))
+            if (rulesByElement.TryGetValue(element.Id, out var elementRules))
+                foreach (var (rule, origin, order) in elementRules)
                     foreach (var declaration in rule.Declarations)
                         Offer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer);
             // Presentational hints: HTML attributes that map to CSS. They
@@ -409,19 +537,21 @@ public static class Cascade
             var parent = element.Parent;
             ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
             double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
+            offerTicks += computeWatch.ElapsedTicks - offerStart;
+            var resolveStart = computeWatch.ElapsedTicks;
             var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, media, initialValues);
+            resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
-            if (pseudoRules.Length > 0)
+            if (pseudoMatches.TryGetValue(element.Id, out var elementPseudoRules))
             {
                 foreach (var pseudo in new[] { "before", "after" })
                 {
                     var (pw, pOffer, _) = NewOfferSet();
                     bool any = false;
-                    foreach (var (rule, origin, order) in pseudoRules)
+                    foreach (var (rule, origin, order, rulePseudo) in elementPseudoRules)
                     {
-                        if (rule.Selector.PseudoElement != pseudo) continue;
-                        if (!rule.Selector.MatchesOrigin(document, document.DocumentNode, element, interaction)) continue;
+                        if (rulePseudo != pseudo) continue;
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
@@ -430,6 +560,10 @@ public static class Cascade
                 }
             }
         }
+        LastTimings = (matchMs, computeWatch.ElapsedMilliseconds - matchMs,
+            (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
+            (long)(resolveStyleTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
+            allRules.Length, fallbackRules, allElements.Length);
         return (result, pseudos);
     }
 
@@ -456,14 +590,29 @@ public static class Cascade
             // value cannot be substituted — an undefined reference without
             // a fallback, or a reference cycle — is invalid at
             // computed-value time and behaves as unset: it inherits.
-            var customs = new Dictionary<string, string>(StringComparer.Ordinal);
-            ComputedStyle? parentComputed = parentStyle;
-            if (parentComputed is not null)
-                foreach (var (key, value) in parentComputed.Values)
-                    if (key.StartsWith("--", StringComparison.Ordinal)) customs[key] = value;
+            // Performance (responsiveness work): a theme-heavy page
+            // defines hundreds of custom properties at the root and
+            // every element inherits all of them; copying the set per
+            // element dominated the cascade. The parent's extracted
+            // set is cached on the parent style object, and an
+            // element with no custom declarations of its own SHARES
+            // that set (it is only read in that branch) instead of
+            // copying it.
             var ownCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (property, winner) in winners)
                 if (property.StartsWith("--", StringComparison.Ordinal)) ownCustoms[property] = winner.Value;
+            Dictionary<string, string>? parentCustoms = null;
+            if (parentStyle is not null)
+                parentCustoms = CustomsByStyle.GetValue(parentStyle, static style =>
+                {
+                    var extracted = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var (key, value) in style.Values)
+                        if (key.StartsWith("--", StringComparison.Ordinal)) extracted[key] = value;
+                    return extracted;
+                });
+            var customs = ownCustoms.Count == 0
+                ? parentCustoms ?? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(parentCustoms ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
             var resolvedCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
             string? ResolveCustom(string name, HashSet<string> visiting)
             {
@@ -486,7 +635,10 @@ public static class Cascade
             // resolved custom properties. A value that cannot be
             // substituted is invalid at computed-value time: the property
             // is unset, leaving the inherited or initial value in place.
-            var preWinnerValues = new Dictionary<string, string>(values, StringComparer.Ordinal);
+            // The pre-winner snapshot is only read by the pending-
+            // shorthand pass, and only when a shorthand winner
+            // carries var(): take it lazily there, not per element.
+            Dictionary<string, string>? preWinnerValues = null;
             foreach (var (property, winner) in winners)
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
@@ -514,6 +666,11 @@ public static class Cascade
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
+                // The snapshot the failure path restores from: the
+                // values as they stood after inheritance/initials,
+                // before the winner loop — reconstructed here from
+                // the parent's inherited set when first needed.
+                preWinnerValues ??= BuildPreWinnerValues(parentStyle, initialValues);
                 (int, int, SelectorSpecificity, int, int) sKey = (sw.Tier, sw.LayerKey, sw.Specificity, sw.Order, sw.Sequence);
                 var substituted = SubstituteVars(sw.Value, name => customs.TryGetValue(name, out var cv) ? cv : null);
                 IReadOnlyList<(string Property, string Value)> expansion = substituted is null
