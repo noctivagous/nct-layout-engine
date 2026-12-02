@@ -274,7 +274,10 @@ public static class Cascade
                 // Variables §3.2).
                 if (declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) return;
                 if (property == "background")
+                {
                     OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order);
+                    OfferValue("background-image", CssShorthand.ExtractImage(declaration.Value) ?? "none", tier, specificity, order);
+                }
                 else if (property == "border")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorder(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order);
@@ -467,7 +470,7 @@ public static class Cascade
                     ? []
                     : shorthand switch
                     {
-                        "background" => [("background-color", CssShorthand.ExtractColor(substituted) ?? "transparent")],
+                        "background" => [("background-color", CssShorthand.ExtractColor(substituted) ?? "transparent"), ("background-image", CssShorthand.ExtractImage(substituted) ?? "none")],
                         "border" => CssShorthand.ExpandBorder(substituted),
                         "border-top" or "border-right" or "border-bottom" or "border-left" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
                         "font" => CssShorthand.ExpandFont(substituted),
@@ -475,7 +478,7 @@ public static class Cascade
                     };
                 var candidates = shorthand switch
                 {
-                    "background" => new[] { "background-color" },
+                    "background" => new[] { "background-color", "background-image" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },

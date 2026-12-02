@@ -383,6 +383,43 @@ public static class CssShorthand
         return null;
     }
 
+    /// <summary>The image component of a background shorthand's FIRST
+    /// layer: the balanced function text of a gradient or url() in that
+    /// layer, or null when the first layer carries no image (the
+    /// shorthand then resets background-image to none). Only the first
+    /// layer is carried — the computed background-image is a single
+    /// layer in this slice, which is what the painter consumes.</summary>
+    public static string? ExtractImage(string source)
+    {
+        int depth = 0; char quote = '\0'; int layerEnd = source.Length;
+        for (int i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (c == ',' && depth == 0) { layerEnd = i; break; }
+        }
+        var layer = source[..layerEnd];
+        foreach (var fn in new[] { "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "url(" })
+        {
+            int at = layer.IndexOf(fn, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) continue;
+            int d = 0; char q = '\0';
+            for (int i = at; i < layer.Length; i++)
+            {
+                var c = layer[i];
+                if (q != '\0') { if (c == q) q = '\0'; continue; }
+                if (c is '\'' or '"') { q = c; continue; }
+                if (c == '(') d++;
+                else if (c == ')' && --d == 0) return layer[at..(i + 1)];
+            }
+            return null; // unbalanced — an invalid value carries no image
+        }
+        return null;
+    }
+
     /// <summary>Expands the font shorthand into the longhands it sets:
     /// [style/variant/weight]* size[/line-height] family. A shorthand with
     /// no size token is invalid and expands to nothing.</summary>
