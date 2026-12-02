@@ -167,6 +167,13 @@ public static class CssStylesheetParser
         return Unquote(item[start..end].Trim()).ToLowerInvariant();
     }
 
+    /// <summary>Parses a standalone media query list — a &lt;source&gt;
+    /// media attribute or a sizes condition — for evaluation against
+    /// a CssMediaContext. Null when the list is not understood (the
+    /// caller treats that as not matching).</summary>
+    public static CssMediaCondition? TryParseMediaCondition(string source) =>
+        ParseMediaCondition(source, new CssStylesheet());
+
     /// <summary>Parses a media query list. Returns null (with a diagnostic) when any
     /// query uses not/only or is malformed — the whole block is then dropped.</summary>
     private static CssMediaCondition? ParseMediaCondition(string source, CssStylesheet sheet)
