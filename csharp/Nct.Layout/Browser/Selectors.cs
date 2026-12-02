@@ -8,7 +8,9 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 
 /// <summary>
 /// A parsed selector. Supported: type/universal, ID, class, [name],
-/// [name=value]; the descendant, child, adjacent-sibling and general-sibling
+/// [name=value] and the attribute operators ~= |= ^= $= *=, each with
+/// an optional case-insensitivity flag ([name=value i]); quoted and
+/// unquoted values support CSS escapes; the descendant, child, adjacent-sibling and general-sibling
 /// combinators; structural pseudo-classes (:first-child, :nth-child(an+b),
 /// of-type variants, :only-child, :empty, :root); :not()/:is()/:where()
 /// with selector-list arguments; state pseudo-classes answered from the
@@ -21,8 +23,8 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 /// wholesale. (:visited and :user-valid/:user-invalid have no state
 /// model here and never match.) :has() takes relative selectors (an optional
 /// leading combinator anchors the argument at the candidate element).
-/// Genuinely unmodelled syntax (:nth-col(), attribute operators other
-/// than =) is rejected with FormatException.
+/// Genuinely unmodelled syntax (:nth-col()) is rejected with
+/// FormatException.
 /// </summary>
 /// <summary>
 /// The interaction snapshot dynamic pseudo-classes answer from,
@@ -44,7 +46,7 @@ public sealed record InteractionState(string? HoveredNodeId = null, string? Focu
 public sealed class BrowserSelector
 {
     private enum Relation { None, Descendant, Child, NextSibling, Sibling }
-    private sealed record Simple(char Kind,string Name,string? Value=null,IReadOnlyList<BrowserSelector>? Args=null,(int A,int B)? Nth=null,IReadOnlyList<Relation>? Anchors=null);
+    private sealed record Simple(char Kind,string Name,string? Value=null,IReadOnlyList<BrowserSelector>? Args=null,(int A,int B)? Nth=null,IReadOnlyList<Relation>? Anchors=null,char Op='=',bool Insensitive=false);
     private sealed record Part(Relation Relation,IReadOnlyList<Simple> Tests);
     private readonly IReadOnlyList<Part> parts;
     public SelectorSpecificity Specificity {get;}
@@ -75,6 +77,54 @@ public sealed class BrowserSelector
         bool Continue(char c)=>Start(c)||c is >= '0' and <= '9';
         void Skip(){while(i<source.Length&&Space(source[i]))i++;}
         string Ident(){int start=i;if(i>=source.Length||!Start(source[i]))throw new FormatException($"Expected identifier at {i}.");i++;while(i<source.Length&&Continue(source[i]))i++;return source[start..i];}
+        // One CSS escape at source[i]=='\\': a hex escape (1-6 digits,
+        // one optional trailing whitespace) yields that code point;
+        // any other escaped character stands for itself.
+        string ReadEscape()
+        {
+            i++;
+            if(i>=source.Length)throw new FormatException("Unterminated escape in selector.");
+            bool Hex(char c)=>c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if(Hex(source[i]))
+            {
+                int start=i;
+                while(i<source.Length&&i-start<6&&Hex(source[i]))i++;
+                int cp=int.Parse(source[start..i],System.Globalization.NumberStyles.HexNumber,System.Globalization.CultureInfo.InvariantCulture);
+                if(i<source.Length&&Space(source[i]))i++;
+                if(cp==0||cp>0x10FFFF||cp is >= 0xD800 and <= 0xDFFF)return "\uFFFD";
+                return char.ConvertFromUtf32(cp);
+            }
+            return source[i++].ToString();
+        }
+        // An attribute value: a quoted string (escapes honoured) or an
+        // unquoted identifier (escapes honoured).
+        string ReadAttrValue()
+        {
+            if(i<source.Length&&source[i] is '\'' or '"')
+            {
+                char quote=source[i++];
+                var sb=new System.Text.StringBuilder();
+                while(i<source.Length&&source[i]!=quote)
+                {
+                    if(source[i]=='\\'){sb.Append(ReadEscape());continue;}
+                    sb.Append(source[i++]);
+                }
+                if(i==source.Length)throw new FormatException("Unterminated attribute value.");
+                i++;
+                return sb.ToString();
+            }
+            var usb=new System.Text.StringBuilder();
+            if(i<source.Length&&source[i]=='\\')usb.Append(ReadEscape());
+            else if(i<source.Length&&Start(source[i]))usb.Append(source[i++]);
+            else throw new FormatException($"Expected attribute value at {i}.");
+            while(i<source.Length)
+            {
+                if(source[i]=='\\'){usb.Append(ReadEscape());continue;}
+                if(!Continue(source[i]))break;
+                usb.Append(source[i++]);
+            }
+            return usb.ToString();
+        }
         // Captures a balanced (...) argument starting at source[i]=='(',
         // honouring quoted strings; returns the inner text and advances past ')'.
         string ParenArg()
@@ -99,7 +149,7 @@ public sealed class BrowserSelector
             {
                 char c=source[i];
                 if(c is '#' or '.'){i++;tests.Add(new(c,Ident()));if(c=='#')ids++;else classes++;continue;}
-                if(c=='['){i++;Skip();var name=Ident();Skip();string? value=null;if(i<source.Length&&source[i]=='='){i++;Skip();if(i<source.Length&&source[i] is '\'' or '"'){char quote=source[i++];int start=i;while(i<source.Length&&source[i]!=quote){if(source[i]=='\\')throw new FormatException("Escapes are not supported.");i++;}if(i==source.Length)throw new FormatException("Unterminated attribute value.");value=source[start..i++];}else value=Ident();Skip();}if(i>=source.Length||source[i++]!=']')throw new FormatException("Invalid or unsupported attribute selector.");tests.Add(new('[',name,value));classes++;continue;}
+                if(c=='['){i++;Skip();var name=Ident();Skip();string? value=null;char op='=';bool insensitive=false;if(i<source.Length&&source[i] is '=' or '~' or '|' or '^' or '$' or '*'){if(source[i]=='='){i++;}else{op=source[i++];if(i>=source.Length||source[i]!='=')throw new FormatException("Invalid or unsupported attribute selector.");i++;}Skip();value=ReadAttrValue();Skip();if(i<source.Length&&source[i] is 'i' or 'I' or 's' or 'S'){insensitive=source[i] is 'i' or 'I';i++;Skip();}}if(i>=source.Length||source[i++]!=']')throw new FormatException("Invalid or unsupported attribute selector.");tests.Add(new('[',name,value,null,null,null,op,insensitive));classes++;continue;}
                 if(c==':')
                 {
                     i++;
@@ -404,10 +454,36 @@ public sealed class BrowserSelector
             if(test.Kind=='t' && !string.Equals(node.Name,test.Name,node.Namespace is null or "http://www.w3.org/1999/xhtml"?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal))return false;
             if(test.Kind=='#'&&value!=test.Name)return false;
             if(test.Kind=='.'&&(value is null||!value.Split([' ','\t','\r','\n','\f'],StringSplitOptions.RemoveEmptyEntries).Contains(test.Name,StringComparer.Ordinal)))return false;
-            if(test.Kind=='['&&(value is null||test.Value is not null&&value!=test.Value))return false;
+            if(test.Kind=='['&&!MatchesAttribute(value,test))return false;
             if(test.Kind==':'&&!MatchesPseudo(document,scope,node,test,interaction))return false;
         }
         return true;
+    }
+
+    /// <summary>Attribute test semantics: presence when no value was
+    /// given; otherwise the operator decides. The substring operators
+    /// never match an empty wanted value (per spec, [name^=""] and
+    /// friends match nothing), and ~= requires the wanted value to be
+    /// a single whitespace-free token found in the attribute's
+    /// whitespace-separated list. The i flag compares ASCII
+    /// case-insensitively (OrdinalIgnoreCase).</summary>
+    private static bool MatchesAttribute(string? actual,Simple test)
+    {
+        if(actual is null)return false;
+        if(test.Value is null)return true;
+        var wanted=test.Value;
+        var cmp=test.Insensitive?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        var cmpEq=test.Insensitive?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+        return test.Op switch
+        {
+            '='=>string.Equals(actual,wanted,cmp),
+            '~'=>wanted.Length>0&&!wanted.Any(ch=>ch is ' ' or '\t' or '\r' or '\n' or '\f')&&actual.Split([' ','\t','\r','\n','\f'],StringSplitOptions.RemoveEmptyEntries).Contains(wanted,cmpEq),
+            '|'=>string.Equals(actual,wanted,cmp)||actual.StartsWith(wanted+"-",cmp),
+            '^'=>wanted.Length>0&&actual.StartsWith(wanted,cmp),
+            '$'=>wanted.Length>0&&actual.EndsWith(wanted,cmp),
+            '*'=>wanted.Length>0&&actual.Contains(wanted,cmp),
+            _=>false,
+        };
     }
 
     private bool MatchesPseudo(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Simple test,InteractionState? interaction=null)
