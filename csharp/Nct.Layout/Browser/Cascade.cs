@@ -60,14 +60,25 @@ public sealed record CssMediaContext(double ViewportWidth, double ViewportHeight
 /// weight regardless of specificity; user-agent !important beats everything.</summary>
 public enum CssOrigin { UserAgent, Author }
 
+/// <summary>One @font-face rule: the family it registers, its source
+/// candidates in declaration order (url + optional format hint;
+/// local() candidates are not carried), the weight range it covers
+/// (a single weight is a range of one), and its style
+/// (normal/italic/oblique). unicode-range is carried verbatim but
+/// not applied in this slice.</summary>
+public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, string? Format)> Sources, int WeightMin, int WeightMax, string Style, string? UnicodeRange);
+
 /// <summary>An ordered set of parsed rules. Selector order is assigned on Add and drives the cascade's source-order tiebreak.</summary>
 public sealed class CssStylesheet
 {
     private readonly List<CssRule> rules = [];
+    private readonly List<CssFontFaceRule> fontFaces = [];
     private readonly List<string> diagnostics = [];
     private int nextOrder;
     public CssOrigin Origin { get; init; } = CssOrigin.Author;
     public IReadOnlyList<CssRule> Rules => rules.AsReadOnly();
+    /// <summary>The @font-face rules declared in this sheet, in order.</summary>
+    public IReadOnlyList<CssFontFaceRule> FontFaces => fontFaces.AsReadOnly();
     /// <summary>Non-fatal problems found while parsing this sheet's text (empty for built sheets).</summary>
     public IReadOnlyList<string> Diagnostics => diagnostics.AsReadOnly();
     /// <summary>Property names are ASCII-lowercased, except custom properties
@@ -75,6 +86,7 @@ public sealed class CssStylesheet
     internal static string NormalizeProperty(string property) => property.StartsWith("--", StringComparison.Ordinal) ? property : property.ToLowerInvariant();
     internal void AddDiagnostic(string diagnostic) => diagnostics.Add(diagnostic);
     internal void AddRule(CssRule rule) => rules.Add(rule);
+    internal void AddFontFace(CssFontFaceRule rule) => fontFaces.Add(rule);
     internal int NextOrder() => nextOrder++;
     public CssStylesheet Add(string selector, params CssDeclaration[] declarations)
     { rules.Add(new(BrowserSelector.Parse(selector, nextOrder++), declarations)); return this; }

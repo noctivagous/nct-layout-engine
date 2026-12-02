@@ -7,7 +7,8 @@ namespace Nct.Layout.Browser;
 /// error handling, instead of failing the block). Comments and strings are
 /// honoured while scanning. @media blocks are parsed into media-conditioned
 /// rules (width/height features, media types, and/or/not-free queries; nested
-/// @media AND-combines). Other at-rules (@import, @font-face, @supports, …)
+/// @media AND-combines). @font-face blocks are parsed into font-face
+/// rules on the sheet. Other at-rules (@import, @supports, …)
 /// are skipped with a diagnostic. Unsupported selectors are dropped
 /// per-selector with a diagnostic; the rest of the rule still applies.
 /// </summary>
@@ -57,6 +58,11 @@ public static class CssStylesheetParser
                 if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition));
                 continue;
             }
+            if (prelude.StartsWith("@font-face", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 10 || char.IsWhiteSpace(prelude[10])))
+            {
+                ParseFontFace(block, sheet);
+                continue;
+            }
             if (prelude.StartsWith('@'))
             {
                 sheet.AddDiagnostic($"at-rule skipped (not evaluated): {FirstLine(prelude)}");
@@ -73,6 +79,92 @@ public static class CssStylesheetParser
                 catch (FormatException ex) { sheet.AddDiagnostic($"selector skipped: '{selector}' ({ex.Message})"); }
             }
         }
+    }
+
+    /// <summary>Parses one @font-face block's descriptors into a
+    /// font-face rule on the sheet. A rule without a family or
+    /// without any url() source is dropped with a diagnostic.</summary>
+    private static void ParseFontFace(string block, CssStylesheet sheet)
+    {
+        string? family = null;
+        var sources = new List<(string, string?)>();
+        int weightMin = 400, weightMax = 400;
+        string style = "normal";
+        string? unicodeRange = null;
+        foreach (var declaration in ParseDeclarationsTolerant(block, sheet))
+        {
+            switch (declaration.Property)
+            {
+                case "font-family":
+                    family = Unquote(declaration.Value.Split(',')[0].Trim());
+                    break;
+                case "src":
+                    foreach (var item in SplitTopLevel(declaration.Value, ','))
+                    {
+                        var url = ExtractCssUrl(item);
+                        if (url is null) continue; // local() and friends: not carried
+                        sources.Add((url, ExtractFormat(item)));
+                    }
+                    break;
+                case "font-weight":
+                {
+                    var parts = declaration.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 1 && TryWeight(parts[0], out var lo)) { weightMin = lo; weightMax = lo; }
+                    if (parts.Length >= 2 && TryWeight(parts[1], out var hi)) weightMax = hi;
+                    break;
+                }
+                case "font-style":
+                {
+                    var token = declaration.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.ToLowerInvariant();
+                    if (token is "italic" or "oblique" or "normal") style = token;
+                    break;
+                }
+                case "unicode-range":
+                    unicodeRange = declaration.Value;
+                    break;
+            }
+        }
+        if (string.IsNullOrEmpty(family)) { sheet.AddDiagnostic("@font-face dropped: no font-family"); return; }
+        if (sources.Count == 0) { sheet.AddDiagnostic($"@font-face '{family}' dropped: no url() source"); return; }
+        sheet.AddFontFace(new(family, sources, weightMin, weightMax, style, unicodeRange));
+    }
+
+    private static bool TryWeight(string token, out int weight)
+    {
+        weight = 400;
+        if (token.Equals("normal", StringComparison.OrdinalIgnoreCase)) { weight = 400; return true; }
+        if (token.Equals("bold", StringComparison.OrdinalIgnoreCase)) { weight = 700; return true; }
+        return int.TryParse(token, out weight);
+    }
+
+    private static string Unquote(string text)
+    {
+        if (text.Length >= 2 && (text[0] == '"' && text[^1] == '"' || text[0] == '\'' && text[^1] == '\'')) return text[1..^1];
+        return text;
+    }
+
+    /// <summary>The argument of the first url(...) in a src item,
+    /// unquoted; null when the item carries no url().</summary>
+    private static string? ExtractCssUrl(string item)
+    {
+        int at = item.IndexOf("url(", StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        int start = at + 4;
+        int end = item.IndexOf(')', start);
+        if (end < 0) return null;
+        return Unquote(item[start..end].Trim());
+    }
+
+    /// <summary>The argument of format(...) in a src item, lowercased
+    /// and unquoted; null when absent.</summary>
+    private static string? ExtractFormat(string item)
+    {
+        int at = item.IndexOf("format(", StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        int start = at + 7;
+        int end = item.IndexOf(')', start);
+        if (end < 0) return null;
+        return Unquote(item[start..end].Trim()).ToLowerInvariant();
     }
 
     /// <summary>Parses a media query list. Returns null (with a diagnostic) when any
