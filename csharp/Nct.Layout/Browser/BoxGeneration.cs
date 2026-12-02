@@ -225,6 +225,21 @@ public static class BoxGeneration
             if (kind == BoxKind.TableColumn && source.GetAttribute("span") is { } spn && int.TryParse(spn, out var spv) && spv >= 1) columnSpan = spv;
             double? replacedWidth = null, replacedHeight = null;
             bool isSvg = string.Equals(source.Name, "svg", StringComparison.OrdinalIgnoreCase);
+            // Canvas and iframe are replaced leaves like svg: their
+            // content (a bitmap, a nested document) is painted by
+            // the host, never walked as layout boxes, and they size
+            // from their width/height attributes with the 300x150
+            // default object size.
+            bool isCanvas = string.Equals(source.Name, "canvas", StringComparison.OrdinalIgnoreCase);
+            bool isIframe = string.Equals(source.Name, "iframe", StringComparison.OrdinalIgnoreCase);
+            bool replacedLeaf = isSvg || isCanvas || isIframe;
+            if (isCanvas || isIframe)
+            {
+                if (display == "inline") kind = BoxKind.InlineBlock;
+                if (source.GetAttribute("width") is { } ew && double.TryParse(ew, out var ewv) && ewv > 0) replacedWidth = ewv;
+                if (source.GetAttribute("height") is { } eh && double.TryParse(eh, out var ehv) && ehv > 0) replacedHeight = ehv;
+                replacedWidth ??= 300; replacedHeight ??= 150;
+            }
             bool svgViewportWidth = false;
             if (isSvg)
             {
@@ -309,7 +324,7 @@ public static class BoxGeneration
                 }
                 return false;
             }
-            if (!isSvg && control is null)
+            if (!replacedLeaf && control is null)
             {
                 BuildPseudo(source, box, "before");
                 // A fieldset's first legend element child straddles its

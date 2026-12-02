@@ -2,22 +2,27 @@ namespace Nct.Layout.Browser;
 
 public sealed record CssDeclaration(string Property, string Value, bool Important = false);
 
-public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null);
+public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null, string? Layer = null);
 
-/// <summary>One media query: an optional media type plus and-joined (feature: value) terms.</summary>
-public sealed record CssMediaQuery(string? MediaType, IReadOnlyList<(string Feature, string Value)> Features);
+/// <summary>One media query: an optional media type plus and-joined (feature: value) terms.
+/// Negated carries a leading "not" (a leading "only" is a no-op and is dropped at parse).</summary>
+public sealed record CssMediaQuery(string? MediaType, IReadOnlyList<(string Feature, string Value)> Features, bool Negated = false);
 
 /// <summary>A media condition: alternatives are OR-joined (the comma list).</summary>
 public sealed record CssMediaCondition(IReadOnlyList<CssMediaQuery> Alternatives)
 {
     /// <summary>AND-combines two conditions (nested @media): every pairing of
-    /// alternatives, features concatenated; pairings whose media types conflict drop out.</summary>
+    /// alternatives, features concatenated; pairings whose media types conflict drop out.
+    /// A pairing involving a negated alternative also drops out — a negation cannot be
+    /// distributed over a conjunction in this model, so a "not" query nested inside
+    /// another @media matches nothing rather than something wrong.</summary>
     public CssMediaCondition And(CssMediaCondition other)
     {
         var combined = new List<CssMediaQuery>();
         foreach (var a in Alternatives)
             foreach (var b in other.Alternatives)
             {
+                if (a.Negated || b.Negated) continue;
                 if (a.MediaType is not null && b.MediaType is not null && a.MediaType != b.MediaType) continue;
                 combined.Add(new(a.MediaType ?? b.MediaType, [.. a.Features, .. b.Features]));
             }
@@ -33,6 +38,12 @@ public sealed record CssMediaContext(double ViewportWidth, double ViewportHeight
     public bool Matches(CssMediaCondition condition) => condition.Alternatives.Any(MatchesQuery);
 
     private bool MatchesQuery(CssMediaQuery query)
+    {
+        var matched = MatchesQueryPositive(query);
+        return query.Negated ? !matched : matched;
+    }
+
+    private bool MatchesQueryPositive(CssMediaQuery query)
     {
         if (query.MediaType is not null and not "all" && !string.Equals(query.MediaType, MediaType, StringComparison.OrdinalIgnoreCase)) return false;
         foreach (var (feature, value) in query.Features)
@@ -74,9 +85,27 @@ public sealed class CssStylesheet
     private readonly List<CssRule> rules = [];
     private readonly List<CssFontFaceRule> fontFaces = [];
     private readonly List<string> diagnostics = [];
+    private readonly List<string> layerOrder = [];
     private int nextOrder;
+    private int anonymousLayers;
     public CssOrigin Origin { get; init; } = CssOrigin.Author;
     public IReadOnlyList<CssRule> Rules => rules.AsReadOnly();
+    /// <summary>Cascade layer names in first-mention order within
+    /// this sheet (an @layer statement or the first block using the
+    /// name). The cascade merges the sheets' lists in sheet order
+    /// into the document's layer order. Anonymous layers appear
+    /// under generated names that cannot collide with author
+    /// names.</summary>
+    public IReadOnlyList<string> LayerOrder => layerOrder.AsReadOnly();
+    internal void RegisterLayer(string name)
+    {
+        if (!layerOrder.Contains(name)) layerOrder.Add(name);
+    }
+    /// <summary>A generated name segment for an anonymous layer;
+    /// the parser composes it into the layer path and registers
+    /// the path. Control characters cannot appear in an author
+    /// layer name, so collisions are impossible.</summary>
+    internal string NextAnonymousLayerName() => "\u0001anon-" + anonymousLayers++;
     /// <summary>The @font-face rules declared in this sheet, in order.</summary>
     public IReadOnlyList<CssFontFaceRule> FontFaces => fontFaces.AsReadOnly();
     /// <summary>Non-fatal problems found while parsing this sheet's text (empty for built sheets).</summary>
@@ -239,6 +268,26 @@ public static class Cascade
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
+        // The document's cascade-layer order: first mention wins,
+        // sheets in cascade order (CSS Cascade 5: a layer's position
+        // is fixed where its name first appears — an @layer
+        // statement or its first block).
+        var layerRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var sheet in stylesheets)
+            foreach (var name in sheet.LayerOrder)
+                if (!layerRank.ContainsKey(name)) layerRank[name] = layerRank.Count;
+        // The layer component of the competition key. For normal
+        // declarations unlayered beats every layer and a later layer
+        // beats an earlier one; for !important the order reverses —
+        // layered beats unlayered and an earlier layer beats a
+        // later one.
+        int LayerKeyOf(int tier, string? layer)
+        {
+            var important = tier >= 3;
+            if (layer is null) return important ? int.MinValue : int.MaxValue;
+            var rank = layerRank.TryGetValue(layer, out var r) ? r : layerRank.Count;
+            return important ? -rank : rank;
+        }
         var matches = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index, ids: new HashSet<string>(entry.rule.Selector.QueryAll(document, document.DocumentNode, interaction).Select(n => n.Id)))).ToArray();
         var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
@@ -246,22 +295,23 @@ public static class Cascade
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
         // A fresh winner set with its offer functions (shorthand
         // expansion included), for one element or one pseudo-element.
-        (Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet()
+        (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet()
         {
-            var winners = new Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>(StringComparer.Ordinal);
+            var winners = new Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>(StringComparer.Ordinal);
             int sequence = 0;
-            void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order)
+            void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order, string? layer = null)
             {
                 var seq = sequence++;
-                (int, SelectorSpecificity, int, int) key = (tier, specificity, order, seq);
+                var layerKey = LayerKeyOf(tier, layer);
+                (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
                 if (!winners.TryGetValue(property, out var current) ||
-                    key.CompareTo((current.Tier, current.Specificity, current.Order, current.Sequence)) > 0)
-                    winners[property] = (tier, specificity, order, seq, value);
+                    key.CompareTo((current.Tier, current.LayerKey, current.Specificity, current.Order, current.Sequence)) > 0)
+                    winners[property] = (tier, layerKey, specificity, order, seq, value);
             }
-            void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order)
+            void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order, string? layer = null)
             {
                 var property = CssStylesheet.NormalizeProperty(declaration.Property);
-                OfferValue(property, declaration.Value, tier, specificity, order);
+                OfferValue(property, declaration.Value, tier, specificity, order, layer);
                 // Shorthands also set their longhands at the same cascade
                 // position: background carries a color (or resets it to
                 // transparent); font carries size, line-height, style,
@@ -275,23 +325,23 @@ public static class Cascade
                 if (declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) return;
                 if (property == "background")
                 {
-                    OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order);
-                    OfferValue("background-image", CssShorthand.ExtractImage(declaration.Value) ?? "none", tier, specificity, order);
+                    OfferValue("background-color", CssShorthand.ExtractColor(declaration.Value) ?? "transparent", tier, specificity, order, layer);
+                    OfferValue("background-image", CssShorthand.ExtractImage(declaration.Value) ?? "none", tier, specificity, order, layer);
                 }
                 else if (property == "border")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorder(declaration.Value))
-                        OfferValue(longhand, value, tier, specificity, order);
+                        OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property is "border-top" or "border-right" or "border-bottom" or "border-left")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
-                        OfferValue(longhand, value, tier, specificity, order);
+                        OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property == "font")
                     foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
-                        OfferValue(longhand, value, tier, specificity, order);
+                        OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property is "margin" or "padding")
                     foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
-                        OfferValue(longhand, value, tier, specificity, order);
+                        OfferValue(longhand, value, tier, specificity, order, layer);
             }
-            return (winners, Offer, OfferValue);
+            return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
@@ -300,7 +350,7 @@ public static class Cascade
             foreach (var (rule, origin, order, ids) in matches)
                 if (ids.Contains(element.Id))
                     foreach (var declaration in rule.Declarations)
-                        Offer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order);
+                        Offer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer);
             // Presentational hints: HTML attributes that map to CSS. They
             // sit below every author rule — offered at the UA tier with
             // zero specificity, so UA tag rules still beat them and any
@@ -336,7 +386,7 @@ public static class Cascade
                 {
                     if ((ancestor.Name?.ToLowerInvariant() ?? "") != "table") continue;
                     if (Dimension(ancestor.GetAttribute("cellpadding")) is { } cellpadding)
-                        Offer(new CssDeclaration("padding", cellpadding), 0, new(0, 0, 1), 1_000_000);
+                        Offer(new CssDeclaration("padding", cellpadding), 0, new(0, 0, 1), 1_000_000, null);
                     break;
                 }
             }
@@ -354,7 +404,7 @@ public static class Cascade
             if (inline is not null)
             {
                 var declarations = CssStylesheet.ParseDeclarations(inline);
-                for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i);
+                for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i, null);
             }
             var parent = element.Parent;
             ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
@@ -372,7 +422,7 @@ public static class Cascade
                     {
                         if (rule.Selector.PseudoElement != pseudo) continue;
                         if (!rule.Selector.MatchesOrigin(document, document.DocumentNode, element, interaction)) continue;
-                        foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order); any = true; }
+                        foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
                     var (pStyle, _) = ResolveStyle(pw, style, fontPx, media, initialValues);
@@ -391,7 +441,7 @@ public static class Cascade
     /// computation. Returns the style and the element's font size in
     /// px (the pseudo-element's parent size is its origin's).</summary>
     private static (ComputedStyle Style, double FontPx) ResolveStyle(
-        Dictionary<string, (int Tier, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
+        Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
         ComputedStyle? parentStyle, double parentFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues)
     {
@@ -464,7 +514,7 @@ public static class Cascade
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
-                (int, SelectorSpecificity, int, int) sKey = (sw.Tier, sw.Specificity, sw.Order, sw.Sequence);
+                (int, int, SelectorSpecificity, int, int) sKey = (sw.Tier, sw.LayerKey, sw.Specificity, sw.Order, sw.Sequence);
                 var substituted = SubstituteVars(sw.Value, name => customs.TryGetValue(name, out var cv) ? cv : null);
                 IReadOnlyList<(string Property, string Value)> expansion = substituted is null
                     ? []
@@ -487,7 +537,7 @@ public static class Cascade
                 foreach (var longhand in candidates)
                 {
                     bool beats = !winners.TryGetValue(longhand, out var lw)
-                        || sKey.CompareTo((lw.Tier, lw.Specificity, lw.Order, lw.Sequence)) > 0;
+                        || sKey.CompareTo((lw.Tier, lw.LayerKey, lw.Specificity, lw.Order, lw.Sequence)) > 0;
                     if (!beats) continue;
                     if (substituted is null)
                     {

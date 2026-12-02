@@ -12,6 +12,16 @@ public sealed record FlexMainLayout(IReadOnlyList<FlexPlacement> Placements, int
 /// </summary>
 public static class FlexFormatting
 {
+    /// <summary>Clamps a main size between an item's min and max.
+    /// When the min exceeds the max, the max is ignored and the
+    /// min wins (CSS Sizing's clamp rule) — the case Math.Clamp
+    /// throws on, reached once real utility CSS applies both a
+    /// fixed min-width and a smaller percentage max-width to one
+    /// item (Tom's Hardware, 2026-12-02: min 595 over max 391.6,
+    /// and every paint threw).</summary>
+    private static double ClampMain(double value, double min, double max) =>
+        Math.Max(min, Math.Min(value, Math.Max(min, max)));
+
     public static FlexMainLayout ResolveMain(IReadOnlyList<FlexItem> items, double containerMain, bool wrap, double gap, string justifyContent = "flex-start")
     {
         var lines = new List<List<FlexItem>>();
@@ -31,7 +41,7 @@ public static class FlexFormatting
         for (int lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var sizes = line.Select(i => Math.Clamp(i.HypotheticalMain, i.MinMain, i.MaxMain)).ToArray();
+            var sizes = line.Select(i => ClampMain(i.HypotheticalMain, i.MinMain, i.MaxMain)).ToArray();
             var frozen = new bool[line.Count];
             // An indefinite container main size (an auto-height column
             // container, or a row container measured under an indefinite
@@ -55,7 +65,7 @@ public static class FlexFormatting
                     {
                         if (frozen[i] || line[i].Grow <= 0) continue;
                         double target = sizes[i] + distributable * line[i].Grow / totalGrow;
-                        double clamped = Math.Clamp(target, line[i].MinMain, line[i].MaxMain);
+                        double clamped = ClampMain(target, line[i].MinMain, line[i].MaxMain);
                         if (clamped != target) frozen[i] = true;
                         if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
                     }
@@ -68,7 +78,7 @@ public static class FlexFormatting
                     {
                         if (frozen[i] || line[i].Shrink <= 0) continue;
                         double target = sizes[i] + free * (line[i].Shrink * line[i].HypotheticalMain) / totalScaled;
-                        double clamped = Math.Clamp(target, line[i].MinMain, line[i].MaxMain);
+                        double clamped = ClampMain(target, line[i].MinMain, line[i].MaxMain);
                         if (clamped != target) frozen[i] = true;
                         if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
                     }

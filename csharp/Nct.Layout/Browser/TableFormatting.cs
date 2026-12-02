@@ -110,8 +110,23 @@ public static class TableFormatting
             else for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], specified[i] ?? 0);
             double minSum = min.Sum(), desiredSum = desired.Sum();
             widths = new double[columns];
+            // Percentage columns hold their percentage of the table
+            // width when the table is under-full: the excess goes to
+            // the non-percentage columns in proportion to their
+            // desired widths (the CSS 2.1 auto-layout distribution,
+            // and what Chrome measures on the conformance fixture's
+            // percentage table — distributing to the percentage
+            // columns too inflated a 25% column to over half the
+            // table). When every column is a percentage column the
+            // excess still distributes in proportion to desired.
+            var isPercent = percent.Select(s => s is not null).ToArray();
+            double flexSum = 0;
+            for (int i = 0; i < columns; i++) if (!isPercent[i]) flexSum += desired[i];
+            var holdPercent = flexSum > 0 && isPercent.Any(p => p);
             if (desiredSum <= budget)
-                for (int i = 0; i < columns; i++) widths[i] = desired[i] + (desiredSum > 0 ? (budget - desiredSum) * desired[i] / desiredSum : (budget - desiredSum) / columns);
+                for (int i = 0; i < columns; i++)
+                    widths[i] = holdPercent && isPercent[i] ? desired[i]
+                        : desired[i] + (desiredSum > 0 ? (budget - desiredSum) * desired[i] / (holdPercent ? flexSum : desiredSum) : (budget - desiredSum) / columns);
             else if (desiredSum > minSum && budget > minSum)
                 for (int i = 0; i < columns; i++) widths[i] = min[i] + (desired[i] - min[i]) * (budget - minSum) / (desiredSum - minSum);
             else widths = (double[])min.Clone();

@@ -3,7 +3,7 @@ using Nct.Layout.Tree;
 namespace Nct.Layout.Browser;
 
 public enum BrowserNodeKind { Document, Element, Text, Comment }
-public sealed record BrowserMutation(string Kind, string NodeId, string? OldParentId, int? OldIndex, string? NewParentId, int? NewIndex, long Version, long? TreeVersion);
+public sealed record BrowserMutation(string Kind, string NodeId, string? OldParentId, int? OldIndex, string? NewParentId, int? NewIndex, long Version, long? TreeVersion, string? Attribute = null, string? OldValue = null);
 
 /// <summary>A minimal managed document facade, not a complete web DOM.</summary>
 public sealed class BrowserDocument
@@ -52,8 +52,15 @@ public sealed class BrowserDocument
         ArgumentNullException.ThrowIfNull(node);
         if(!ReferenceEquals(node.owner,this)||!tree.TryGet(node.id,out var entry)||entry is null)throw new ArgumentException("Node is not active in this document.");return entry;
     }
-    private void Record(string kind,string id,string? oldParent,int? oldIndex,string? newParent,int? newIndex,bool structural)
-    { Version++;if(!importing)mutations.Add(new(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null)); }
+    /// <summary>Raised synchronously for each recorded mutation
+    /// (never during the initial import), after the tree change is
+    /// in place — a subscriber sees post-mutation siblings, and the
+    /// entry carries the attribute name and pre-change value for
+    /// attribute/text changes. This is the seam MutationObserver
+    /// (in the browser's bindings) is built on.</summary>
+    public event Action<BrowserMutation>? Mutated;
+    private void Record(string kind,string id,string? oldParent,int? oldIndex,string? newParent,int? newIndex,bool structural,string? attribute=null,string? oldValue=null)
+    { Version++;if(!importing){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);} }
     private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
     {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
     public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");return Create(BrowserNodeKind.Element,name,namespaceUri,"");}
@@ -71,7 +78,7 @@ public sealed class BrowserDocument
         int index=IndexOf(p.Children,c);tree.Detach(c);Record("detach",c.Id,p.Id,index,null,null,true);
     }
     public void SetText(Node node,string text)
-    {var n=Get(node);if(n.Value.Kind is not (BrowserNodeKind.Text or BrowserNodeKind.Comment))throw new InvalidOperationException("Node does not hold text.");ArgumentNullException.ThrowIfNull(text);if(n.Value.Text==text)return;n.Value.Text=text;Record("text",n.Id,null,null,null,null,false);}
+    {var n=Get(node);if(n.Value.Kind is not (BrowserNodeKind.Text or BrowserNodeKind.Comment))throw new InvalidOperationException("Node does not hold text.");ArgumentNullException.ThrowIfNull(text);if(n.Value.Text==text)return;var old=n.Value.Text;n.Value.Text=text;Record("text",n.Id,null,null,null,null,false,null,old);}
     private static string NormalizeAttribute(Data data,string name)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -79,9 +86,13 @@ public sealed class BrowserDocument
         return string.Create(name.Length,name,static (span,source)=>{for(int i=0;i<source.Length;i++){var c=source[i];span[i]=c is >= 'A' and <= 'Z'?(char)(c+32):c;}});
     }
     public void SetAttribute(Node node,string name,string value)
-    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);name=NormalizeAttribute(n.Value,name);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false);}
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);name=NormalizeAttribute(n.Value,name);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false,name,old);}
     public bool RemoveAttribute(Node node,string name)
-    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");name=NormalizeAttribute(n.Value,name);if(!n.Value.Attributes.Remove(name))return false;Record("attribute",n.Id,null,null,null,null,false);return true;}
+    {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");name=NormalizeAttribute(n.Value,name);if(!n.Value.Attributes.TryGetValue(name,out var old))return false;n.Value.Attributes.Remove(name);Record("attribute",n.Id,null,null,null,null,false,name,old);return true;}
+    /// <summary>The live wrapper for a node id, or null when the id
+    /// is unknown or its branch has been released. Journal entries
+    /// are id-keyed; this is how a consumer resolves them.</summary>
+    public Node? GetById(string id)=>wrappers.TryGetValue(id,out var node)?node:null;
     public bool IsConnected(Node node){var n=Get(node);while(n.Parent is not null)n=n.Parent;return n.Id==DocumentNode.Id;}
     /// <summary>Walk descendants in document order, excluding the scope itself.</summary>
     public IReadOnlyList<Node> Descendants(Node scope)
