@@ -893,6 +893,16 @@ public static class DocumentLayout
                 if (forcedHeight is not null || borderBoxSizing) { borderHeight = Math.Max(0, h); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom); }
                 else { contentHeight = Math.Max(0, h); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             }
+            else if (replacedHeight is { } rph && borderBoxSizing && box.Value.Control is not null)
+            {
+                // A control's intrinsic size is stated in its sizing
+                // box: under border-box sizing the host's metrics
+                // already include the control's padding and border
+                // (a button's preferred size in a browser is its
+                // border box), unlike an image's natural size, which
+                // is always a content size.
+                borderHeight = Math.Max(0, rph); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
+            }
             else { contentHeight = replacedHeight ?? naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             // min/max-height clamp the used height the way min/max-width
             // clamp the width (min wins over max when they conflict).

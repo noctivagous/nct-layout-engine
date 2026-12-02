@@ -102,20 +102,31 @@ public sealed class CssStylesheet
             sheet.Add(tag, "display: block");
         sheet.Add("body", "margin: 8px");
         // Form controls carry UA chrome (longhands: the border shorthand
-        // is not expanded by the cascade in this slice).
-        sheet.Add("button", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676");
-        sheet.Add("input", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676");
-        sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676");
-        sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676");
+        // is not expanded by the cascade in this slice) and Chrome's
+        // control defaults, measured against Chrome for Testing:
+        // controls do not inherit the page font — they carry the
+        // small-control font (13.3333px; monospace for textarea) —
+        // and each kind carries its own padding, border width and
+        // box-sizing. The host's control metrics are calibrated to
+        // compose with exactly these values.
+        sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial");
+        sheet.Add("input", "background-color: #ffffff; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 2px; font-size: 13.3333px; font-family: Arial");
+        sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676; padding: 2px; font-size: 13.3333px; font-family: monospace");
+        sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676; box-sizing: border-box; font-size: 13.3333px; font-family: Arial");
         // Checkbox and radio draw their own box inside the content box;
         // the generic input chrome would double-draw around it.
-        sheet.Add("input[type=checkbox]", "background-color: transparent; border-width: 0px");
-        sheet.Add("input[type=radio]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=checkbox]", "background-color: transparent; border-width: 0px; padding: 0px; box-sizing: border-box; margin: 3px 3px 3px 4px");
+        sheet.Add("input[type=radio]", "background-color: transparent; border-width: 0px; padding: 0px; box-sizing: border-box; margin: 3px 3px 0px 5px");
+        // Button inputs size like <button> (border-box).
+        sheet.Add("input[type=submit]", "box-sizing: border-box");
+        sheet.Add("input[type=reset]", "box-sizing: border-box");
+        sheet.Add("input[type=button]", "box-sizing: border-box");
         // Range, file and image inputs paint their own content too.
-        sheet.Add("input[type=range]", "background-color: transparent; border-width: 0px");
-        sheet.Add("input[type=file]", "background-color: transparent; border-width: 0px");
-        sheet.Add("input[type=image]", "background-color: transparent; border-width: 0px");
-        sheet.Add("input[type=hidden]", "background-color: transparent; border-width: 0px");
+        sheet.Add("input[type=range]", "background-color: transparent; border-width: 0px; padding: 0px; margin: 2px");
+        sheet.Add("input[type=file]", "background-color: transparent; border-width: 0px; padding: 0px");
+        sheet.Add("input[type=image]", "background-color: transparent; border-width: 0px; padding: 0px");
+        sheet.Add("input[type=hidden]", "background-color: transparent; border-width: 0px; padding: 0px");
+        sheet.Add("input[type=color]", "padding: 1px 2px; border-width: 1px; box-sizing: border-box");
         // Chrome's UA block margins and heading sizes, so unstyled pages
         // stack the way every other browser stacks them.
         sheet.Add("p", "margin: 1em 0");
