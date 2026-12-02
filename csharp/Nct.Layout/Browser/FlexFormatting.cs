@@ -33,7 +33,14 @@ public static class FlexFormatting
             var line = lines[lineIndex];
             var sizes = line.Select(i => Math.Clamp(i.HypotheticalMain, i.MinMain, i.MaxMain)).ToArray();
             var frozen = new bool[line.Count];
-            for (int pass = 0; pass <= line.Count; pass++)
+            // An indefinite container main size (an auto-height column
+            // container, or a row container measured under an indefinite
+            // width) has no free space to distribute: items keep their
+            // clamped base sizes and justify-content adds nothing. The
+            // distribution loop below would otherwise hand flex-grow
+            // items an infinite main size (free = infinity), which
+            // poisons every downstream height with infinity/NaN.
+            for (int pass = 0; pass <= line.Count && double.IsFinite(containerMain); pass++)
             {
                 double occupied = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
                 double free = containerMain - occupied;
@@ -69,7 +76,7 @@ public static class FlexFormatting
                 if (!changed) break;
             }
             double totalOuter = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
-            double remaining = Math.Max(0, containerMain - totalOuter);
+            double remaining = double.IsFinite(containerMain) ? Math.Max(0, containerMain - totalOuter) : 0;
             (double start, double extraGap) = justifyContent switch
             {
                 "center" => (remaining / 2, 0.0),
