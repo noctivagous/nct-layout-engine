@@ -791,6 +791,10 @@ public static class DocumentLayout
 
             double borderWidth, contentWidth;
             var specifiedWidth = forcedWidth ?? Length(style, "width", widthContext);
+            // A dimensionless SVG with a viewBox has an intrinsic aspect ratio,
+            // not an intrinsic size equal to its viewBox coordinates. Its
+            // default viewport width fills the available containing block.
+            if (specifiedWidth is null && box.Value.SvgViewportWidth) specifiedWidth = cbWidth;
             // A table cell's width property is an input to the table
             // algorithm (which has already resolved the column widths),
             // not a box width: the cell fills its column.

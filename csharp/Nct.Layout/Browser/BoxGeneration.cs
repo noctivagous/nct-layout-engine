@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false);
 
 /// <summary>The form-control families the control host contract covers.
 /// The list grows by family; every kind travels the one host path —
@@ -225,6 +225,7 @@ public static class BoxGeneration
             if (kind == BoxKind.TableColumn && source.GetAttribute("span") is { } spn && int.TryParse(spn, out var spv) && spv >= 1) columnSpan = spv;
             double? replacedWidth = null, replacedHeight = null;
             bool isSvg = string.Equals(source.Name, "svg", StringComparison.OrdinalIgnoreCase);
+            bool svgViewportWidth = false;
             if (isSvg)
             {
                 // An inline <svg> is a replaced element sized by its width and
@@ -234,11 +235,10 @@ public static class BoxGeneration
                 if (display == "inline") kind = BoxKind.InlineBlock;
                 if (source.GetAttribute("width") is { } sw && double.TryParse(sw, out var swv) && swv > 0) replacedWidth = swv;
                 if (source.GetAttribute("height") is { } sh && double.TryParse(sh, out var shv) && shv > 0) replacedHeight = shv;
-                // With no dimension attributes, a viewBox supplies the
-                // intrinsic size (the icon case: a 24x24 viewBox in a 24px
-                // slot). One attribute plus a viewBox fixes the other by
-                // the viewBox ratio. Only a dimensionless, viewBox-less
-                // svg falls back to the 300x150 default object size.
+                // A viewBox supplies an aspect ratio. With no dimension
+                // attributes, retain its dimensions for that ratio and let
+                // layout resolve the viewport width from the containing block.
+                // One dimension attribute fixes the other by the ratio.
                 double? vbW = null, vbH = null;
                 if (source.GetAttribute("viewBox") is { } vb)
                 {
@@ -250,7 +250,7 @@ public static class BoxGeneration
                 }
                 if (vbW is { } bw && vbH is { } bh)
                 {
-                    if (replacedWidth is null && replacedHeight is null) { replacedWidth = bw; replacedHeight = bh; }
+                    if (replacedWidth is null && replacedHeight is null) { replacedWidth = bw; replacedHeight = bh; svgViewportWidth = true; }
                     else if (replacedWidth is { } rwOnly && replacedHeight is null) replacedHeight = rwOnly * bh / bw;
                     else if (replacedHeight is { } rhOnly && replacedWidth is null) replacedWidth = rhOnly * bw / bh;
                 }
@@ -281,7 +281,7 @@ public static class BoxGeneration
                 if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
                 { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
