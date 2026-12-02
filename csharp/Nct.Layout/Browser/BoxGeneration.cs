@@ -316,9 +316,24 @@ public static class BoxGeneration
                 // a box claims the seat.
                 bool isFieldset = string.Equals(source.Name, "fieldset", StringComparison.OrdinalIgnoreCase);
                 bool legendClaimed = false;
+                // A closed <details> renders only its first summary
+                // element child; everything else generates no box
+                // until the open attribute appears (box generation
+                // re-runs per layout, so toggling the attribute is
+                // enough — no state lives here).
+                bool detailsClosed = string.Equals(source.Name, "details", StringComparison.OrdinalIgnoreCase)
+                    && source.GetAttribute("open") is null;
+                bool summaryKept = false;
                 for (int ci = 0; ci < children.Count; ci++)
                 {
                     var child = children[ci];
+                    if (detailsClosed)
+                    {
+                        bool isFirstSummary = !summaryKept && child.Kind == BrowserNodeKind.Element
+                            && string.Equals(child.Name, "summary", StringComparison.OrdinalIgnoreCase);
+                        if (!isFirstSummary) continue;
+                        summaryKept = true;
+                    }
                     if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)
                         && !(InlineSide(ci, -1) && InlineSide(ci, +1))) continue;
                     bool straddle = isFieldset && !legendClaimed

@@ -98,8 +98,14 @@ public sealed class CssStylesheet
     public static CssStylesheet CreateUserAgent()
     {
         var sheet = new CssStylesheet { Origin = CssOrigin.UserAgent };
-        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "legend", "address" })
+        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "legend", "address", "details", "summary", "dialog" })
             sheet.Add(tag, "display: block");
+        // A closed dialog and a datalist generate no rendering:
+        // Chrome's UA sheet hides both. (An open dialog is a plain
+        // block here; Chrome's out-of-flow centred placement is not
+        // modelled — see the dialog notes in the architecture doc.)
+        sheet.Add("dialog:not([open])", "display: none");
+        sheet.Add("datalist", "display: none");
         sheet.Add("body", "margin: 8px");
         // Fieldset chrome, measured against Chrome for Testing: a 2px
         // groove border, 2px inline margins, em-based padding (0.35em
