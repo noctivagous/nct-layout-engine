@@ -975,7 +975,14 @@ public static class DocumentLayout
             // measured from its content-box top.
             double? ownBaseline = childBaseline is { } cb && (style?.Get("overflow") ?? "visible") == "visible"
                 ? cb - borderBox.Y
-                : box.Value.ControlBaseline is { } ctlBase ? contentY - borderBox.Y + ctlBase : null;
+                // The gauge elements' baseline sits 0.2em above
+                // their bottom edge (fitted from Chrome at two font
+                // sizes and three heights; it scales with the USED
+                // height, so it is computed here, not supplied with
+                // the intrinsic metrics).
+                : box.Value.Control is ControlKind.Progress or ControlKind.Meter
+                    ? Math.Max(0, borderBox.Height - 0.2 * fontSize)
+                    : box.Value.ControlBaseline is { } ctlBase ? contentY - borderBox.Y + ctlBase : null;
             double? ownFirstBaseline = childFirstBaseline is { } cfb && (style?.Get("overflow") ?? "visible") == "visible"
                 ? cfb - borderBox.Y
                 : ownBaseline;

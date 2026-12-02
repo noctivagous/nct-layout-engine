@@ -14,7 +14,7 @@ public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous 
 /// classification here, intrinsic measurement by the host, then layout
 /// box, painting, hit testing, focus and accessibility on the host
 /// side, keyed by source node id.</summary>
-public enum ControlKind { TextInput, Button, Checkbox, Radio, TextArea, Select, Range, Color, File, ImageButton, Hidden }
+public enum ControlKind { TextInput, Button, Checkbox, Radio, TextArea, Select, Range, Color, File, ImageButton, Hidden, Progress, Meter }
 
 /// <summary>Host-measured intrinsic size of a form control, with the
 /// same semantics as a replaced element's intrinsic size: it is the
@@ -65,6 +65,8 @@ public static class BoxGeneration
         if (string.Equals(source.Name, "button", StringComparison.OrdinalIgnoreCase)) return ControlKind.Button;
         if (string.Equals(source.Name, "textarea", StringComparison.OrdinalIgnoreCase)) return ControlKind.TextArea;
         if (string.Equals(source.Name, "select", StringComparison.OrdinalIgnoreCase)) return ControlKind.Select;
+        if (string.Equals(source.Name, "progress", StringComparison.OrdinalIgnoreCase)) return ControlKind.Progress;
+        if (string.Equals(source.Name, "meter", StringComparison.OrdinalIgnoreCase)) return ControlKind.Meter;
         if (!string.Equals(source.Name, "input", StringComparison.OrdinalIgnoreCase)) return null;
         var type = (source.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
         return type switch
@@ -280,6 +282,30 @@ public static class BoxGeneration
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
+            // Whether the sibling in one direction from a child is
+            // inline-level content (skipping other whitespace-only
+            // text and display:none elements): a whitespace-only text
+            // node flanked by inline content on BOTH sides is the
+            // collapsible space inside an inline run and must keep
+            // its box even in a mixed container; any other
+            // whitespace-only node in a mixed container generates
+            // none (it would sit at a run edge or between blocks,
+            // where CSS trims it).
+            bool InlineSide(int index, int step)
+            {
+                for (int k = index + step; k >= 0 && k < children.Count; k += step)
+                {
+                    var sib = children[k];
+                    if (sib.Kind == BrowserNodeKind.Text)
+                    {
+                        if (string.IsNullOrWhiteSpace(sib.Text)) continue;
+                        return true;
+                    }
+                    if (sib.Kind != BrowserNodeKind.Element || DisplayOf(sib) == "none") continue;
+                    return EffectiveKind(sib) is BoxKind.Inline or BoxKind.InlineBlock;
+                }
+                return false;
+            }
             if (!isSvg && control is null)
             {
                 BuildPseudo(source, box, "before");
@@ -290,9 +316,11 @@ public static class BoxGeneration
                 // a box claims the seat.
                 bool isFieldset = string.Equals(source.Name, "fieldset", StringComparison.OrdinalIgnoreCase);
                 bool legendClaimed = false;
-                foreach (var child in children)
+                for (int ci = 0; ci < children.Count; ci++)
                 {
-                    if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
+                    var child = children[ci];
+                    if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)
+                        && !(InlineSide(ci, -1) && InlineSide(ci, +1))) continue;
                     bool straddle = isFieldset && !legendClaimed
                         && child.Kind == BrowserNodeKind.Element
                         && string.Equals(child.Name, "legend", StringComparison.OrdinalIgnoreCase)
