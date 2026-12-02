@@ -866,6 +866,33 @@ public static class DocumentLayout
                     borderWidth = contentWidth + padding.Left + padding.Right + border.Left + border.Right;
                 }
             }
+            else if (box.Children.FirstOrDefault(c => c.Value.StraddledLegend && c.Value.Kind == BoxKind.Block) is { } legendBox)
+            {
+                // The fieldset straddle: the first legend child sits ON
+                // the top border. Measured against Chrome: the legend's
+                // border box tops at the fieldset's border-box top, at
+                // the content-left edge, shrink-to-fit wide; the other
+                // children stack from the legend's bottom plus the top
+                // padding, and the top border's thickness never enters
+                // the stack — so the auto height is the legend, the
+                // paddings, the content and the bottom border.
+                var legendStyle = StyleOf(legendBox);
+                var legendFont = FontSize(legendStyle, fontSize);
+                var legendCtx = Ctx(legendFont, FaceOf(legendStyle, effectiveFace), contentWidth, viewportWidth, viewportHeight);
+                var legendMargin = Edges(legendStyle, "margin", legendCtx);
+                double legendBorderWidth = Math.Clamp(MaxContentOuter(legendBox, fontSize) - legendMargin.Left - legendMargin.Right, 0, contentWidth);
+                var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak);
+                double legendHeight = legendLaid.BorderBox.Height;
+                var (restHeight, restFragments, restLines, restLast, restFirst) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
+                    false,
+                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize),
+                    skipChild: legendBox);
+                naturalHeight = restHeight + legendHeight - border.Top;
+                childFragments = [.. legendLaid.Fragments, .. restFragments];
+                childLines = [.. legendLaid.Lines, .. restLines];
+                childFirstBaseline = legendLaid.FirstBaseline is { } lfb ? borderY + lfb : restFirst;
+                childBaseline = restLast ?? (legendLaid.Baseline is { } lb ? borderY + lb : null);
+            }
             else
                 (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
@@ -1028,7 +1055,7 @@ public static class DocumentLayout
             return own;
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false)
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null)
         {
             var floats = ambientFloats ?? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000));
             var fragments = new List<Fragment>();
@@ -1050,6 +1077,7 @@ public static class DocumentLayout
             for (int i = 0; i < children.Count;)
             {
                 var child = children[i];
+                if (skipChild is not null && child == skipChild) { i++; continue; }
                 var childStyle = StyleOf(child);
                 var childFont = FontSize(childStyle, fontSize);
                 var childContext = Ctx(childFont, FaceOf(childStyle, face ?? FontFace.Default), contentWidth, viewportWidth, viewportHeight);

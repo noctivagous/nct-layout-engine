@@ -98,9 +98,16 @@ public sealed class CssStylesheet
     public static CssStylesheet CreateUserAgent()
     {
         var sheet = new CssStylesheet { Origin = CssOrigin.UserAgent };
-        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "address" })
+        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "legend", "address" })
             sheet.Add(tag, "display: block");
         sheet.Add("body", "margin: 8px");
+        // Fieldset chrome, measured against Chrome for Testing: a 2px
+        // groove border, 2px inline margins, em-based padding (0.35em
+        // top, 0.75em inline, 0.625em bottom); the legend pads 2px
+        // inline. The legend's seat on the border is layout's work
+        // (the straddle in DocumentLayout), not the cascade's.
+        sheet.Add("fieldset", "margin: 0 2px; border-width: 2px; border-style: groove; border-color: #c0c0c0; padding: 0.35em 0.75em 0.625em");
+        sheet.Add("legend", "padding: 0 2px");
         // Form controls carry UA chrome (longhands: the border shorthand
         // is not expanded by the cascade in this slice) and Chrome's
         // control defaults, measured against Chrome for Testing:

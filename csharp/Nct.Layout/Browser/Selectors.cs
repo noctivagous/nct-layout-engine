@@ -441,12 +441,12 @@ public sealed class BrowserSelector
             case "link": return IsLinkElement(node)&&node.GetAttribute("href") is not null;
             case "any-link": return (IsLinkElement(node)||TagIs(node,"link"))&&node.GetAttribute("href") is not null;
             case "checked": return (TagIs(node,"input")&&node.GetAttribute("checked") is not null)||(TagIs(node,"option")&&node.GetAttribute("selected") is not null);
-            case "disabled": return IsFormAssociated(node)&&node.GetAttribute("disabled") is not null;
-            case "enabled": return IsFormAssociated(node)&&node.GetAttribute("disabled") is null;
+            case "disabled": return IsFormAssociated(node)&&IsDisabled(node);
+            case "enabled": return IsFormAssociated(node)&&!IsDisabled(node);
             case "required": return (TagIs(node,"input")||TagIs(node,"select")||TagIs(node,"textarea"))&&node.GetAttribute("required") is not null;
             case "optional": return (TagIs(node,"input")||TagIs(node,"select")||TagIs(node,"textarea"))&&node.GetAttribute("required") is null;
-            case "read-write": return (TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&node.GetAttribute("disabled") is null;
-            case "read-only": return !((TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&node.GetAttribute("disabled") is null);
+            case "read-write": return (TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&!IsDisabled(node);
+            case "read-only": return !((TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("readonly") is null&&!IsDisabled(node));
             case "placeholder-shown": return (TagIs(node,"input")||TagIs(node,"textarea"))&&node.GetAttribute("placeholder") is not null&&string.IsNullOrEmpty(node.GetAttribute("value"));
             case "valid": return ValidityState(node)==true;
             case "invalid": return ValidityState(node)==false;
@@ -502,7 +502,7 @@ public sealed class BrowserSelector
         if(!IsFormAssociated(node)||!(TagIs(node,"input")||TagIs(node,"textarea")||TagIs(node,"select")))return null;
         var type=(node.GetAttribute("type")??"text").Trim().ToLowerInvariant();
         if(TagIs(node,"input")&&type is "hidden" or "reset" or "button")return null;
-        if(node.GetAttribute("disabled") is not null||node.GetAttribute("readonly") is not null)return null;
+        if(IsDisabled(node)||node.GetAttribute("readonly") is not null)return null;
         var value=ControlValue(node);
         bool violations=false;
         if(node.GetAttribute("required") is not null&&value.Length==0)violations=true;
@@ -567,6 +567,32 @@ public sealed class BrowserSelector
 
     private static bool IsFormAssociated(BrowserDocument.Node node) =>
         TagIs(node,"button")||TagIs(node,"input")||TagIs(node,"select")||TagIs(node,"textarea")||TagIs(node,"optgroup")||TagIs(node,"option")||TagIs(node,"fieldset");
+
+    /// <summary>The HTML disablement rule: a control is disabled by
+    /// its own disabled attribute, or by any ancestor fieldset that
+    /// carries one — unless the control sits inside that fieldset's
+    /// first legend element child, which stays enabled for that
+    /// fieldset (an outer fieldset may still disable it). The host
+    /// applies the same rule to control state (ControlDisablement in
+    /// the browser's core library); the engine keeps its own copy
+    /// because it cannot depend on the host.</summary>
+    private static bool IsDisabled(BrowserDocument.Node node)
+    {
+        if (node.GetAttribute("disabled") is not null) return true;
+        for (var ancestor = node.Parent; ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (!TagIs(ancestor, "fieldset") || ancestor.GetAttribute("disabled") is null) continue;
+            BrowserDocument.Node? firstLegend = null;
+            foreach (var child in ancestor.Children)
+                if (child.Kind == BrowserNodeKind.Element && TagIs(child, "legend")) { firstLegend = child; break; }
+            bool inLegend = false;
+            if (firstLegend is not null)
+                for (var walk = node; walk is not null; walk = walk.Parent)
+                    if (walk == firstLegend) { inLegend = true; break; }
+            if (!inLegend) return true;
+        }
+        return false;
+    }
 
     /// <summary>1-based position among element siblings, optionally only
     /// counting siblings with the same element name.</summary>

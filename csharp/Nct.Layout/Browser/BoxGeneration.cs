@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false);
 
 /// <summary>The form-control families the control host contract covers.
 /// The list grows by family; every kind travels the one host path —
@@ -189,7 +189,7 @@ public static class BoxGeneration
             }
         }
 
-        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16)
+        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16, bool straddledLegend = false)
         {
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
@@ -276,18 +276,33 @@ public static class BoxGeneration
                 if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
                 { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend));
             all.Add(box);
             var children = source.Children;
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
             if (!isSvg && control is null)
             {
                 BuildPseudo(source, box, "before");
+                // A fieldset's first legend element child straddles its
+                // top border (Chrome takes it out of its flow position
+                // wherever it sits among the children); layout seats it
+                // from this flag. Only a legend that actually generates
+                // a box claims the seat.
+                bool isFieldset = string.Equals(source.Name, "fieldset", StringComparison.OrdinalIgnoreCase);
+                bool legendClaimed = false;
                 foreach (var child in children)
                 {
                     if (child.Kind == BrowserNodeKind.Text && hasBlockSibling && string.IsNullOrWhiteSpace(child.Text)) continue;
-                    var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize));
-                    if (childBox is not null) tree.Move(childBox, box);
+                    bool straddle = isFieldset && !legendClaimed
+                        && child.Kind == BrowserNodeKind.Element
+                        && string.Equals(child.Name, "legend", StringComparison.OrdinalIgnoreCase)
+                        && DisplayOf(child) != "none";
+                    var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize), straddle);
+                    if (childBox is not null)
+                    {
+                        tree.Move(childBox, box);
+                        if (straddle) legendClaimed = true;
+                    }
                 }
                 BuildPseudo(source, box, "after");
             }
