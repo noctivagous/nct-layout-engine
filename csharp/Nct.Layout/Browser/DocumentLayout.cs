@@ -1931,10 +1931,13 @@ public static class DocumentLayout
                     // contract), and the extra depth is overflow, not
                     // box — the element's own fragment keeps the stored
                     // border box.
-                    double ibBaseline = ibMargin.Top + (ibLayout.Baseline ?? ibLayout.BorderBox.Height);
-                    double ibHeight = Math.Max(ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom, ibBaseline);
+                    double ibBaseline = Math.Max(0, ibMargin.Top + (ibLayout.Baseline ?? ibLayout.BorderBox.Height));
+                    double ibHeight = Math.Max(0, Math.Max(ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom, ibBaseline));
                     var ibAlign = nodeStyle?.Get("vertical-align") switch { "top" => LineAlign.Top, "bottom" => LineAlign.Bottom, _ => LineAlign.Baseline };
-                    AddItem(new(node.Id, new Size(ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right, ibHeight), ibBaseline, 0, false, ibAlign));
+                    // Negative margins can make the margin-box advance
+                    // negative; line items require a nonnegative footprint.
+                    // The stored margin still positions the painted border box.
+                    AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign));
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin);
                     if (node.Value.Control == ControlKind.Hidden) hiddenItems.Add(node.Id);
                     NoteFragment(node.Id);
