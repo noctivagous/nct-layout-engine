@@ -33,6 +33,21 @@ public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double Cont
 {
     /// <summary>Line-level detail for text runs (see LayoutLine), in layout order.</summary>
     public IReadOnlyList<LayoutLine> Lines { get; init; } = [];
+
+    /// <summary>The SCROLLABLE overflow rect (scrolling programme
+    /// Report 5, WS3 — the advisor's three-bounds separation): the
+    /// union of the fragments' border boxes and the root box, in
+    /// document coordinates. This is the bound that sizes scroll
+    /// ranges. It is computed from LAYOUT boxes only — ink overflow
+    /// (box shadows, outlines, glyph overhang) is a paint-time
+    /// phenomenon, lives in no fragment, and must NOT enlarge the
+    /// scroll range; the painter's culling bounds are the separate
+    /// visual/ink bound. Layout bounds (the third bound) stay the
+    /// per-fragment BorderBox/ContentBox geometry itself. A default
+    /// (empty) rect means the producer did not compute overflow;
+    /// consumers then fall back to ContentHeight and the viewport
+    /// width, as before this field existed.</summary>
+    public Rect ScrollableOverflow { get; init; }
     /// <summary>Deepest fragment under the point, scanning paint order from the top.
     /// Hit-transparent fragments (table structure boxes) are skipped: a point over a
     /// row lands on the cell under it, or on the table where no cell covers it.</summary>
@@ -94,7 +109,25 @@ public static class DocumentLayout
         var (positionedFragments, positionedLines) = engine.ResolvePositioned(scope, initial, initial: true);
         fragments = [.. fragments, .. positionedFragments];
         lines = [.. lines, .. positionedLines];
-        return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines };
+        // Scrollable overflow (Report 5, WS3): the union of every
+        // fragment's border box with the root box, computed in the
+        // same O(N) pass discipline as the rest of layout — one walk,
+        // no per-fragment allocations. Border boxes only: ink
+        // overflow never reaches a fragment, so shadows and outlines
+        // cannot enlarge the scroll range through this rect.
+        double overflowLeft = Math.Min(0, laid.BorderBox.X), overflowTop = Math.Min(0, laid.BorderBox.Y);
+        double overflowRight = Math.Max(viewportWidth, laid.BorderBox.X + laid.BorderBox.Width);
+        double overflowBottom = laid.BorderBox.Y + laid.BorderBox.Height;
+        foreach (var fragment in fragments)
+        {
+            var box = fragment.BorderBox;
+            if (box.X < overflowLeft) overflowLeft = box.X;
+            if (box.Y < overflowTop) overflowTop = box.Y;
+            if (box.X + box.Width > overflowRight) overflowRight = box.X + box.Width;
+            if (box.Y + box.Height > overflowBottom) overflowBottom = box.Y + box.Height;
+        }
+        var scrollableOverflow = new Rect(overflowLeft, overflowTop, overflowRight - overflowLeft, overflowBottom - overflowTop);
+        return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines, ScrollableOverflow = scrollableOverflow };
     }
 
     internal sealed class Engine(IReadOnlyDictionary<string, ComputedStyle> styles, ITextMeasurer measurer, Action<string> note, double viewportWidth, double viewportHeight, IBidiResolver? bidi = null)
