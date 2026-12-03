@@ -51,7 +51,13 @@ public sealed class BrowserSelector
     private readonly IReadOnlyList<Part> parts;
     public SelectorSpecificity Specificity {get;}
     public int StylesheetOrder {get;}
-    private BrowserSelector(IReadOnlyList<Part> parts,SelectorSpecificity specificity,int order){this.parts=parts;Specificity=specificity;StylesheetOrder=order;}
+    /// <summary>The exact source text this selector was parsed
+    /// from (untrimmed, unnormalised). The cascade keys its
+    /// per-computation matched-set memo on it: two rules with the
+    /// same text are the same function of the document, so their
+    /// matched sets are identical by construction.</summary>
+    public string Source {get;}
+    private BrowserSelector(IReadOnlyList<Part> parts,SelectorSpecificity specificity,int order,string source=""){this.parts=parts;Specificity=specificity;StylesheetOrder=order;Source=source;}
 
     private static readonly HashSet<string> StructuralPseudos = new(StringComparer.Ordinal)
     { "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "empty", "root" };
@@ -229,7 +235,7 @@ public sealed class BrowserSelector
             else if(source[i]=='~'){i++;Skip();relation=Relation.Sibling;if(i==source.Length)throw new FormatException("Missing selector after combinator.");}
             else if(whitespace)relation=Relation.Descendant;else throw new FormatException($"Unsupported selector syntax at {i}.");
         }
-        if(result.Count==0)throw new FormatException("Empty selector.");return new(result,new(ids,classes,types),stylesheetOrder);
+        if(result.Count==0)throw new FormatException("Empty selector.");return new(result,new(ids,classes,types),stylesheetOrder,source);
     }
 
     /// <summary>Splits a selector list on commas outside parentheses and strings.</summary>
@@ -461,6 +467,40 @@ public sealed class BrowserSelector
         return false;
     }
 
+    /// <summary>Per-document match-input cache: an element's class
+    /// tokens, split once per document version instead of once per
+    /// (rule, candidate) class test — MatchesPart's class test used
+    /// to Split the class attribute on every call, and a cascade
+    /// makes millions of calls. The cache is stamped with the
+    /// document's Version and cleared when it moves, so a mutation
+    /// can never be matched against stale tokens. Entries die with
+    /// their document (ConditionalWeakTable).</summary>
+    private sealed class DocMatchCache
+    {
+        public long Version = -1;
+        public readonly Dictionary<string,HashSet<string>> ClassTokens = new(StringComparer.Ordinal);
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BrowserDocument,DocMatchCache> MatchCaches = new();
+
+    private static HashSet<string> ClassTokensOf(BrowserDocument document,BrowserDocument.Node node)
+    {
+        var cache = MatchCaches.GetValue(document, static _ => new DocMatchCache());
+        lock (cache)
+        {
+            if (cache.Version != document.Version) { cache.Version = document.Version; cache.ClassTokens.Clear(); }
+            if (!cache.ClassTokens.TryGetValue(node.Id, out var tokens))
+            {
+                var raw = node.GetAttribute("class");
+                tokens = raw is null
+                    ? new HashSet<string>(StringComparer.Ordinal)
+                    : new HashSet<string>(raw.Split([' ','\t','\r','\n','\f'], StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+                cache.ClassTokens[node.Id] = tokens;
+            }
+            return tokens;
+        }
+    }
+
     private bool MatchesPart(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,Part part,InteractionState? interaction=null,bool skipPseudo=false)
     {
         if(node.Kind!=BrowserNodeKind.Element)return false;
@@ -474,7 +514,7 @@ public sealed class BrowserSelector
             var value=test.Kind switch {'#'=>node.GetAttribute("id"),'.'=>node.GetAttribute("class"),'['=>node.GetAttribute(test.Name),_=>null};
             if(test.Kind=='t' && !string.Equals(node.Name,test.Name,node.Namespace is null or "http://www.w3.org/1999/xhtml"?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal))return false;
             if(test.Kind=='#'&&value!=test.Name)return false;
-            if(test.Kind=='.'&&(value is null||!value.Split([' ','\t','\r','\n','\f'],StringSplitOptions.RemoveEmptyEntries).Contains(test.Name,StringComparer.Ordinal)))return false;
+            if(test.Kind=='.'&&(value is null||!ClassTokensOf(document,node).Contains(test.Name)))return false;
             if(test.Kind=='['&&!MatchesAttribute(value,test))return false;
             if(test.Kind==':'&&!MatchesPseudo(document,scope,node,test,interaction))return false;
         }

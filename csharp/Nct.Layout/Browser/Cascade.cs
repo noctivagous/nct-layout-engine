@@ -270,7 +270,18 @@ public static class Cascade
     /// and how many rules took the unindexed full-walk path. A
     /// diagnostics surface only (hosts log it for heavy pages);
     /// concurrent computations overwrite it.</summary>
-    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, int Rules, int FallbackRules, int Elements) LastTimings { get; private set; }
+    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+
+    /// <summary>Equality for matched-set memo keys: the selector
+    /// text compares ordinally (exact text only — a differently
+    /// spaced or cased text is a miss, never a wrong hit).</summary>
+    private sealed class SelectorTextKeyComparer : IEqualityComparer<(string Text, bool Origin)>
+    {
+        public bool Equals((string Text, bool Origin) x, (string Text, bool Origin) y) =>
+            x.Origin == y.Origin && string.Equals(x.Text, y.Text, StringComparison.Ordinal);
+        public int GetHashCode((string Text, bool Origin) key) =>
+            HashCode.Combine(StringComparer.Ordinal.GetHashCode(key.Text), key.Origin);
+    }
 
     /// <summary>Each computed style's extracted custom-property
     /// set, cached on the style object itself: children inherit
@@ -349,16 +360,30 @@ public static class Cascade
             if (element.Name is { Length: > 0 } tagName) IndexAdd(byTag, tagName, element);
         }
         var fallbackRules = 0;
-        var matches = allRules.Select((entry, index) =>
+        // Matched-set memo, scoped to this computation: within one
+        // ComputeCore the document, media and interaction are fixed,
+        // so a selector text's matched set is a pure function of the
+        // text. Rules repeat texts across sheets (framework + reset +
+        // app sheets) and each repeat used to re-walk its bucket and
+        // re-run every ancestor test. Only the matched set is shared
+        // — declarations, specificity, layer and order stay per rule,
+        // so cascade outcomes are unchanged by construction. The key
+        // is the exact source text: whitespace and case differences
+        // are a safe miss, never a wrong hit.
+        var matchMemo = new Dictionary<(string Text, bool Origin), HashSet<string>>(new SelectorTextKeyComparer());
+        var distinctSelectors = new HashSet<string>(StringComparer.Ordinal);
+        var memoHits = 0;
+        HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
         {
-            HashSet<string> ids;
-            if (entry.rule.Selector.RightmostIndexKey() is { } key)
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (rule.Selector.RightmostIndexKey() is { } key)
             {
-                ids = new HashSet<string>(StringComparer.Ordinal);
                 var bucket = key.Kind == '#' ? byId : key.Kind == '.' ? byClass : byTag;
                 if (bucket.TryGetValue(key.Name, out var candidates))
                     foreach (var candidate in candidates)
-                        if (entry.rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                        if (origin
+                            ? rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction)
+                            : rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
                             ids.Add(candidate.Id);
             }
             else
@@ -367,14 +392,26 @@ public static class Cascade
                 // pseudo-only rightmost compounds): test the one
                 // cached element list instead of re-walking the
                 // tree per rule.
-                fallbackRules++;
-                ids = new HashSet<string>(StringComparer.Ordinal);
+                if (!origin) fallbackRules++;
                 foreach (var candidate in allElements)
-                    if (entry.rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                    if (origin
+                        ? rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction)
+                        : rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
                         ids.Add(candidate.Id);
             }
-            return (entry.rule, entry.Origin, order: index, ids);
-        }).ToArray();
+            return ids;
+        }
+        HashSet<string> MatchedSet(CssRule rule, bool origin)
+        {
+            distinctSelectors.Add(rule.Selector.Source);
+            var memoKey = (rule.Selector.Source, origin);
+            if (matchMemo.TryGetValue(memoKey, out var memoIds)) { memoHits++; return memoIds; }
+            var computed = ComputeMatchedSet(rule, origin);
+            matchMemo[memoKey] = computed;
+            return computed;
+        }
+        var matches = allRules.Select((entry, index) =>
+            (entry.rule, entry.Origin, order: index, ids: MatchedSet(entry.rule, origin: false))).ToArray();
         var matchMs = computeWatch.ElapsedMilliseconds;
         var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
         var rulesByElement = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>(StringComparer.Ordinal);
@@ -397,19 +434,7 @@ public static class Cascade
         {
             var pseudo = rule.Selector.PseudoElement;
             if (pseudo is not "before" and not "after") continue;
-            var ids = new HashSet<string>(StringComparer.Ordinal);
-            if (rule.Selector.RightmostIndexKey() is { } key)
-            {
-                var bucket = key.Kind == '#' ? byId : key.Kind == '.' ? byClass : byTag;
-                if (bucket.TryGetValue(key.Name, out var candidates))
-                    foreach (var candidate in candidates)
-                        if (rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction))
-                            ids.Add(candidate.Id);
-            }
-            else
-                foreach (var candidate in allElements)
-                    if (rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction))
-                        ids.Add(candidate.Id);
+            var ids = MatchedSet(rule, origin: true);
             foreach (var id in ids)
             {
                 if (!pseudoMatches.TryGetValue(id, out var list)) pseudoMatches[id] = list = new List<(CssRule, CssOrigin, int, string)>();
@@ -563,7 +588,7 @@ public static class Cascade
         LastTimings = (matchMs, computeWatch.ElapsedMilliseconds - matchMs,
             (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
             (long)(resolveStyleTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
-            allRules.Length, fallbackRules, allElements.Length);
+            allRules.Length, fallbackRules, allElements.Length, distinctSelectors.Count, memoHits);
         return (result, pseudos);
     }
 
