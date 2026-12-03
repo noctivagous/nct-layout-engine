@@ -13,7 +13,7 @@ namespace Nct.Layout;
 /// tallest edge-aligned item.</summary>
 public enum LineAlign { Baseline, Top, Bottom }
 
-public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline);
+public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline, bool NoBreakBefore = false);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
 public sealed record LineBuildResult(IReadOnlyDictionary<string, Rect> Boxes, IReadOnlyList<BuiltLine> Lines, Scaffold Guidelines, double ContentHeight);
@@ -64,7 +64,7 @@ public static class LineBuilder
                 // full, as before.
                 bool pureHang=f.Size.Width>0&&f.TrailingHang>=f.Size.Width;
                 double discount=f.TrailingHang+(pureHang?trailingRun:0);
-                if(members.Count>0&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft))break;
+                if(members.Count>0&&!f.NoBreakBefore&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft))break;
                 left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;edgeHeight=nextEdge;members.Add(f);index++;
                 trailingRun=f.TrailingHang+(pureHang?trailingRun:0);
                 if(f.BreakAfter)break;

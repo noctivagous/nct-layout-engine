@@ -1516,6 +1516,7 @@ public static class DocumentLayout
             // inside, margin outside). Keyed by the edge item's id:
             // (owning element's box id, margin width on that side, isStart).
             var inlineEdges = new Dictionary<string, (string Owner, double Margin, bool IsStart)>(StringComparer.Ordinal);
+            var inlineRelShifts = new Dictionary<string, (double Dx, double Dy)>(StringComparer.Ordinal);
             var openElements = new List<string>();
             // A collapsed space that falls on a text-node boundary (a
             // node ending or starting with whitespace, or a
@@ -1958,6 +1959,19 @@ public static class DocumentLayout
                     var eBorder = Edges(nodeStyle, "border-width", edgeCtx);
                     inlineElements[node.Id] = (node, [], nodeFontSize, nodeFace,
                         ePadding.Top + eBorder.Top, ePadding.Bottom + eBorder.Bottom);
+                    // A relatively positioned inline element shifts its
+                    // whole subtree visually (the shift is folded into the
+                    // run's per-item shifts after line layout, below);
+                    // block boxes get the same treatment through
+                    // BoxLayout.OffsetX/OffsetY in LayoutBox.
+                    if (nodeStyle?.Get("position") == "relative")
+                    {
+                        var relCtxX = Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight);
+                        var relCtxY = Ctx(nodeFontSize, nodeFace, null, viewportWidth, viewportHeight);
+                        double rdx = Length(nodeStyle, "left", relCtxX) ?? -(Length(nodeStyle, "right", relCtxX) ?? 0);
+                        double rdy = Length(nodeStyle, "top", relCtxY) ?? -(Length(nodeStyle, "bottom", relCtxY) ?? 0);
+                        if (rdx != 0 || rdy != 0) inlineRelShifts[node.Id] = (rdx, rdy);
+                    }
                     openElements.Add(node.Id);
                     double startW = eMargin.Left + eBorder.Left + ePadding.Left;
                     double endW = ePadding.Right + eBorder.Right + eMargin.Right;
@@ -1985,6 +1999,36 @@ public static class DocumentLayout
             }
             foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak, InheritableLh(lineHeight, fontSize, face ?? FontFace.Default));
             if (inlineFragments.Count == 0) return ([], 0, [], []);
+            // Glue each inline element's edges to the content they belong
+            // to: CSS takes line breaks only at text break opportunities,
+            // never between an element's start edge (margin/border/
+            // padding) and its first fragment, nor between its last
+            // fragment and its end edge. Without the glue, an element
+            // whose edges alone exceed the line width — Slashdot's
+            // .extlnk is a 14px inline-block holding a link with 15px
+            // side margins — breaks at every edge, stacking its content
+            // a line per piece and inflating the containing line box.
+            for (int fi = 0; fi < inlineFragments.Count; fi++)
+            {
+                if (!inlineEdges.TryGetValue(inlineFragments[fi].Id, out var glueEdge)) continue;
+                if (glueEdge.IsStart)
+                {
+                    // The glue reaches the element's first real content:
+                    // a collapsed space sitting right after the edge is a
+                    // pure-hang gap item of its own (see FlushPendingSpace),
+                    // and the chain continues through it to the first
+                    // content item — otherwise the break lands between
+                    // the gap and the content instead.
+                    for (int fj = fi + 1; fj < inlineFragments.Count; fj++)
+                    {
+                        if (!inlineFragments[fj].NoBreakBefore)
+                            inlineFragments[fj] = inlineFragments[fj] with { NoBreakBefore = true };
+                        if (!inlineFragments[fj].Id.StartsWith("gap#", StringComparison.Ordinal)) break;
+                    }
+                }
+                else if (!inlineFragments[fi].NoBreakBefore)
+                    inlineFragments[fi] = inlineFragments[fi] with { NoBreakBefore = true };
+            }
             // Bidirectional resolution for the whole run: the document
             // stays in logical order; the levels arrange each line's items
             // in visual order after line breaking (which UAX #9 requires
@@ -2161,6 +2205,21 @@ public static class DocumentLayout
                         _ => dy,
                     } : dy;
                     if (dx != 0 || fdy != 0) shifts[id] = (dx, fdy);
+                }
+            }
+            // Relative positioning of inline elements: every part an
+            // element registered (its edges, its words, nested boxes)
+            // shifts by the element's offset; nested relative elements
+            // accumulate because a part is registered under every open
+            // ancestor. The layout itself is unaffected — the shift is
+            // purely visual, exactly as for block boxes.
+            foreach (var (relId, (rdx, rdy)) in inlineRelShifts)
+            {
+                if (!inlineElements.TryGetValue(relId, out var relEntry)) continue;
+                foreach (var (partId, _, _) in relEntry.Parts)
+                {
+                    var cur = shifts.TryGetValue(partId, out var s) ? s : (0, 0);
+                    shifts[partId] = (cur.Item1 + rdx, cur.Item2 + rdy);
                 }
             }
             // Fragment rects are the text's ascent+descent box sitting

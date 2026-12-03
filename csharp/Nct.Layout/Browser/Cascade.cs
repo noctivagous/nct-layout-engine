@@ -743,7 +743,19 @@ public static class Cascade
             // resolves them (em/% against the parent, root 16).
             double fontPx = parentFontPx;
             if (values.TryGetValue("font-size", out var fontRaw))
+            {
                 fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
+                // font-size, like line-height above, computes to an
+                // absolute length: the declared em/%/keyword resolves
+                // against the PARENT here, and that length — not the
+                // declared string — is what descendants inherit.
+                // Passing the raw string down made every descendant
+                // re-resolve it against its own parent, compounding
+                // the factor per level (an h2 at 1.1em measured its
+                // span at 1.21em and its link at 1.331em; found on
+                // Slashdot's article headers, 2026-12-02).
+                values["font-size"] = fontPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+            }
             if (values.TryGetValue("line-height", out var lhRaw) && lhRaw != "normal"
                 && !double.TryParse(lhRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
