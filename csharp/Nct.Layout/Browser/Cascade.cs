@@ -305,7 +305,26 @@ public static class Cascade
         return values;
     }
 
-    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null)
+    /// <summary>Scoped cascade over one shadow subtree (slice
+    /// 109): author rules come from the caller (the shadow root's
+    /// own &lt;style&gt; sheets plus the user-agent sheet), selector
+    /// ancestor matching stops at the shadow root, and the topmost
+    /// shadow elements inherit from the host's computed style
+    /// (including custom properties). Document stylesheets never
+    /// see shadow ids because shadow ids never enter the document
+    /// cascade, and shadow sheets never enter it either. :host,
+    /// ::slotted and :host-context are not implemented.</summary>
+    public static IReadOnlyDictionary<string, ComputedStyle> ComputeShadowSubtree(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, BrowserDocument.Node shadowRoot, ComputedStyle hostStyle, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null)
+    {
+        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media); ArgumentNullException.ThrowIfNull(shadowRoot); ArgumentNullException.ThrowIfNull(hostStyle);
+        double seedFontPx = 16;
+        if (hostStyle.Get("font-size") is { } raw && raw.EndsWith("px", StringComparison.Ordinal)
+            && double.TryParse(raw[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            seedFontPx = parsed;
+        return ComputeCore(document, stylesheets, media, initialValues, interaction, shadowRoot, hostStyle, seedFontPx).Elements;
+    }
+
+    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null, BrowserDocument.Node? scopeRoot = null, ComputedStyle? seedParentStyle = null, double seedFontPx = 16)
     {
         var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
@@ -342,7 +361,12 @@ public static class Cascade
         // matched sets are then inverted once, so the per-element
         // loop below visits only the rules that matched it
         // instead of scanning every rule per element.
-        var allElements = document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element).ToArray();
+        // A scoped (shadow) computation walks and matches inside
+        // the scope root instead of the document: ancestor matching
+        // stops at the scope, so document rules can neither reach
+        // in nor leak out.
+        var scope = scopeRoot ?? document.DocumentNode;
+        var allElements = document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element).ToArray();
         var byId = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
         var byClass = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
         var byTag = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.OrdinalIgnoreCase);
@@ -382,8 +406,8 @@ public static class Cascade
                 if (bucket.TryGetValue(key.Name, out var candidates))
                     foreach (var candidate in candidates)
                         if (origin
-                            ? rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction)
-                            : rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                            ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
+                            : rule.Selector.Matches(document, scope, candidate, interaction))
                             ids.Add(candidate.Id);
             }
             else
@@ -395,8 +419,8 @@ public static class Cascade
                 if (!origin) fallbackRules++;
                 foreach (var candidate in allElements)
                     if (origin
-                        ? rule.Selector.MatchesOrigin(document, document.DocumentNode, candidate, interaction)
-                        : rule.Selector.Matches(document, document.DocumentNode, candidate, interaction))
+                        ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
+                        : rule.Selector.Matches(document, scope, candidate, interaction))
                         ids.Add(candidate.Id);
             }
             return ids;
@@ -496,7 +520,10 @@ public static class Cascade
         }
         long offerTicks = 0, resolveStyleTicks = 0;
         // Descendants is preorder, so an element's parent is always computed before the element itself.
-        foreach (var element in document.Descendants(document.DocumentNode).Where(n => n.Kind == BrowserNodeKind.Element))
+        // In a scoped computation the walk starts inside the scope;
+        // the scope's own parent style is the caller's seed (the
+        // shadow host's computed style), not a result entry.
+        foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
             var offerStart = computeWatch.ElapsedTicks;
             var (winners, Offer, OfferValue) = NewOfferSet();
@@ -562,6 +589,9 @@ public static class Cascade
             var parent = element.Parent;
             ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
             double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
+            // Scoped roots have no result entry: the seed stands in.
+            if (parentStyle is null && parent is not null && scopeRoot is not null && parent.Id == scopeRoot.Id && seedParentStyle is not null)
+            { parentStyle = seedParentStyle; parentFontPx = seedFontPx; }
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
             var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, media, initialValues);

@@ -97,6 +97,13 @@ public static class BoxGeneration
         int counter = 0;
         string NewId() => $"box{++counter}";
         string DisplayOf(BrowserDocument.Node node) => styles.TryGetValue(node.Id, out var style) ? style.Get("display") ?? "inline" : "inline";
+        // Shadow DOM (slice 109): an element with a shadow root
+        // renders the shadow root's children instead of its light
+        // children. No slot assignment: a <slot> element renders
+        // its own fallback children like any other element, and
+        // light children without a slot produce no boxes.
+        IReadOnlyList<BrowserDocument.Node> EffectiveChildren(BrowserDocument.Node node) =>
+            document.ShadowRootOf(node) is { } shadow ? shadow.Children : node.Children;
         BoxKind KindFor(string display, string tag)
         {
             switch (display)
@@ -132,7 +139,7 @@ public static class BoxGeneration
             if (effectiveKinds.TryGetValue(node.Id, out var cached)) return cached;
             var k = KindFor(DisplayOf(node), node.Name ?? "?");
             effectiveKinds[node.Id] = k;
-            if (k == BoxKind.Inline && node.Children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && (IsBlockLevel(EffectiveKind(c)) || EffectiveKind(c) is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup)))
+            if (k == BoxKind.Inline && EffectiveChildren(node).Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && (IsBlockLevel(EffectiveKind(c)) || EffectiveKind(c) is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup)))
                 k = BoxKind.Block;
             effectiveKinds[node.Id] = k;
             return k;
@@ -298,7 +305,7 @@ public static class BoxGeneration
             }
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth));
             all.Add(box);
-            var children = source.Children;
+            var children = EffectiveChildren(source);
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
             // Whether the sibling in one direction from a child is
             // inline-level content (skipping other whitespace-only

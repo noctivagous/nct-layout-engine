@@ -32,6 +32,13 @@ public sealed class BrowserDocument
     }
     private readonly TreeDocument<Data> tree=new();
     private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
+    // Shadow roots (slice 109): host id -> shadow root id, and the
+    // reverse. A shadow root is an Element node named "#shadow-root"
+    // that lives in the same store but is NEVER a child of its host
+    // (nor of any light-tree node), so Descendants(documentNode) and
+    // every query built on it never reach shadow content.
+    private readonly Dictionary<string,string> shadowByHost=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> hostByShadow=new(StringComparer.Ordinal);
     private readonly List<BrowserMutation> mutations=[];
     private long nextId;
     private bool importing;
@@ -66,9 +73,35 @@ public sealed class BrowserDocument
     public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");return Create(BrowserNodeKind.Element,name,namespaceUri,"");}
     public Node CreateText(string text)=>Create(BrowserNodeKind.Text,null,null,text??throw new ArgumentNullException(nameof(text)));
     public Node CreateComment(string text)=>Create(BrowserNodeKind.Comment,null,null,text??throw new ArgumentNullException(nameof(text)));
+    /// <summary>Attaches an open-addressed shadow root to an
+    /// element host: a detached Element node named "#shadow-root"
+    /// recorded in the host->shadow map (never in the host's
+    /// Children). Shadow children join with the existing
+    /// Insert(shadowRoot, child). Throws when the host is not an
+    /// element or already has a shadow root.</summary>
+    public Node AttachShadowRoot(Node host)
+    {
+        var h=Get(host);
+        if(h.Value.Kind!=BrowserNodeKind.Element)throw new InvalidOperationException("Shadow host must be an element.");
+        if(shadowByHost.ContainsKey(host.id))throw new InvalidOperationException("Host already has a shadow root.");
+        var n=tree.Add(NewId(),new(BrowserNodeKind.Element,"#shadow-root",null,""));
+        var shadow=Wrap(n.Id);
+        shadowByHost[host.id]=shadow.id;hostByShadow[shadow.id]=host.id;
+        Record("shadow",shadow.id,null,null,host.id,null,false);
+        return shadow;
+    }
+    /// <summary>The shadow root attached to a host, or null.</summary>
+    public Node? ShadowRootOf(Node host){ArgumentNullException.ThrowIfNull(host);return shadowByHost.TryGetValue(host.id,out var shadowId)?Wrap(shadowId):null;}
+    /// <summary>The host of a shadow root, or null when the node is
+    /// not a shadow root.</summary>
+    public Node? HostOf(Node shadowRoot){ArgumentNullException.ThrowIfNull(shadowRoot);return hostByShadow.TryGetValue(shadowRoot.id,out var hostId)?Wrap(hostId):null;}
+    /// <summary>Every attached shadow root (for scoped style
+    /// collection and upgrade walks).</summary>
+    public IReadOnlyList<Node> ShadowRoots=>hostByShadow.Keys.Select(Wrap).ToArray();
     public void Insert(Node parent,Node child,int? index=null)
     {
         var p=Get(parent);var c=Get(child);if(p.Value.Kind is not (BrowserNodeKind.Document or BrowserNodeKind.Element)||c.Value.Kind==BrowserNodeKind.Document)throw new InvalidOperationException("Invalid parent or child kind.");
+        if(hostByShadow.ContainsKey(child.id))throw new InvalidOperationException("A shadow root cannot be inserted as a child.");
         var old=c.Parent;int? oldIndex=old is null?null:IndexOf(old.Children,c);int position=index??(p.Children.Count-(ReferenceEquals(old,p)?1:0));
         tree.Move(c,p,position);Record("move",c.Id,old?.Id,oldIndex,p.Id,position,true);
     }
@@ -100,6 +133,6 @@ public sealed class BrowserDocument
     public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
     /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
     public void ReleaseDetached(Node node)
-    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed)wrappers.Remove(entry.Id);Record("release",n.Id,null,null,null,null,true);}
+    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed){wrappers.Remove(entry.Id);if(hostByShadow.Remove(entry.Id,out var hostId))shadowByHost.Remove(hostId);if(shadowByHost.Remove(entry.Id,out var shadowId))hostByShadow.Remove(shadowId);}Record("release",n.Id,null,null,null,null,true);}
     private static int IndexOf(IReadOnlyList<TreeDocument<Data>.Node> nodes,TreeDocument<Data>.Node item){for(int i=0;i<nodes.Count;i++)if(ReferenceEquals(nodes[i],item))return i;throw new InvalidOperationException("Inconsistent tree.");}
 }
