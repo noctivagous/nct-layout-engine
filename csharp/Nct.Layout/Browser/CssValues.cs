@@ -630,6 +630,7 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
             try
             {
                 if (hex.Length == 3) return new(Hex(hex[0]) / 15.0, Hex(hex[1]) / 15.0, Hex(hex[2]) / 15.0);
+                if (hex.Length == 4) return new(Hex(hex[0]) / 15.0, Hex(hex[1]) / 15.0, Hex(hex[2]) / 15.0, Hex(hex[3]) / 15.0);
                 if (hex.Length == 6 || hex.Length == 8)
                 {
                     double Byte(int i) => Convert.ToInt32(hex.Substring(i, 2), 16) / 255.0;
@@ -639,18 +640,7 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
             catch (FormatException) { }
             throw new FormatException($"Invalid CSS color '{source}'.");
         }
-        if (source.StartsWith("rgb", StringComparison.OrdinalIgnoreCase))
-        {
-            int open = source.IndexOf('('), close = source.IndexOf(')');
-            if (open < 0 || close < open) throw new FormatException($"Invalid CSS color '{source}'.");
-            var parts = source[(open + 1)..close].Split(',').Select(p => p.Trim()).ToArray();
-            if ((parts.Length == 3 || parts.Length == 4) && parts.All(p => double.TryParse(p.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out _)))
-            {
-                double Channel(string p) => p.EndsWith('%') ? double.Parse(p[..^1], CultureInfo.InvariantCulture) / 100 : double.Parse(p, CultureInfo.InvariantCulture) / 255;
-                return new(Channel(parts[0]), Channel(parts[1]), Channel(parts[2]), parts.Length == 4 ? double.Parse(parts[3], CultureInfo.InvariantCulture) : 1);
-            }
-            throw new FormatException($"Invalid CSS color '{source}'.");
-        }
+        if (source.Contains('(')) return ParseFunctionColor(source);
         return source.ToLowerInvariant() switch
         {
             "black" => new(0, 0, 0), "white" => new(1, 1, 1), "red" => new(1, 0, 0), "green" => new(0, 128 / 255.0, 0),
@@ -661,4 +651,244 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
         };
         static int Hex(char c) => c switch { >= '0' and <= '9' => c - '0', >= 'a' and <= 'f' => c - 'a' + 10, >= 'A' and <= 'F' => c - 'A' + 10, _ => throw new FormatException("Bad hex digit.") };
     }
+
+    // ---- CSS Color 4/5 function forms (Tier-3 slice A, 2026-12-03).
+    // hsl()/hsla() in both the legacy comma syntax and the modern
+    // space/slash syntax; lab()/lch() (CIE, D50) and oklab()/oklch()
+    // converted to sRGB; color-mix() in srgb or oklab. Channels are
+    // clamped to 0..1 on return: out-of-gamut Lab/OKLab results clip,
+    // which is the paint behaviour every consumer here wants.
+
+    private static CssColor ParseFunctionColor(string source)
+    {
+        int open = source.IndexOf('(');
+        if (open < 0 || !source.EndsWith(')')) throw new FormatException($"Invalid CSS color '{source}'.");
+        var name = source[..open].Trim().ToLowerInvariant();
+        var inner = source[(open + 1)..^1];
+        switch (name)
+        {
+            case "rgb":
+            case "rgba":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                double Channel(string p) => p.EndsWith('%') ? Num(p[..^1]) / 100 : Num(p) / 255;
+                return new(Clamp01(Channel(tokens[0])), Clamp01(Channel(tokens[1])), Clamp01(Channel(tokens[2])), alpha);
+            }
+            case "hsl":
+            case "hsla":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                var (r, g, b) = HslToRgb(AngleDeg(tokens[0]), Percent(tokens[1]), Percent(tokens[2]));
+                return new(r, g, b, alpha);
+            }
+            case "lab":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                var (r, g, b) = LabToSrgb(Percent(tokens[0]) * 100, LabComponent(tokens[1], 125), LabComponent(tokens[2], 125));
+                return new(Clamp01(r), Clamp01(g), Clamp01(b), alpha);
+            }
+            case "lch":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                double L = Percent(tokens[0]) * 100, C = LabComponent(tokens[1], 150), h = AngleDeg(tokens[2]) * Math.PI / 180;
+                var (r, g, b) = LabToSrgb(L, C * Math.Cos(h), C * Math.Sin(h));
+                return new(Clamp01(r), Clamp01(g), Clamp01(b), alpha);
+            }
+            case "oklab":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                var (r, g, b) = OkLabToSrgb(Percent(tokens[0]), LabComponent(tokens[1], 0.4), LabComponent(tokens[2], 0.4));
+                return new(Clamp01(r), Clamp01(g), Clamp01(b), alpha);
+            }
+            case "oklch":
+            {
+                var (tokens, alpha) = SplitArgs(inner);
+                if (tokens.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+                double L = Percent(tokens[0]), C = LabComponent(tokens[1], 0.4), h = AngleDeg(tokens[2]) * Math.PI / 180;
+                var (r, g, b) = OkLabToSrgb(L, C * Math.Cos(h), C * Math.Sin(h));
+                return new(Clamp01(r), Clamp01(g), Clamp01(b), alpha);
+            }
+            case "color-mix":
+                return ParseColorMix(inner, source);
+            default:
+                throw new FormatException($"Unknown CSS color '{source}'.");
+        }
+    }
+
+    private static CssColor ParseColorMix(string inner, string source)
+    {
+        var parts = SplitTopLevel(inner, ',');
+        if (parts.Count != 3) throw new FormatException($"Invalid CSS color '{source}'.");
+        var method = parts[0].Trim().ToLowerInvariant();
+        if (!method.StartsWith("in ")) throw new FormatException($"Invalid CSS color '{source}'.");
+        var space = method[3..].Trim();
+        var (text1, p1) = ExtractPercent(parts[1]);
+        var (text2, p2) = ExtractPercent(parts[2]);
+        if (p1 is null && p2 is null) { p1 = 50; p2 = 50; }
+        else if (p1 is null) p1 = 100 - p2;
+        else if (p2 is null) p2 = 100 - p1;
+        double sum = p1.Value + p2.Value;
+        if (sum <= 0) return new(0, 0, 0, 0);
+        double w1 = p1.Value / sum, w2 = p2.Value / sum, alphaScale = Math.Min(1, sum / 100);
+        var c1 = Parse(text1);
+        var c2 = Parse(text2);
+        if (space == "oklch" || space == "oklab")
+        {
+            // Mix in OKLab by way of each colour's sRGB->OKLab round trip.
+            var (l1, a1, b1) = SrgbToOkLab(c1);
+            var (l2, a2, b2) = SrgbToOkLab(c2);
+            var (r, g, b) = OkLabToSrgb(l1 * w1 + l2 * w2, a1 * w1 + a2 * w2, b1 * w1 + b2 * w2);
+            return new(Clamp01(r), Clamp01(g), Clamp01(b), (c1.A * w1 + c2.A * w2) * alphaScale);
+        }
+        // Default and "in srgb": premultiplied-alpha weighted mix.
+        double a = c1.A * w1 + c2.A * w2;
+        double Mix(double x, double y, double ax, double ay) => a > 0 ? (x * ax * w1 + y * ay * w2) / a : (x * w1 + y * w2);
+        return new(Clamp01(Mix(c1.R, c2.R, c1.A, c2.A)), Clamp01(Mix(c1.G, c2.G, c1.A, c2.A)), Clamp01(Mix(c1.B, c2.B, c1.A, c2.A)), a * alphaScale);
+    }
+
+    private static (string Text, double? Percent) ExtractPercent(string part)
+    {
+        part = part.Trim();
+        int depth = 0, lastSpace = -1;
+        for (int i = 0; i < part.Length; i++)
+        {
+            var c = part[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == ' ' && depth == 0) lastSpace = i;
+        }
+        if (lastSpace > 0)
+        {
+            var tail = part[(lastSpace + 1)..].Trim();
+            if (tail.EndsWith('%') && double.TryParse(tail[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var p))
+                return (part[..lastSpace].Trim(), p);
+        }
+        return (part, null);
+    }
+
+    private static List<string> SplitTopLevel(string text, char separator)
+    {
+        var parts = new List<string>();
+        int depth = 0, start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == separator && depth == 0) { parts.Add(text[start..i]); start = i + 1; }
+        }
+        parts.Add(text[start..]);
+        return parts;
+    }
+
+    // Splits a colour function's arguments: legacy comma form (alpha is
+    // the 4th component) or modern space form with an optional "/ alpha".
+    private static (List<string> Tokens, double Alpha) SplitArgs(string inner)
+    {
+        if (SplitTopLevel(inner, ',') is { Count: > 1 } commaParts)
+        {
+            var tokens = commaParts.Select(p => p.Trim()).ToList();
+            double alpha = 1;
+            if (tokens.Count == 4) { alpha = AlphaValue(tokens[3]); tokens.RemoveAt(3); }
+            return (tokens, alpha);
+        }
+        var slash = SplitTopLevel(inner, '/');
+        var main = slash[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()).ToList();
+        double a = slash.Count > 1 ? AlphaValue(slash[1].Trim()) : 1;
+        return (main, a);
+    }
+
+    private static double Num(string token) =>
+        double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : throw new FormatException($"Invalid CSS number '{token}'.");
+
+    private static double AlphaValue(string token) =>
+        token == "none" ? 1 : token.EndsWith('%') ? Clamp01(Num(token[..^1]) / 100) : Clamp01(Num(token));
+
+    private static double Percent(string token) =>
+        token == "none" ? 0 : token.EndsWith('%') ? Num(token[..^1]) / 100 : throw new FormatException($"Expected a percentage, got '{token}'.");
+
+    private static double LabComponent(string token, double percentScale) =>
+        token == "none" ? 0 : token.EndsWith('%') ? Num(token[..^1]) / 100 * percentScale : Num(token);
+
+    private static double AngleDeg(string token)
+    {
+        if (token == "none") return 0;
+        var t = token.ToLowerInvariant();
+        if (t.EndsWith("turn")) return Num(t[..^4]) * 360;
+        if (t.EndsWith("grad")) return Num(t[..^4]) * 0.9;
+        if (t.EndsWith("rad")) return Num(t[..^3]) * 180 / Math.PI;
+        if (t.EndsWith("deg")) return Num(t[..^3]);
+        return Num(t);
+    }
+
+    private static double Clamp01(double v) => v < 0 ? 0 : v > 1 ? 1 : v;
+
+    private static (double R, double G, double B) HslToRgb(double h, double s, double l)
+    {
+        h = ((h % 360) + 360) % 360;
+        double c = (1 - Math.Abs(2 * l - 1)) * s;
+        double x = c * (1 - Math.Abs(h / 60 % 2 - 1));
+        double m = l - c / 2;
+        var (r, g, b) = h switch
+        {
+            < 60 => (c, x, 0.0),
+            < 120 => (x, c, 0.0),
+            < 180 => (0.0, c, x),
+            < 240 => (0.0, x, c),
+            < 300 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        return (r + m, g + m, b + m);
+    }
+
+    private static (double R, double G, double B) LabToSrgb(double L, double a, double b)
+    {
+        // CIE Lab (D50 white) -> XYZ D50 -> Bradford-adapted XYZ D65 -> sRGB.
+        double fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
+        double F(double t) => t > 6.0 / 29 ? t * t * t : 3 * (6.0 / 29) * (6.0 / 29) * (t - 16.0 / 116);
+        double x = 0.96422 * F(fx), y = (L > 216.0 / 27 ? Math.Pow((L + 16) / 116, 3) : L / 903.3) * 1.0, z = 0.82521 * F(fz);
+        // Bradford D50 -> D65.
+        double xd = 0.9555766 * x - 0.0230393 * y + 0.0631636 * z;
+        double yd = -0.0282895 * x + 1.0099416 * y + 0.0210077 * z;
+        double zd = 0.0122982 * x - 0.0204830 * y + 1.3299098 * z;
+        return LinearSrgbToSrgb(
+            3.2404542 * xd - 1.5371385 * yd - 0.4985314 * zd,
+            -0.9692660 * xd + 1.8760108 * yd + 0.0415560 * zd,
+            0.0556434 * xd - 0.2040259 * yd + 1.0572252 * zd);
+    }
+
+    private static (double R, double G, double B) OkLabToSrgb(double L, double a, double b)
+    {
+        double l = Math.Pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+        double m = Math.Pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+        double s = Math.Pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+        return LinearSrgbToSrgb(
+            +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+            -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+            -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+    }
+
+    private static (double L, double A, double B) SrgbToOkLab(CssColor c)
+    {
+        double Lin(double v) => v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        double l = 0.4122214708 * Lin(c.R) + 0.5363325363 * Lin(c.G) + 0.0514459929 * Lin(c.B);
+        double m = 0.2119034982 * Lin(c.R) + 0.6806995451 * Lin(c.G) + 0.1073969566 * Lin(c.B);
+        double s = 0.0883024619 * Lin(c.R) + 0.2817188376 * Lin(c.G) + 0.6299787005 * Lin(c.B);
+        l = Math.Cbrt(l); m = Math.Cbrt(m); s = Math.Cbrt(s);
+        return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+    }
+
+    private static (double R, double G, double B) LinearSrgbToSrgb(double r, double g, double b)
+    {
+        double Gamma(double v) => v <= 0.0031308 ? 12.92 * v : 1.055 * Math.Pow(v, 1 / 2.4) - 0.055;
+        return (Gamma(r), Gamma(g), Gamma(b));
+    }
+
 }
