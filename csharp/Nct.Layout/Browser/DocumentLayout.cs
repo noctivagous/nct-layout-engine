@@ -48,6 +48,17 @@ public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double Cont
     /// consumers then fall back to ContentHeight and the viewport
     /// width, as before this field existed.</summary>
     public Rect ScrollableOverflow { get; init; }
+
+    /// <summary>The scrollable overflow WITHOUT the root-overflow
+    /// clamp (scrolling programme, Report 7, WS3): the full extent
+    /// content reaches - transformed bounds counted, clipped
+    /// descendants trapped - including what a root
+    /// overflow-x/y:hidden removes from the USER scroll range.
+    /// Programmatic scrolling addresses this extent; the user range
+    /// (ScrollableOverflow) respects the root clamp. Equals
+    /// ScrollableOverflow when the root does not clamp. A default
+    /// (empty) rect means the producer did not compute it.</summary>
+    public Rect UnrestrictedScrollableOverflow { get; init; }
     /// <summary>Deepest fragment under the point, scanning paint order from the top.
     /// Hit-transparent fragments (table structure boxes) are skipped: a point over a
     /// row lands on the cell under it, or on the table where no cell covers it.</summary>
@@ -95,7 +106,8 @@ public static class DocumentLayout
         void Note(string message) { if (noted.Add(message)) diagnostics.Add(message); }
         if (boxes.RootId is null || !boxes.Document.TryGet(boxes.RootId, out var root) || root is null)
             return new([], 0, diagnostics);
-        var engine = new Engine(styles, measurer, Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id };
+        var profile = LayoutProfile.Enabled ? new ProfileRun() : null;
+        var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, Profile = profile };
         var scope = new Engine.PositionedScope();
         var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null);
         var fragments = laid.Fragments;
@@ -109,25 +121,50 @@ public static class DocumentLayout
         var (positionedFragments, positionedLines) = engine.ResolvePositioned(scope, initial, initial: true);
         fragments = [.. fragments, .. positionedFragments];
         lines = [.. lines, .. positionedLines];
-        // Scrollable overflow (Report 5, WS3): the union of every
-        // fragment's border box with the root box, computed in the
-        // same O(N) pass discipline as the rest of layout — one walk,
-        // no per-fragment allocations. Border boxes only: ink
-        // overflow never reaches a fragment, so shadows and outlines
-        // cannot enlarge the scroll range through this rect.
-        double overflowLeft = Math.Min(0, laid.BorderBox.X), overflowTop = Math.Min(0, laid.BorderBox.Y);
-        double overflowRight = Math.Max(viewportWidth, laid.BorderBox.X + laid.BorderBox.Width);
-        double overflowBottom = laid.BorderBox.Y + laid.BorderBox.Height;
-        foreach (var fragment in fragments)
+        // Scrollable overflow (Report 5, WS3; corrected in Report
+        // 7, WS3): the union of the fragments' ADJUSTED border boxes
+        // with the root box - adjusted per fragment for the
+        // transformed bounds it paints at and for the clipping
+        // ancestors that trap its overflow (see
+        // Engine.ComputeScrollableOverflow). Border boxes only, as
+        // before: ink overflow never reaches a fragment, so shadows
+        // and outlines cannot enlarge the scroll range through
+        // either rect.
+        var overflowWatch = profile is null ? null : System.Diagnostics.Stopwatch.StartNew();
+        var (scrollableOverflow, unrestrictedOverflow) = engine.ComputeScrollableOverflow(boxes, fragments, laid.BorderBox);
+        if (profile is not null)
         {
-            var box = fragment.BorderBox;
-            if (box.X < overflowLeft) overflowLeft = box.X;
-            if (box.Y < overflowTop) overflowTop = box.Y;
-            if (box.X + box.Width > overflowRight) overflowRight = box.X + box.Width;
-            if (box.Y + box.Height > overflowBottom) overflowBottom = box.Y + box.Height;
+            profile.OverflowTicks = overflowWatch!.ElapsedTicks;
+            LayoutProfile.AddReport(profile.Format(fragments.Count));
         }
-        var scrollableOverflow = new Rect(overflowLeft, overflowTop, overflowRight - overflowLeft, overflowBottom - overflowTop);
-        return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines, ScrollableOverflow = scrollableOverflow };
+        return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines, ScrollableOverflow = scrollableOverflow, UnrestrictedScrollableOverflow = unrestrictedOverflow };
+    }
+
+    /// <summary>The profiling measurer (Report 7, WS4): counts and
+    /// times every measurement the layout asks the host for, and
+    /// how many DISTINCT (text, size, face) triples those calls
+    /// reduce to - the repeated-measurement evidence. Delegates
+    /// every call unchanged.</summary>
+    private sealed class ProfilingMeasurer(ITextMeasurer inner, ProfileRun profile) : ITextMeasurer
+    {
+        public TextMeasure Measure(string text, double fontSize)
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var result = inner.Measure(text, fontSize);
+            profile.NoteMeasure($"{text}|{fontSize}|default-face", System.Diagnostics.Stopwatch.GetTimestamp() - start);
+            return result;
+        }
+
+        public TextMeasure Measure(string text, double fontSize, FontFace face)
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var result = inner.Measure(text, fontSize, face);
+            profile.NoteMeasure($"{text}|{fontSize}|{face.Family}|{face.Weight}|{face.Italic}", System.Diagnostics.Stopwatch.GetTimestamp() - start);
+            return result;
+        }
+
+        public IReadOnlyList<double>? ClusterAdvances(string text, double fontSize, FontFace face) =>
+            inner.ClusterAdvances(text, fontSize, face);
     }
 
     internal sealed class Engine(IReadOnlyDictionary<string, ComputedStyle> styles, ITextMeasurer measurer, Action<string> note, double viewportWidth, double viewportHeight, IBidiResolver? bidi = null)
@@ -135,6 +172,10 @@ public static class DocumentLayout
         /// <summary>The document root's box id: the root never collapses
         /// margins through itself (there is no parent to receive them).</summary>
         internal string? RootBoxId;
+
+        /// <summary>The active layout-profile run, or null when
+        /// profiling is off (Report 7, WS4).</summary>
+        internal ProfileRun? Profile;
         /// <summary>UAX #9 rule L2: from the highest level in the line down to
         /// the lowest odd level, reverse every contiguous run of items at
         /// that level or higher. Returns item indices in visual (display,
@@ -198,6 +239,335 @@ public static class DocumentLayout
 
         public ComputedStyle? StyleOf(TreeDocument<BoxData>.Node box) =>
             box.Value.SourceNodeId is { } id && styles.TryGetValue(id, out var style) ? style : null;
+
+        // ---- Scrollable overflow corrections (scrolling programme,
+        // Report 7, WS3) ----
+        // The Report 5 union took every fragment's border box at
+        // face value, which the Report 6 section 112 measurements
+        // showed diverging from the platform in three ways, each
+        // corrected here - and only these three (this is not a
+        // general overflow implementation):
+        //   D1 transformed content: layout is transform-blind, so a
+        //      translateX(2000px) box contributed its UNtransformed
+        //      box and its painted extent (2,400) was unreachable by
+        //      scrolling. Each fragment now contributes the AABB of
+        //      its border box under its box's composed transform -
+        //      the transform parser below mirrors the browser's
+        //      paint-time composition semantics (same function set,
+        //      same origin rules, same whole-value invalidation),
+        //      composed over the box tree instead of the DOM and in
+        //      double precision instead of Skia floats.
+        //   D2 clipped descendants: overflow trapped by an
+        //      applicable clipping ancestor (overflow hidden / clip
+        //      / scroll / auto on either axis) now clamps at that
+        //      ancestor's padding box instead of inflating the root
+        //      range - the 2,000 px child of a 300 px
+        //      overflow:hidden parent no longer produces a 2,008
+        //      range. A clipping ancestor's padding box is taken
+        //      under the ancestor's own composed transform (its
+        //      AABB): exact for the common untransformed case, a
+        //      recorded approximation when a clipping ancestor is
+        //      itself transformed.
+        //   D3 root overflow: the root element's effective
+        //      overflow (its own, or the body's propagated to the
+        //      viewport when the root's is visible) being hidden
+        //      clamps the USER range (ScrollableOverflow) to the
+        //      viewport strip per axis, while the UNRESTRICTED rect
+        //      keeps the full extent for programmatic scrolling.
+        //      The root (and a body whose overflow propagated) is
+        //      therefore skipped by the D2 ancestor walk: its clip
+        //      is the viewport, and its effect is exactly this
+        //      clamp, not a padding-box trap.
+        // The root box itself contributes untransformed, as before.
+
+        internal (Rect User, Rect Unrestricted) ComputeScrollableOverflow(
+            GeneratedBoxes boxes, IReadOnlyList<Fragment> fragments, Rect rootBox)
+        {
+            // Element border boxes: the first non-text fragment per
+            // source node (paint order is parents-first, so the
+            // first is the element's own box) - the same map the
+            // browser's paint-time transform composition builds.
+            var elementBox = new Dictionary<string, Rect>(StringComparer.Ordinal);
+            foreach (var fragment in fragments)
+                if (fragment.Text is null && fragment.SourceNodeId is { } id && !elementBox.ContainsKey(id))
+                    elementBox[id] = fragment.BorderBox;
+            var boxById = new Dictionary<string, TreeDocument<BoxData>.Node>(StringComparer.Ordinal);
+            foreach (var node in boxes.All) boxById[node.Id] = node;
+            boxes.Document.TryGet(boxes.RootId ?? "", out var rootNode);
+
+            // Composed transforms over the box tree: composed =
+            // ancestors' composed * own, own about the element's
+            // transform-origin. Anonymous boxes carry no style and
+            // pass the composition through.
+            var composedMemo = new Dictionary<string, AffineTransform?>(StringComparer.Ordinal);
+            AffineTransform? ComposedOf(TreeDocument<BoxData>.Node node)
+            {
+                if (composedMemo.TryGetValue(node.Id, out var cached)) return cached;
+                AffineTransform? matrix = node.Parent is { } parent ? ComposedOf(parent) : null;
+                var style = StyleOf(node);
+                if (style is not null && HasTransformValue(style)
+                    && node.Value.SourceNodeId is { } id && elementBox.TryGetValue(id, out var box)
+                    && ParseTransformLocal(style.Get("transform"), box, TransformFontSize(style)) is { } local)
+                {
+                    var origin = TransformOriginOf(style.Get("transform-origin"), box, TransformFontSize(style));
+                    var own = new AffineTransform(1, 0, 0, 1, origin.X, origin.Y) * local
+                        * new AffineTransform(1, 0, 0, 1, -origin.X, -origin.Y);
+                    matrix = matrix is { } outer ? outer * own : own;
+                }
+                composedMemo[node.Id] = matrix;
+                return matrix;
+            }
+
+            // The body box for the root-propagation rule: the first
+            // styled, non-anonymous box under the root, in tree
+            // order (the head's boxes are display:none-pruned by box
+            // generation, so this is the body in practice).
+            TreeDocument<BoxData>.Node? BodyBox()
+            {
+                if (rootNode is null) return null;
+                TreeDocument<BoxData>.Node? found = null;
+                void Visit(TreeDocument<BoxData>.Node node)
+                {
+                    foreach (var child in node.Children)
+                    {
+                        if (found is not null) return;
+                        if (!child.Value.Anonymous && child.Value.SourceNodeId is not null && StyleOf(child) is not null) { found = child; return; }
+                        Visit(child);
+                    }
+                }
+                Visit(rootNode);
+                return found;
+            }
+            var bodyBox = BodyBox();
+            // When the root's own overflow on an axis is visible, the
+            // body's propagates to the viewport: the body is then
+            // not a D2 clipping ancestor on that axis either.
+            bool RootAxisHidden(string property)
+            {
+                var rootStyle = rootNode is null ? null : StyleOf(rootNode);
+                var own = rootStyle?.Get(property) ?? rootStyle?.Get("overflow");
+                if (own is not null && !IsOverflowValue(own, "visible"))
+                    return IsOverflowValue(own, "hidden");
+                var propagated = bodyBox is null ? null : StyleOf(bodyBox)?.Get(property) ?? (bodyBox is null ? null : StyleOf(bodyBox)?.Get("overflow"));
+                return propagated is not null && IsOverflowValue(propagated, "hidden");
+            }
+            bool BodyPropagates(string property)
+            {
+                var rootStyle = rootNode is null ? null : StyleOf(rootNode);
+                var own = rootStyle?.Get(property) ?? rootStyle?.Get("overflow");
+                return own is null || IsOverflowValue(own, "visible");
+            }
+            static bool IsOverflowValue(string raw, string value) =>
+                raw.Trim().Equals(value, StringComparison.OrdinalIgnoreCase);
+
+            Rect Adjusted(Fragment fragment)
+            {
+                var rect = fragment.BorderBox;
+                if (!boxById.TryGetValue(fragment.BoxId, out var box)) return rect;
+                if (ComposedOf(box) is { } composed) rect = VisualTransform.Bounds(rect, composed);
+                for (var ancestor = box.Parent; ancestor is not null; ancestor = ancestor.Parent)
+                {
+                    if (ReferenceEquals(ancestor, rootNode)) continue; // D3 handles the root
+                    var aStyle = StyleOf(ancestor);
+                    if (aStyle is null || ancestor.Value.SourceNodeId is not { } aId
+                        || !elementBox.TryGetValue(aId, out var aBorder)) continue;
+                    var clipX = ClipsAxis(aStyle, "overflow-x") && !(ReferenceEquals(ancestor, bodyBox) && BodyPropagates("overflow-x"));
+                    var clipY = ClipsAxis(aStyle, "overflow-y") && !(ReferenceEquals(ancestor, bodyBox) && BodyPropagates("overflow-y"));
+                    if (!clipX && !clipY) continue;
+                    var borders = Edges(aStyle, "border-width",
+                        new CssLengthContext(TransformFontSize(aStyle), 16, null, viewportWidth, viewportHeight));
+                    var padding = new Rect(aBorder.X + borders.Left, aBorder.Y + borders.Top,
+                        Math.Max(0, aBorder.Width - borders.Left - borders.Right),
+                        Math.Max(0, aBorder.Height - borders.Top - borders.Bottom));
+                    if (ComposedOf(ancestor) is { } aComposed) padding = VisualTransform.Bounds(padding, aComposed);
+                    if (clipX) rect = ClampToRange(rect, padding, xAxis: true);
+                    if (clipY) rect = ClampToRange(rect, padding, xAxis: false);
+                }
+                return rect;
+            }
+            static bool ClipsAxis(ComputedStyle style, string property)
+            {
+                var raw = (style.Get(property) ?? style.Get("overflow"))?.Trim().ToLowerInvariant();
+                return raw is "hidden" or "clip" or "scroll" or "auto";
+            }
+            static Rect ClampToRange(Rect rect, Rect clip, bool xAxis)
+            {
+                if (xAxis)
+                {
+                    var left = Math.Max(rect.X, clip.X);
+                    var right = Math.Min(rect.X + rect.Width, clip.X + clip.Width);
+                    return new Rect(left, rect.Y, Math.Max(0, right - left), rect.Height);
+                }
+                var top = Math.Max(rect.Y, clip.Y);
+                var bottom = Math.Min(rect.Y + rect.Height, clip.Y + clip.Height);
+                return new Rect(rect.X, top, rect.Width, Math.Max(0, bottom - top));
+            }
+
+            double left = Math.Min(0, rootBox.X), top = Math.Min(0, rootBox.Y);
+            double right = Math.Max(viewportWidth, rootBox.X + rootBox.Width);
+            double bottom = rootBox.Y + rootBox.Height;
+            foreach (var fragment in fragments)
+            {
+                var adjusted = Adjusted(fragment);
+                if (adjusted.X < left) left = adjusted.X;
+                if (adjusted.Y < top) top = adjusted.Y;
+                if (adjusted.X + adjusted.Width > right) right = adjusted.X + adjusted.Width;
+                if (adjusted.Y + adjusted.Height > bottom) bottom = adjusted.Y + adjusted.Height;
+            }
+            var unrestricted = new Rect(left, top, right - left, bottom - top);
+            var user = unrestricted;
+            if (RootAxisHidden("overflow-x"))
+                user = new Rect(user.X, user.Y, Math.Min(user.Width, viewportWidth), user.Height);
+            if (RootAxisHidden("overflow-y"))
+                user = new Rect(user.X, user.Y, user.Width, Math.Min(user.Height, viewportHeight));
+            return (user, unrestricted);
+        }
+
+        // The transform parser: a port of the browser's paint-time
+        // CssTransform semantics (supported function set, origin
+        // rules, whole-value invalidation on any 3D or unknown
+        // function) onto the engine's double-precision
+        // AffineTransform. Kept deliberately parallel to the
+        // original; the two implementations are the same contract
+        // read at layout time (here) and at paint time (there).
+
+        private static bool HasTransformValue(ComputedStyle style)
+        {
+            var raw = style.Get("transform");
+            return raw is not null && !raw.Trim().Equals("none", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static double TransformFontSize(ComputedStyle style)
+        {
+            if (style.Get("font-size") is { } fs && CssCalc.TryParse(fs, out var calc))
+                return calc.ResolveLength(new CssLengthContext(16, 16, null, 0, 0)) ?? 16;
+            return 16;
+        }
+
+        private static (double X, double Y) TransformOriginOf(string? raw, Rect box, double fontSize)
+        {
+            (double Fraction, double? Length)? x = null, y = null;
+            if (raw is not null)
+            {
+                foreach (var token in raw.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    switch (token.ToLowerInvariant())
+                    {
+                        case "left": x ??= (0, null); break;
+                        case "right": x ??= (1, null); break;
+                        case "top": y ??= (0, null); break;
+                        case "bottom": y ??= (1, null); break;
+                        case "center":
+                            if (x is null) x = (0.5, null); else y ??= (0.5, null);
+                            break;
+                        default:
+                            (double, double?)? value = null;
+                            if (token.EndsWith('%') && double.TryParse(token[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pct))
+                                value = (pct / 100, null);
+                            else if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, fontSize, null, 0, 0)) is { } len)
+                                value = (0, len);
+                            if (value is { } v)
+                            {
+                                if (x is null) x = v; else y ??= v;
+                            }
+                            break;
+                    }
+                }
+            }
+            var (fx, lx) = x ?? (0.5, null);
+            var (fy, ly) = y ?? (0.5, null);
+            return (box.X + (lx ?? fx * box.Width), box.Y + (ly ?? fy * box.Height));
+        }
+
+        private static AffineTransform? ParseTransformLocal(string? raw, Rect box, double fontSize)
+        {
+            if (raw is null) return null;
+            var matrix = AffineTransform.Identity;
+            int i = 0;
+            bool any = false;
+            while (i < raw.Length)
+            {
+                while (i < raw.Length && char.IsWhiteSpace(raw[i])) i++;
+                if (i >= raw.Length) break;
+                int nameStart = i;
+                while (i < raw.Length && (char.IsLetter(raw[i]) || char.IsDigit(raw[i]) || raw[i] == '-')) i++;
+                var name = raw[nameStart..i].ToLowerInvariant();
+                if (name.Length == 0 || i >= raw.Length || raw[i] != '(') return null;
+                int depth = 0, argStart = i + 1, j = i;
+                for (; j < raw.Length; j++)
+                {
+                    if (raw[j] == '(') depth++;
+                    else if (raw[j] == ')' && --depth == 0) break;
+                }
+                if (j >= raw.Length) return null;
+                var args = raw[argStart..j].Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                i = j + 1;
+                if (TransformStep(name, args, box, fontSize) is not { } step) return null;
+                matrix = matrix * step;
+                any = true;
+            }
+            return any ? matrix : null;
+        }
+
+        private static AffineTransform? TransformStep(string name, string[] args, Rect box, double fontSize)
+        {
+            double LengthOf(string token, double percentBase)
+            {
+                if (token.EndsWith('%') && double.TryParse(token[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pct))
+                    return pct / 100 * percentBase;
+                if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, fontSize, null, 0, 0)) is { } value)
+                    return value;
+                return double.NaN;
+            }
+            double NumberOf(string token) => double.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : double.NaN;
+            double AngleOf(string token)
+            {
+                token = token.Trim().ToLowerInvariant();
+                (string Suffix, double Factor)[] units = [("deg", 1), ("grad", 0.9), ("rad", 180 / Math.PI), ("turn", 360)];
+                foreach (var (suffix, factor) in units)
+                    if (token.EndsWith(suffix, StringComparison.Ordinal)
+                        && double.TryParse(token[..^suffix.Length], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value))
+                        return value * factor;
+                return double.NaN;
+            }
+            static AffineTransform? Valid(params double[] values) =>
+                values.Any(double.IsNaN) ? null : new AffineTransform(values[0], values[1], values[2], values[3], values[4], values[5]);
+            AffineTransform? Translate()
+            {
+                double tx = LengthOf(args[0], box.Width), ty = args.Length == 2 ? LengthOf(args[1], box.Height) : 0;
+                return double.IsNaN(tx) || double.IsNaN(ty) ? null : new AffineTransform(1, 0, 0, 1, tx, ty);
+            }
+            AffineTransform? Rotate()
+            {
+                var degrees = AngleOf(args[0]);
+                if (double.IsNaN(degrees)) return null;
+                var radians = degrees * Math.PI / 180;
+                var cos = Math.Cos(radians);
+                var sin = Math.Sin(radians);
+                return new AffineTransform(cos, sin, -sin, cos, 0, 0);
+            }
+            AffineTransform? SkewBoth()
+            {
+                double ax = AngleOf(args[0]), ay = args.Length == 2 ? AngleOf(args[1]) : 0;
+                return double.IsNaN(ax) || double.IsNaN(ay) ? null
+                    : new AffineTransform(1, Math.Tan(ay * Math.PI / 180), Math.Tan(ax * Math.PI / 180), 1, 0, 0);
+            }
+            return name switch
+            {
+                "matrix" when args.Length == 6 => Valid(NumberOf(args[0]), NumberOf(args[1]), NumberOf(args[2]), NumberOf(args[3]), NumberOf(args[4]), NumberOf(args[5])),
+                "translate" when args.Length is 1 or 2 => Translate(),
+                "translatex" when args.Length == 1 => Valid(1, 0, 0, 1, LengthOf(args[0], box.Width), 0),
+                "translatey" when args.Length == 1 => Valid(1, 0, 0, 1, 0, LengthOf(args[0], box.Height)),
+                "scale" when args.Length is 1 or 2 => Valid(NumberOf(args[0]), 0, 0, NumberOf(args.Length == 2 ? args[1] : args[0]), 0, 0),
+                "scalex" when args.Length == 1 => Valid(NumberOf(args[0]), 0, 0, 1, 0, 0),
+                "scaley" when args.Length == 1 => Valid(1, 0, 0, NumberOf(args[0]), 0, 0),
+                "rotate" when args.Length == 1 => Rotate(),
+                "skewx" when args.Length == 1 => double.IsNaN(AngleOf(args[0])) ? null : new AffineTransform(1, 0, Math.Tan(AngleOf(args[0]) * Math.PI / 180), 1, 0, 0),
+                "skewy" when args.Length == 1 => double.IsNaN(AngleOf(args[0])) ? null : new AffineTransform(1, Math.Tan(AngleOf(args[0]) * Math.PI / 180), 0, 1, 0, 0),
+                "skew" when args.Length is 1 or 2 => SkewBoth(),
+                _ => null,
+            };
+        }
 
         /// <summary>The effective direction for a box's text: the CSS
         /// direction property (already inheritance-resolved by the cascade)
@@ -425,6 +795,14 @@ public static class DocumentLayout
         /// <summary>Outer (margin-inclusive) max-content width of a box, approximating CSS max-content sizing.</summary>
         private double MaxContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize)
         {
+            if (Profile is null) return MaxContentOuterCore(box, parentFontSize);
+            Profile.EnterIntrinsic(maxContent: true);
+            try { return MaxContentOuterCore(box, parentFontSize); }
+            finally { Profile.ExitIntrinsic(); }
+        }
+
+        private double MaxContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize)
+        {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
@@ -490,6 +868,14 @@ public static class DocumentLayout
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
         private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize)
+        {
+            if (Profile is null) return MinContentOuterCore(box, parentFontSize);
+            Profile.EnterIntrinsic(maxContent: false);
+            try { return MinContentOuterCore(box, parentFontSize); }
+            finally { Profile.ExitIntrinsic(); }
+        }
+
+        private double MinContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -761,6 +1147,14 @@ public static class DocumentLayout
 
         internal (List<Fragment> Fragments, List<LayoutLine> Lines) ResolvePositioned(PositionedScope scope, Rect containingBlock, bool initial)
         {
+            if (Profile is null) return ResolvePositionedCore(scope, containingBlock, initial);
+            Profile.EnterPositioned();
+            try { return ResolvePositionedCore(scope, containingBlock, initial); }
+            finally { Profile.ExitPositioned(); }
+        }
+
+        private (List<Fragment> Fragments, List<LayoutLine> Lines) ResolvePositionedCore(PositionedScope scope, Rect containingBlock, bool initial)
+        {
             var fragments = new List<Fragment>();
             var lines = new List<LayoutLine>();
             // Snapshot each pass: laying out a positioned box can bubble fixed
@@ -803,6 +1197,14 @@ public static class DocumentLayout
         // ----- box layout -----
 
         internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false)
+        {
+            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse);
+            Profile.EnterBox(box);
+            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse); }
+            finally { Profile.ExitBox(); }
+        }
+
+        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -2575,5 +2977,139 @@ public static class DocumentLayout
             }).ToList();
             return (fragments, layout.ContentHeight + extraY, runLines, rawLines);
         }
+    }
+}
+
+/// <summary>Relayout decomposition profiling (scrolling programme,
+/// Report 7, WS4 - profiling only; no optimisation is built on it).
+/// Enabled by NCT_LAYOUT_PROFILE=1. When disabled, every hook in
+/// the layout path is a single null check on the run object. One
+/// report is produced per DocumentLayout.Layout call and drained by
+/// the host (the browser logs them under [layout]).</summary>
+public static class LayoutProfile
+{
+    public static bool Enabled = Environment.GetEnvironmentVariable("NCT_LAYOUT_PROFILE") == "1";
+
+    private static readonly List<string> Reports = new();
+
+    public static IReadOnlyList<string> DrainReports()
+    {
+        lock (Reports) { var taken = Reports.ToArray(); Reports.Clear(); return taken; }
+    }
+
+    internal static void AddReport(string report) { lock (Reports) Reports.Add(report); }
+}
+
+/// <summary>One layout's profile accumulators. Formatting time is
+/// SELF time per box kind (a LayoutBox frame's elapsed time minus
+/// its child LayoutBox frames'), so the categories sum to the
+/// geometry total without double counting nesting. Intrinsic and
+/// positioned time are TOP-LEVEL inclusive (nested calls counted
+/// separately as calls). Text-measurement time is measured at the
+/// measurer the host supplied - inside the layout, so it overlaps
+/// the formatting and intrinsic figures by construction; the
+/// report's job is attribution, and the overlaps are stated where
+/// the numbers are consumed.</summary>
+internal sealed class ProfileRun
+{
+    private readonly long[] formattingSelfTicks = new long[6];
+    private readonly List<(long Start, long ChildTicks, int Category)> boxStack = new();
+    private readonly Dictionary<string, int> boxVisits = new(StringComparer.Ordinal);
+    private readonly HashSet<string> measureKeys = new(StringComparer.Ordinal);
+    private int intrinsicDepth;
+    private long intrinsicStart;
+    private int positionedDepth;
+    private long positionedStart;
+
+    public int LayoutBoxCalls;
+    public int MinContentCalls;
+    public int MaxContentCalls;
+    public int IntrinsicTopLevelCalls;
+    public long IntrinsicTopTicks;
+    public int PositionedCalls;
+    public long PositionedTopTicks;
+    public long MeasureCalls;
+    public long MeasureTicks;
+    public long OverflowTicks;
+
+    private static int CategoryOf(BoxKind kind) => kind switch
+    {
+        BoxKind.Block => 0,
+        BoxKind.Inline or BoxKind.InlineBlock => 1,
+        BoxKind.Flex => 2,
+        BoxKind.Grid => 3,
+        BoxKind.Table or BoxKind.TableRowGroup or BoxKind.TableRow or BoxKind.TableCell
+            or BoxKind.TableColumnGroup or BoxKind.TableColumn or BoxKind.TableCaption => 4,
+        _ => 5,
+    };
+
+    public void EnterBox(TreeDocument<BoxData>.Node box)
+    {
+        LayoutBoxCalls++;
+        boxVisits[box.Id] = boxVisits.TryGetValue(box.Id, out var n) ? n + 1 : 1;
+        boxStack.Add((System.Diagnostics.Stopwatch.GetTimestamp(), 0, CategoryOf(box.Value.Kind)));
+    }
+
+    public void ExitBox()
+    {
+        var frame = boxStack[^1];
+        boxStack.RemoveAt(boxStack.Count - 1);
+        var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - frame.Start;
+        formattingSelfTicks[frame.Category] += elapsed - frame.ChildTicks;
+        if (boxStack.Count > 0)
+        {
+            var parent = boxStack[^1];
+            boxStack[^1] = (parent.Start, parent.ChildTicks + elapsed, parent.Category);
+        }
+    }
+
+    public void EnterIntrinsic(bool maxContent)
+    {
+        if (maxContent) MaxContentCalls++; else MinContentCalls++;
+        if (intrinsicDepth++ == 0)
+        {
+            IntrinsicTopLevelCalls++;
+            intrinsicStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+
+    public void ExitIntrinsic()
+    {
+        if (--intrinsicDepth == 0)
+            IntrinsicTopTicks += System.Diagnostics.Stopwatch.GetTimestamp() - intrinsicStart;
+    }
+
+    public void EnterPositioned()
+    {
+        PositionedCalls++;
+        if (positionedDepth++ == 0) positionedStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    public void ExitPositioned()
+    {
+        if (--positionedDepth == 0)
+            PositionedTopTicks += System.Diagnostics.Stopwatch.GetTimestamp() - positionedStart;
+    }
+
+    public void NoteMeasure(string key, long ticks)
+    {
+        MeasureCalls++;
+        MeasureTicks += ticks;
+        measureKeys.Add(key);
+    }
+
+    public string Format(int fragments)
+    {
+        static double Ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        var repeatedBoxes = 0;
+        var maxVisits = 0;
+        var extraVisits = 0;
+        foreach (var visits in boxVisits.Values)
+        {
+            if (visits > 1) repeatedBoxes++;
+            if (visits > maxVisits) maxVisits = visits;
+            extraVisits += visits - 1;
+        }
+        return $"profile fragments={fragments} layoutBoxCalls={LayoutBoxCalls} distinctBoxes={boxVisits.Count} repeatedBoxes={repeatedBoxes} maxBoxVisits={maxVisits} extraBoxVisits={extraVisits} formattingSelfMs block={Ms(formattingSelfTicks[0]):F1} inline={Ms(formattingSelfTicks[1]):F1} flex={Ms(formattingSelfTicks[2]):F1} grid={Ms(formattingSelfTicks[3]):F1} table={Ms(formattingSelfTicks[4]):F1} other={Ms(formattingSelfTicks[5]):F1} intrinsicTopMs={Ms(IntrinsicTopTicks):F1} intrinsicTopCalls={IntrinsicTopLevelCalls} minContentCalls={MinContentCalls} maxContentCalls={MaxContentCalls} positionedTopMs={Ms(PositionedTopTicks):F1} positionedCalls={PositionedCalls} measureCalls={MeasureCalls} measureDistinct={measureKeys.Count} measureMs={Ms(MeasureTicks):F1} overflowMs={Ms(OverflowTicks):F1}";
     }
 }
