@@ -12,8 +12,11 @@ namespace Nct.Layout.Browser;
 /// rules on the sheet. @layer statements register cascade-layer
 /// order and @layer blocks parse their rules under that layer
 /// (nested layers compose dotted paths; an unnamed block is an
-/// anonymous layer). Other at-rules (@import, @supports, …)
-/// are skipped with a diagnostic. Unsupported selectors are dropped
+/// anonymous layer). @supports blocks are parsed into
+/// supports-conditioned rules: the condition is evaluated once at
+/// parse time against the engine's implementation registry
+/// (CssSupports) and recorded on each rule. Other at-rules
+/// (@import, @container, …) are skipped with a diagnostic. Unsupported selectors are dropped
 /// per-selector with a diagnostic; the rest of the rule still applies.
 /// </summary>
 public static class CssStylesheetParser
@@ -23,11 +26,11 @@ public static class CssStylesheetParser
         ArgumentNullException.ThrowIfNull(css);
         var sheet = new CssStylesheet();
         var text = StripComments(css, sheet);
-        ParseRuleList(text, sheet, null, null);
+        ParseRuleList(text, sheet, null, null, null);
         return sheet;
     }
 
-    private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media, string? layer)
+    private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media, string? layer, CssSupportsCondition? supports)
     {
         int i = 0;
         while (true)
@@ -70,7 +73,7 @@ public static class CssStylesheetParser
             if (prelude.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6]) || prelude[6] == '('))
             {
                 var condition = ParseMediaCondition(prelude[6..].Trim(), sheet);
-                if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition), layer);
+                if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition), layer, supports);
                 continue;
             }
             if (prelude.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6])))
@@ -85,7 +88,22 @@ public static class CssStylesheetParser
                 if (name.Length == 0) blockLayer = (layer is null ? "" : layer + ".") + sheet.NextAnonymousLayerName();
                 else blockLayer = layer is null ? name : layer + "." + name;
                 sheet.RegisterLayer(blockLayer);
-                ParseRuleList(block, sheet, media, blockLayer);
+                ParseRuleList(block, sheet, media, blockLayer, supports);
+                continue;
+            }
+            if (prelude.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 9 || char.IsWhiteSpace(prelude[9]) || prelude[9] == '('))
+            {
+                // An @supports block: the condition is evaluated
+                // once, here, against the engine's registry and
+                // recorded on every rule the block produces (nested
+                // @supports AND-combines, like nested @media). An
+                // unsatisfied condition still parses its rules - the
+                // cascade filters on the recorded verdict - and
+                // leaves a diagnostic, so the decision is
+                // inspectable from the sheet.
+                var condition = CssSupports.Evaluate(prelude[9..].Trim(), sheet.AddDiagnostic);
+                if (!condition.Satisfied) sheet.AddDiagnostic($"@supports condition not satisfied: {FirstLine(condition.Text)}");
+                ParseRuleList(block, sheet, media, layer, supports is null ? condition : supports.And(condition));
                 continue;
             }
             if (prelude.StartsWith("@font-face", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 10 || char.IsWhiteSpace(prelude[10])))
@@ -105,7 +123,7 @@ public static class CssStylesheetParser
             {
                 var selector = selectorText.Trim();
                 if (selector.Length == 0) continue;
-                try { sheet.AddRule(new(BrowserSelector.Parse(selector, sheet.NextOrder()), declarations, media, layer)); }
+                try { sheet.AddRule(new(BrowserSelector.Parse(selector, sheet.NextOrder()), declarations, media, layer, supports)); }
                 catch (FormatException ex) { sheet.AddDiagnostic($"selector skipped: '{selector}' ({ex.Message})"); }
             }
         }

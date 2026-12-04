@@ -2,7 +2,7 @@ namespace Nct.Layout.Browser;
 
 public sealed record CssDeclaration(string Property, string Value, bool Important = false);
 
-public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null, string? Layer = null);
+public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null, string? Layer = null, CssSupportsCondition? Supports = null);
 
 /// <summary>One media query: an optional media type plus and-joined (feature: value) terms.
 /// Negated carries a leading "not" (a leading "only" is a no-op and is dropped at parse).</summary>
@@ -328,7 +328,7 @@ public static class Cascade
     {
         var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
-        var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => rule.Media is null || media.Matches(rule.Media)).Select(rule => (rule, sheet.Origin))).ToArray();
+        var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => (rule.Media is null || media.Matches(rule.Media)) && (rule.Supports is null || rule.Supports.Satisfied)).Select(rule => (rule, sheet.Origin))).ToArray();
         // The document's cascade-layer order: first mention wins,
         // sheets in cascade order (CSS Cascade 5: a layer's position
         // is fixed where its name first appears — an @layer

@@ -22,7 +22,7 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
         foreach (var (suffix, unit) in units)
             if (source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
-                if (double.TryParse(source[..^suffix.Length], NumberStyles.Float, CultureInfo.InvariantCulture, out var suffixed)) return new(suffixed, unit);
+                if (double.TryParse(source[..^suffix.Length], NumberStyles.Float, CultureInfo.InvariantCulture, out var suffixed) && double.IsFinite(suffixed)) return new(suffixed, unit);
                 throw new FormatException($"Invalid CSS length '{source}'.");
             }
         if (double.TryParse(source, NumberStyles.Float, CultureInfo.InvariantCulture, out var bare) && bare == 0) return Zero;
@@ -33,19 +33,25 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
         try { length = Parse(source); return true; }
         catch (FormatException) { length = Zero; return false; }
     }
-    public double? Resolve(CssLengthContext context) => Unit switch
+    public double? Resolve(CssLengthContext context)
     {
-        CssLengthUnit.Px => Value,
-        CssLengthUnit.Em => Value * context.FontSize,
-        CssLengthUnit.Rem => Value * context.RootFontSize,
-        CssLengthUnit.Percent => context.PercentBase is { } basis ? Value / 100 * basis : null,
-        CssLengthUnit.Vw => Value / 100 * context.ViewportWidth,
-        CssLengthUnit.Vh => Value / 100 * context.ViewportHeight,
-        CssLengthUnit.Ch => context.ChSize > 0 ? Value * context.ChSize : null,
-        CssLengthUnit.Pt => Value * 96.0 / 72.0,
-        CssLengthUnit.Pc => Value * 16.0,
-        _ => null
-    };
+        double? resolved = Unit switch
+        {
+            CssLengthUnit.Px => Value,
+            CssLengthUnit.Em => Value * context.FontSize,
+            CssLengthUnit.Rem => Value * context.RootFontSize,
+            CssLengthUnit.Percent => context.PercentBase is { } basis ? Value / 100 * basis : null,
+            CssLengthUnit.Vw => Value / 100 * context.ViewportWidth,
+            CssLengthUnit.Vh => Value / 100 * context.ViewportHeight,
+            CssLengthUnit.Ch => context.ChSize > 0 ? Value * context.ChSize : null,
+            CssLengthUnit.Pt => Value * 96.0 / 72.0,
+            CssLengthUnit.Pc => Value * 16.0,
+            _ => null
+        };
+        // A non-finite result (overflow, or a percentage of a
+        // non-finite base) is not a usable length: unresolvable.
+        return resolved is { } value && double.IsFinite(value) ? value : null;
+    }
 }
 
 /// <summary>A CSS calc() value: a typed arithmetic sum over lengths,
@@ -87,7 +93,7 @@ public readonly record struct CssCalc
         if (!trimmed.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
         {
             if (CssLength.TryParse(trimmed, out var length)) return FromLength(length);
-            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)) return new(number);
+            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)) return new(number);
             throw new FormatException($"Invalid CSS value '{source}'.");
         }
         var tokens = Tokenize(trimmed);
@@ -120,7 +126,7 @@ public readonly record struct CssCalc
             if (resolved is null) return null;
             total += resolved.Value;
         }
-        return total;
+        return double.IsFinite(total) ? total : null;
     }
 
     private static CssCalc Add(CssCalc a, CssCalc b, bool subtract)
@@ -209,7 +215,7 @@ public readonly record struct CssCalc
             if (j < source.Length && char.IsDigit(source[j])) { i = j; while (i < source.Length && char.IsDigit(source[i])) i++; }
         }
         var numberText = source[start..i];
-        if (!double.TryParse(numberText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+        if (!double.TryParse(numberText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value))
             throw new FormatException($"Invalid number '{numberText}' in a calc value.");
         if (i < source.Length && source[i] == '%') { i++; return FromLength(new(value, CssLengthUnit.Percent)); }
         if (i < source.Length && char.IsLetter(source[i]))
