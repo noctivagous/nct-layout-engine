@@ -1,4 +1,4 @@
-using Nct.Layout.Tree;
+﻿using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
@@ -39,6 +39,8 @@ public sealed class BrowserDocument
     // every query built on it never reach shadow content.
     private readonly Dictionary<string,string> shadowByHost=new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> hostByShadow=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> templateByHost=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> hostByTemplate=new(StringComparer.Ordinal);
     private readonly List<BrowserMutation> mutations=[];
     private long nextId;
     private bool importing;
@@ -70,7 +72,11 @@ public sealed class BrowserDocument
     { Version++;if(!importing){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);} }
     private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
     {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
-    public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");return Create(BrowserNodeKind.Element,name,namespaceUri,"");}
+    public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");var element=Create(BrowserNodeKind.Element,name,namespaceUri,"");if(IsTemplateElement(element))AttachTemplateContent(element);return element;}
+    /// <summary>True for an HTML template element (the template
+    /// element of the HTML namespace): the one element kind whose
+    /// contents live outside its child list.</summary>
+    public static bool IsTemplateElement(Node node){ArgumentNullException.ThrowIfNull(node);return node.Kind==BrowserNodeKind.Element&&string.Equals(node.Name,"template",StringComparison.OrdinalIgnoreCase)&&(node.Namespace is null||node.Namespace=="http://www.w3.org/1999/xhtml");}
     public Node CreateText(string text)=>Create(BrowserNodeKind.Text,null,null,text??throw new ArgumentNullException(nameof(text)));
     public Node CreateComment(string text)=>Create(BrowserNodeKind.Comment,null,null,text??throw new ArgumentNullException(nameof(text)));
     /// <summary>Attaches an open-addressed shadow root to an
@@ -95,6 +101,40 @@ public sealed class BrowserDocument
     /// <summary>The host of a shadow root, or null when the node is
     /// not a shadow root.</summary>
     public Node? HostOf(Node shadowRoot){ArgumentNullException.ThrowIfNull(shadowRoot);return hostByShadow.TryGetValue(shadowRoot.id,out var hostId)?Wrap(hostId):null;}
+    /// <summary>Attaches the inert contents fragment to a
+    /// template element: an element node named
+    /// "#document-fragment" held in the host-to-content map,
+    /// NEVER a child of the host (nor of any tree node), so
+    /// Descendants(documentNode), the style/layout walks and
+    /// script execution never reach template content - the
+    /// same store discipline as shadow roots, with the
+    /// opposite rendering rule (shadow content renders
+    /// through its host; template content renders only when
+    /// cloned or moved into the tree). Records a "template"
+    /// mutation so subscribers can observe attachment.
+    /// Throws when the host already has contents.</summary>
+    public Node AttachTemplateContent(Node host)
+    {
+        var h=Get(host);
+        if(h.Value.Kind!=BrowserNodeKind.Element)throw new InvalidOperationException("Template host must be an element.");
+        if(templateByHost.ContainsKey(host.id))throw new InvalidOperationException("Template already has contents.");
+        var n=tree.Add(NewId(),new(BrowserNodeKind.Element,"#document-fragment",null,""));
+        var content=Wrap(n.Id);
+        templateByHost[host.id]=content.id;hostByTemplate[content.id]=host.id;
+        Record("template",content.id,null,null,host.id,null,false);
+        return content;
+    }
+    /// <summary>The contents fragment of a template element,
+    /// or null when the node is not a template with
+    /// contents.</summary>
+    public Node? TemplateContentOf(Node host){ArgumentNullException.ThrowIfNull(host);return templateByHost.TryGetValue(host.id,out var contentId)?Wrap(contentId):null;}
+    /// <summary>The template element owning a contents
+    /// fragment, or null when the node is not template
+    /// contents.</summary>
+    public Node? TemplateHostOf(Node content){ArgumentNullException.ThrowIfNull(content);return hostByTemplate.TryGetValue(content.id,out var hostId)?Wrap(hostId):null;}
+    /// <summary>Every attached template contents fragment
+    /// (template content is reachable no other way).</summary>
+    public IReadOnlyList<Node> TemplateContents=>hostByTemplate.Keys.Select(Wrap).ToArray();
     /// <summary>Every attached shadow root (for scoped style
     /// collection and upgrade walks).</summary>
     public IReadOnlyList<Node> ShadowRoots=>hostByShadow.Keys.Select(Wrap).ToArray();
@@ -102,6 +142,7 @@ public sealed class BrowserDocument
     {
         var p=Get(parent);var c=Get(child);if(p.Value.Kind is not (BrowserNodeKind.Document or BrowserNodeKind.Element)||c.Value.Kind==BrowserNodeKind.Document)throw new InvalidOperationException("Invalid parent or child kind.");
         if(hostByShadow.ContainsKey(child.id))throw new InvalidOperationException("A shadow root cannot be inserted as a child.");
+        if(hostByTemplate.ContainsKey(child.id))throw new InvalidOperationException("Template contents cannot be inserted as a child; insert its children instead.");
         var old=c.Parent;int? oldIndex=old is null?null:IndexOf(old.Children,c);int position=index??(p.Children.Count-(ReferenceEquals(old,p)?1:0));
         tree.Move(c,p,position);Record("move",c.Id,old?.Id,oldIndex,p.Id,position,true);
     }
@@ -133,6 +174,6 @@ public sealed class BrowserDocument
     public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
     /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
     public void ReleaseDetached(Node node)
-    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed){wrappers.Remove(entry.Id);if(hostByShadow.Remove(entry.Id,out var hostId))shadowByHost.Remove(hostId);if(shadowByHost.Remove(entry.Id,out var shadowId))hostByShadow.Remove(shadowId);}Record("release",n.Id,null,null,null,null,true);}
+    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed){wrappers.Remove(entry.Id);if(hostByShadow.Remove(entry.Id,out var hostId))shadowByHost.Remove(hostId);if(shadowByHost.Remove(entry.Id,out var shadowId))hostByShadow.Remove(shadowId);if(hostByTemplate.Remove(entry.Id,out var templateHostId))templateByHost.Remove(templateHostId);if(templateByHost.Remove(entry.Id,out var templateContentId))hostByTemplate.Remove(templateContentId);}Record("release",n.Id,null,null,null,null,true);}
     private static int IndexOf(IReadOnlyList<TreeDocument<Data>.Node> nodes,TreeDocument<Data>.Node item){for(int i=0;i<nodes.Count;i++)if(ReferenceEquals(nodes[i],item))return i;throw new InvalidOperationException("Inconsistent tree.");}
 }

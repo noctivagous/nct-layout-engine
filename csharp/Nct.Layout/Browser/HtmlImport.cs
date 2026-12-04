@@ -1,4 +1,4 @@
-namespace Nct.Layout.Browser;
+﻿namespace Nct.Layout.Browser;
 
 public enum ImportedHtmlKind { Element, Text, Comment, Doctype, Template }
 public sealed record ImportedHtmlAttribute(string Name,string Value);
@@ -28,13 +28,19 @@ public static class HtmlImport
     /// parsed node — the fragment-import path used by script-driven mutation
     /// (insertAdjacentHTML). Same mapping as a whole-document import: a
     /// doctype is not represented (null, with a diagnostic); a template
-    /// element is created but its content is not. The caller inserts the
-    /// returned root where it belongs.</summary>
+    /// element's content imports into the element's inert contents
+    /// fragment, never into its child list, so it neither renders nor
+    /// executes until cloned or moved into the tree. The caller
+    /// inserts the returned root where it belongs.</summary>
     public static BrowserDocument.Node? ImportSubtree(BrowserDocument document,ImportedHtmlNode item,List<string> diagnostics)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(item);ArgumentNullException.ThrowIfNull(diagnostics);
         if(item.Kind==ImportedHtmlKind.Doctype){diagnostics.Add("Document type was omitted; compatibility mode is not represented.");return null;}
-        if(item.Kind==ImportedHtmlKind.Template){diagnostics.Add("Template content was omitted; inert template fragments are not represented.");}
+        if(item.Kind==ImportedHtmlKind.Template)
+        {
+            // Children of a template item are its contents; they
+            // import below, into the contents fragment.
+        }
         BrowserDocument.Node node=item.Kind switch {
             ImportedHtmlKind.Element or ImportedHtmlKind.Template => document.CreateElement(item.Name??throw new InvalidOperationException("Element name is missing."),item.Namespace),
             ImportedHtmlKind.Text => document.CreateText(item.Text),
@@ -42,7 +48,12 @@ public static class HtmlImport
             _ => throw new InvalidOperationException("Unsupported HTML node kind.")};
         // Preserve parser traversal order; the current facade has no attribute-order contract.
         if(item.Attributes is not null)foreach(var attribute in item.Attributes)document.SetAttribute(node,attribute.Name,attribute.Value);
-        if(item.Kind!=ImportedHtmlKind.Template&&item.Children is not null)foreach(var child in item.Children){var created=ImportSubtree(document,child,diagnostics);if(created is not null)document.Insert(node,created);}
+        if(item.Kind==ImportedHtmlKind.Template)
+        {
+            var content=document.TemplateContentOf(node)??throw new InvalidOperationException("Template element has no contents fragment.");
+            if(item.Children is not null)foreach(var child in item.Children){var created=ImportSubtree(document,child,diagnostics);if(created is not null)document.Insert(content,created);}
+        }
+        else if(item.Children is not null)foreach(var child in item.Children){var created=ImportSubtree(document,child,diagnostics);if(created is not null)document.Insert(node,created);}
         return node;
     }
 }
