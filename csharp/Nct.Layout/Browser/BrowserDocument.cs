@@ -1,4 +1,4 @@
-﻿using Nct.Layout.Tree;
+using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
@@ -26,9 +26,9 @@ public sealed class BrowserDocument
         public Node? Parent { get { var p=owner.Get(this).Parent;return p is null?null:owner.Wrap(p.Id); } }
         public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
         public bool IsConnected=>owner.IsConnected(this);
-        public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:null;}
+        public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:owner.FindNsValueByQualifiedName(data,NormalizeAttribute(data,name));}
         // Snapshot for serialization (innerHTML). Order is the dictionary's, not a document-order contract.
-        public IReadOnlyList<KeyValuePair<string,string>> Attributes=>owner.Get(this).Value.Attributes.ToArray();
+        public IReadOnlyList<KeyValuePair<string,string>> Attributes=>owner.Get(this).Value.Attributes.Where(kv=>!kv.Key.StartsWith("\u0001",StringComparison.Ordinal)).ToArray();
     }
     private readonly TreeDocument<Data> tree=new();
     private readonly Dictionary<string,Node> wrappers=new(StringComparer.Ordinal);
@@ -163,6 +163,101 @@ public sealed class BrowserDocument
     {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrWhiteSpace(name))throw new ArgumentException("Invalid element or attribute name.");ArgumentNullException.ThrowIfNull(value);name=NormalizeAttribute(n.Value,name);if(n.Value.Attributes.TryGetValue(name,out var old)&&old==value)return;n.Value.Attributes[name]=value;Record("attribute",n.Id,null,null,null,null,false,name,old);}
     public bool RemoveAttribute(Node node,string name)
     {var n=Get(node);if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");name=NormalizeAttribute(n.Value,name);if(!n.Value.Attributes.TryGetValue(name,out var old))return false;n.Value.Attributes.Remove(name);Record("attribute",n.Id,null,null,null,null,false,name,old);return true;}
+    // ---- Namespaced attributes (tranche 3) -------------------------
+    // The store's dictionary is keyed by qualified name for plain
+    // attributes. A namespaced attribute lives under a
+    // control-character key encoding (namespace, localName, prefix):
+    // "\u0001" + ns + "\u0001" + localName + "\u0001" + prefix.
+    // U+0001 cannot appear in a parsed or validated attribute name,
+    // so the two key spaces never collide; the plain Attributes
+    // snapshot filters the encoded keys out.
+    private static string NsKey(string ns,string localName,string? prefix)=>"\u0001"+ns+"\u0001"+localName+"\u0001"+(prefix??"");
+    private static bool TryParseNsKey(string key,out string ns,out string localName,out string? prefix)
+    {
+        ns="";localName="";prefix=null;
+        if(!key.StartsWith("\u0001",StringComparison.Ordinal))return false;
+        var parts=key.Split('\u0001');
+        if(parts.Length!=4)return false;
+        ns=parts[1];localName=parts[2];prefix=parts[3].Length==0?null:parts[3];
+        return true;
+    }
+    private static string NsQualifiedName(string localName,string? prefix)=>prefix is null?localName:prefix+":"+localName;
+    private string? FindNsKey(Data data,string ns,string localName)
+    {
+        foreach(var key in data.Attributes.Keys)
+            if(TryParseNsKey(key,out var kNs,out var kLocal,out _)&&kNs==ns&&kLocal==localName)return key;
+        return null;
+    }
+    private string? FindNsValueByQualifiedName(Data data,string qualifiedName)
+    {
+        foreach(var kv in data.Attributes)
+            if(TryParseNsKey(kv.Key,out _,out var local,out var prefix)&&NsQualifiedName(local,prefix)==qualifiedName)return kv.Value;
+        return null;
+    }
+    /// <summary>Sets a namespaced attribute (an existing attribute
+    /// with the same namespace and local name is replaced, whatever
+    /// its prefix). Records an attribute mutation under the
+    /// qualified name, like the plain path.</summary>
+    public void SetAttributeNS(Node node,string ns,string qualifiedName,string value)
+    {
+        var n=Get(node);
+        if(n.Value.Kind!=BrowserNodeKind.Element||string.IsNullOrEmpty(ns))throw new ArgumentException("Invalid element, namespace or qualified name.");
+        ArgumentNullException.ThrowIfNull(value);
+        var colon=qualifiedName.IndexOf(':');
+        var prefix=colon>0?qualifiedName[..colon]:null;
+        var local=colon>0?qualifiedName[(colon+1)..]:qualifiedName;
+        if(local.Length==0)throw new ArgumentException("Invalid qualified name.");
+        string? old=null;
+        var existing=FindNsKey(n.Value,ns,local);
+        if(existing is not null){old=n.Value.Attributes[existing];n.Value.Attributes.Remove(existing);}
+        var key=NsKey(ns,local,prefix);
+        if(n.Value.Attributes.TryGetValue(key,out var exactOld))old=exactOld;
+        if(old==value&&existing==key)return;
+        n.Value.Attributes[key]=value;
+        Record("attribute",n.Id,null,null,null,null,false,qualifiedName,old);
+    }
+    public string? GetAttributeNS(Node node,string ns,string localName)
+    {
+        var n=Get(node);
+        var key=FindNsKey(n.Value,ns,localName);
+        return key is null?null:n.Value.Attributes[key];
+    }
+    public bool RemoveAttributeNS(Node node,string ns,string localName)
+    {
+        var n=Get(node);
+        if(n.Value.Kind!=BrowserNodeKind.Element)throw new ArgumentException("Not an element.");
+        var key=FindNsKey(n.Value,ns,localName);
+        if(key is null)return false;
+        TryParseNsKey(key,out _,out _,out var prefix);
+        var old=n.Value.Attributes[key];
+        n.Value.Attributes.Remove(key);
+        Record("attribute",n.Id,null,null,null,null,false,NsQualifiedName(localName,prefix),old);
+        return true;
+    }
+    /// <summary>The (prefix, qualifiedName, value) of a namespaced
+    /// attribute, or null when absent.</summary>
+    public (string? Prefix,string QualifiedName,string Value)? GetAttributeNodeNS(Node node,string ns,string localName)
+    {
+        var n=Get(node);
+        var key=FindNsKey(n.Value,ns,localName);
+        if(key is null)return null;
+        TryParseNsKey(key,out _,out _,out var prefix);
+        return (prefix,NsQualifiedName(localName,prefix),n.Value.Attributes[key]);
+    }
+    /// <summary>Finds an attribute by qualified name across both
+    /// key spaces: a plain attribute (namespace null) or a
+    /// namespaced one whose qualified name matches. Returns
+    /// (namespace, prefix, localName, value) or null.</summary>
+    public (string? Namespace,string? Prefix,string LocalName,string Value)? FindAttribute(Node node,string qualifiedName)
+    {
+        var n=Get(node);
+        var normalized=NormalizeAttribute(n.Value,qualifiedName);
+        foreach(var kv in n.Value.Attributes)
+            if(!kv.Key.StartsWith("\u0001",StringComparison.Ordinal)&&kv.Key==normalized)return (null,null,kv.Key,kv.Value);
+        foreach(var kv in n.Value.Attributes)
+            if(TryParseNsKey(kv.Key,out var ns,out var local,out var prefix)&&NsQualifiedName(local,prefix)==qualifiedName)return (ns,prefix,local,kv.Value);
+        return null;
+    }
     /// <summary>The live wrapper for a node id, or null when the id
     /// is unknown or its branch has been released. Journal entries
     /// are id-keyed; this is how a consumer resolves them.</summary>
