@@ -258,29 +258,13 @@ public static class CssStylesheetParser
         return alternatives.Count == 0 ? null : new(alternatives);
     }
 
-    private static string FirstLine(string text) => text.Length <= 60 ? text : text[..60] + "…";
+    internal static string FirstLine(string text) => text.Length <= 60 ? text : text[..60] + "…";
 
-    private static CssDeclaration[] ParseDeclarationsTolerant(string block, CssStylesheet sheet)
-    {
-        var result = new List<CssDeclaration>();
-        foreach (var part in SplitTopLevel(block, ';'))
-        {
-            var declaration = part.Trim();
-            if (declaration.Length == 0) continue;
-            int colon = declaration.IndexOf(':');
-            if (colon < 1) { sheet.AddDiagnostic($"declaration dropped: '{FirstLine(declaration)}'"); continue; }
-            var property = CssStylesheet.NormalizeProperty(declaration[..colon].Trim());
-            var value = declaration[(colon + 1)..].Trim();
-            bool important = false;
-            if (value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) { important = true; value = value[..^"!important".Length].Trim(); }
-            if (property.Length == 0 || value.Length == 0) { sheet.AddDiagnostic($"declaration dropped: '{FirstLine(declaration)}'"); continue; }
-            result.Add(new(property, value, important));
-        }
-        return result.ToArray();
-    }
+    private static CssDeclaration[] ParseDeclarationsTolerant(string block, CssStylesheet sheet) =>
+        CssStylesheet.ParseDeclarations(block, sheet.AddDiagnostic);
 
     /// <summary>Splits on a separator that appears outside strings and parentheses.</summary>
-    private static IEnumerable<string> SplitTopLevel(string text, char separator)
+    internal static IEnumerable<string> SplitTopLevel(string text, char separator)
     {
         int start = 0, depth = 0, i = 0;
         while (i < text.Length)

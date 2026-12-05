@@ -120,17 +120,30 @@ public sealed class CssStylesheet
     public CssStylesheet Add(string selector, params CssDeclaration[] declarations)
     { rules.Add(new(BrowserSelector.Parse(selector, nextOrder++), declarations)); return this; }
     public CssStylesheet Add(string selector, string declarations) => Add(selector, ParseDeclarations(declarations));
-    /// <summary>Parses a declaration block or an inline style attribute. Property names are ASCII-lowercased; a trailing !important is recognised.</summary>
-    public static CssDeclaration[] ParseDeclarations(string source)
+    /// <summary>Parses a declaration block or an inline style attribute. Property names are ASCII-lowercased; a trailing !important is recognised.
+    /// Declaration-level error recovery follows CSS: a malformed declaration (no colon,
+    /// an empty property, an empty value) is DROPPED and parsing continues with the next
+    /// declaration - it never throws on page input, and an invalid later declaration of a
+    /// property leaves an earlier valid one standing. The split is top-level: a ';'
+    /// inside a string or parentheses (a data URI, a url(...)) does not end a
+    /// declaration. Each drop is reported to the optional diagnostics sink (the
+    /// stylesheet parser records them on the sheet). Only malformed declarations
+    /// recover; a null source still throws.</summary>
+    public static CssDeclaration[] ParseDeclarations(string source, Action<string>? diagnostic = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = new List<CssDeclaration>();
-        foreach (var part in source.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var part in CssStylesheetParser.SplitTopLevel(source, ';'))
         {
-            int colon = part.IndexOf(':'); if (colon < 1) throw new FormatException($"Invalid declaration '{part}'.");
-            var property = NormalizeProperty(part[..colon].Trim()); var value = part[(colon + 1)..].Trim(); bool important = false;
+            var declaration = part.Trim();
+            if (declaration.Length == 0) continue;
+            int colon = declaration.IndexOf(':');
+            if (colon < 1) { diagnostic?.Invoke($"declaration dropped: '{CssStylesheetParser.FirstLine(declaration)}'"); continue; }
+            var property = NormalizeProperty(declaration[..colon].Trim());
+            var value = declaration[(colon + 1)..].Trim();
+            bool important = false;
             if (value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) { important = true; value = value[..^"!important".Length].Trim(); }
-            if (property.Length == 0 || value.Length == 0) throw new FormatException($"Invalid declaration '{part}'.");
+            if (property.Length == 0 || value.Length == 0) { diagnostic?.Invoke($"declaration dropped: '{CssStylesheetParser.FirstLine(declaration)}'"); continue; }
             result.Add(new(property, value, important));
         }
         return result.ToArray();
@@ -271,6 +284,13 @@ public static class Cascade
     /// diagnostics surface only (hosts log it for heavy pages);
     /// concurrent computations overwrite it.</summary>
     public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+
+    /// <summary>Declarations dropped from inline style attributes during the most
+    /// recent ComputeCore: malformed declarations are dropped per CSS error
+    /// recovery (never thrown), and the drops are recorded here so a host can log
+    /// them. A diagnostics surface only, like LastTimings; concurrent
+    /// computations overwrite it.</summary>
+    public static IReadOnlyList<string> LastInlineDiagnostics { get; private set; } = [];
 
     /// <summary>Equality for matched-set memo keys: the selector
     /// text compares ordinally (exact text only — a differently
@@ -467,6 +487,8 @@ public static class Cascade
         }
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+        var inlineDiagnostics = new List<string>();
+        Action<string> inlineDiagnostic = inlineDiagnostics.Add;
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
         // A fresh winner set with its offer functions (shorthand
         // expansion included), for one element or one pseudo-element.
@@ -583,7 +605,7 @@ public static class Cascade
             var inline = element.GetAttribute("style");
             if (inline is not null)
             {
-                var declarations = CssStylesheet.ParseDeclarations(inline);
+                var declarations = CssStylesheet.ParseDeclarations(inline, inlineDiagnostic);
                 for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i, null);
             }
             var parent = element.Parent;
@@ -615,6 +637,7 @@ public static class Cascade
                 }
             }
         }
+        LastInlineDiagnostics = inlineDiagnostics;
         LastTimings = (matchMs, computeWatch.ElapsedMilliseconds - matchMs,
             (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
             (long)(resolveStyleTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
