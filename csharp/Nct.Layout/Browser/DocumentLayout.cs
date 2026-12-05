@@ -4,7 +4,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null);
 
 /// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
 /// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
@@ -687,7 +687,8 @@ public static class DocumentLayout
             fragments.Select(f => f with
             {
                 BorderBox = new Rect(f.BorderBox.X + dx, f.BorderBox.Y + dy, f.BorderBox.Width, f.BorderBox.Height),
-                ContentBox = new Rect(f.ContentBox.X + dx, f.ContentBox.Y + dy, f.ContentBox.Width, f.ContentBox.Height)
+                ContentBox = new Rect(f.ContentBox.X + dx, f.ContentBox.Y + dy, f.ContentBox.Width, f.ContentBox.Height),
+                PaddingBox = f.PaddingBox is { } padBy ? new Rect(padBy.X + dx, padBy.Y + dy, padBy.Width, padBy.Height) : null
             }).ToList();
 
         /// <summary>Splits a word into line-breakable segments: each CJK
@@ -1064,7 +1065,8 @@ public static class DocumentLayout
                     translated[own] = f with
                     {
                         BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, rect.Width, rect.Height),
-                        ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, rect.Width - (f.BorderBox.Width - f.ContentBox.Width)), Math.Max(0, rect.Height - (f.BorderBox.Height - f.ContentBox.Height)))
+                        ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, rect.Width - (f.BorderBox.Width - f.ContentBox.Width)), Math.Max(0, rect.Height - (f.BorderBox.Height - f.ContentBox.Height))),
+                        PaddingBox = f.PaddingBox is { } padBy ? new Rect(padBy.X, padBy.Y, Math.Max(0, rect.Width - (f.BorderBox.Width - padBy.Width)), Math.Max(0, rect.Height - (f.BorderBox.Height - padBy.Height))) : null
                     };
                 }
                 if (!cellsByRow.TryGetValue(x.Row, out var bucket)) cellsByRow[x.Row] = bucket = new List<Fragment>();
@@ -1435,7 +1437,7 @@ public static class DocumentLayout
             }
             var borderBox = new Rect(borderX, borderY, borderWidth, borderHeight);
             var contentBox = new Rect(contentX, contentY, contentWidth, contentHeight);
-            var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null) };
+            var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null, PaddingBox: new Rect(borderX + border.Left, borderY + border.Top, contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom)) };
             fragments.AddRange(childFragments);
 
             double offsetX = 0, offsetY = 0;
@@ -1830,8 +1832,8 @@ public static class DocumentLayout
                             var f = translated[own];
                             double stretched = Math.Max(0, lineCross - crossMarginStart - crossMarginEnd);
                             translated[own] = column
-                                ? f with { BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, stretched, f.BorderBox.Height), ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, stretched - (f.BorderBox.Width - f.ContentBox.Width)), f.ContentBox.Height) }
-                                : f with { BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, f.BorderBox.Width, stretched), ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, f.ContentBox.Width, Math.Max(0, stretched - (f.BorderBox.Height - f.ContentBox.Height))) };
+                                ? f with { BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, stretched, f.BorderBox.Height), ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, Math.Max(0, stretched - (f.BorderBox.Width - f.ContentBox.Width)), f.ContentBox.Height), PaddingBox = f.PaddingBox is { } padByX ? new Rect(padByX.X, padByX.Y, Math.Max(0, stretched - (f.BorderBox.Width - padByX.Width)), padByX.Height) : null }
+                                : f with { BorderBox = new Rect(f.BorderBox.X, f.BorderBox.Y, f.BorderBox.Width, stretched), ContentBox = new Rect(f.ContentBox.X, f.ContentBox.Y, f.ContentBox.Width, Math.Max(0, stretched - (f.BorderBox.Height - f.ContentBox.Height))), PaddingBox = f.PaddingBox is { } padByY ? new Rect(padByY.X, padByY.Y, padByY.Width, Math.Max(0, stretched - (f.BorderBox.Height - padByY.Height))) : null };
                         }
                     }
                     fragments.AddRange(translated);
