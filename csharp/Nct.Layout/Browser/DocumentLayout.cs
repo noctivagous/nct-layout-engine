@@ -107,7 +107,7 @@ public static class DocumentLayout
         if (boxes.RootId is null || !boxes.Document.TryGet(boxes.RootId, out var root) || root is null)
             return new([], 0, diagnostics);
         var profile = LayoutProfile.Enabled ? new ProfileRun() : null;
-        var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, Profile = profile };
+        var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight), Profile = profile };
         var scope = new Engine.PositionedScope();
         var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null);
         var fragments = laid.Fragments;
@@ -145,6 +145,20 @@ public static class DocumentLayout
     /// how many DISTINCT (text, size, face) triples those calls
     /// reduce to - the repeated-measurement evidence. Delegates
     /// every call unchanged.</summary>
+    /// <summary>The rem base for a layout: the root element's
+    /// computed font size. The cascade has already baked the
+    /// root's font-size to an absolute length (resolving the
+    /// root's own rem against the initial value); resolving the
+    /// stored string here against the initial 16 reproduces it
+    /// for cascade-produced styles and gives raw-string producers
+    /// the same root rule (CSS Values 4).</summary>
+    private static double RootFontSizeOf(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node root, double viewportWidth, double viewportHeight)
+    {
+        if (root.Value.SourceNodeId is { } id && styles.TryGetValue(id, out var style) && style.Get("font-size") is { } raw)
+            return CssFontSize.Resolve(raw, 16, 16, viewportWidth, viewportHeight) ?? 16;
+        return 16;
+    }
+
     private sealed class ProfilingMeasurer(ITextMeasurer inner, ProfileRun profile) : ITextMeasurer
     {
         public TextMeasure Measure(string text, double fontSize)
@@ -172,6 +186,12 @@ public static class DocumentLayout
         /// <summary>The document root's box id: the root never collapses
         /// margins through itself (there is no parent to receive them).</summary>
         internal string? RootBoxId;
+
+        /// <summary>The document root's computed font size: the rem
+        /// base for every length resolved in this layout. Set by
+        /// Layout from the root's computed style; the initial value
+        /// 16 when the root declares no font size.</summary>
+        internal double RootFontSize = 16;
 
         /// <summary>The active layout-profile run, or null when
         /// profiling is off (Report 7, WS4).</summary>
@@ -307,9 +327,9 @@ public static class DocumentLayout
                 var style = StyleOf(node);
                 if (style is not null && HasTransformValue(style)
                     && node.Value.SourceNodeId is { } id && elementBox.TryGetValue(id, out var box)
-                    && ParseTransformLocal(style.Get("transform"), box, TransformFontSize(style)) is { } local)
+                    && ParseTransformLocal(style.Get("transform"), box, TransformFontSize(style, RootFontSize), RootFontSize) is { } local)
                 {
-                    var origin = TransformOriginOf(style.Get("transform-origin"), box, TransformFontSize(style));
+                    var origin = TransformOriginOf(style.Get("transform-origin"), box, TransformFontSize(style, RootFontSize), RootFontSize);
                     var own = new AffineTransform(1, 0, 0, 1, origin.X, origin.Y) * local
                         * new AffineTransform(1, 0, 0, 1, -origin.X, -origin.Y);
                     matrix = matrix is { } outer ? outer * own : own;
@@ -375,7 +395,7 @@ public static class DocumentLayout
                     var clipY = ClipsAxis(aStyle, "overflow-y") && !(ReferenceEquals(ancestor, bodyBox) && BodyPropagates("overflow-y"));
                     if (!clipX && !clipY) continue;
                     var borders = Edges(aStyle, "border-width",
-                        new CssLengthContext(TransformFontSize(aStyle), 16, null, viewportWidth, viewportHeight));
+                        new CssLengthContext(TransformFontSize(aStyle, RootFontSize), RootFontSize, null, viewportWidth, viewportHeight));
                     var padding = new Rect(aBorder.X + borders.Left, aBorder.Y + borders.Top,
                         Math.Max(0, aBorder.Width - borders.Left - borders.Right),
                         Math.Max(0, aBorder.Height - borders.Top - borders.Bottom));
@@ -437,14 +457,14 @@ public static class DocumentLayout
             return raw is not null && !raw.Trim().Equals("none", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static double TransformFontSize(ComputedStyle style)
+        private static double TransformFontSize(ComputedStyle style, double rootFontSize)
         {
             if (style.Get("font-size") is { } fs && CssCalc.TryParse(fs, out var calc))
-                return calc.ResolveLength(new CssLengthContext(16, 16, null, 0, 0)) ?? 16;
+                return calc.ResolveLength(new CssLengthContext(16, rootFontSize, null, 0, 0)) ?? 16;
             return 16;
         }
 
-        private static (double X, double Y) TransformOriginOf(string? raw, Rect box, double fontSize)
+        private static (double X, double Y) TransformOriginOf(string? raw, Rect box, double fontSize, double rootFontSize)
         {
             (double Fraction, double? Length)? x = null, y = null;
             if (raw is not null)
@@ -464,7 +484,7 @@ public static class DocumentLayout
                             (double, double?)? value = null;
                             if (token.EndsWith('%') && double.TryParse(token[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pct))
                                 value = (pct / 100, null);
-                            else if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, fontSize, null, 0, 0)) is { } len)
+                            else if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, rootFontSize, null, 0, 0)) is { } len)
                                 value = (0, len);
                             if (value is { } v)
                             {
@@ -479,7 +499,7 @@ public static class DocumentLayout
             return (box.X + (lx ?? fx * box.Width), box.Y + (ly ?? fy * box.Height));
         }
 
-        private static AffineTransform? ParseTransformLocal(string? raw, Rect box, double fontSize)
+        private static AffineTransform? ParseTransformLocal(string? raw, Rect box, double fontSize, double rootFontSize)
         {
             if (raw is null) return null;
             var matrix = AffineTransform.Identity;
@@ -502,20 +522,20 @@ public static class DocumentLayout
                 if (j >= raw.Length) return null;
                 var args = raw[argStart..j].Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 i = j + 1;
-                if (TransformStep(name, args, box, fontSize) is not { } step) return null;
+                if (TransformStep(name, args, box, fontSize, rootFontSize) is not { } step) return null;
                 matrix = matrix * step;
                 any = true;
             }
             return any ? matrix : null;
         }
 
-        private static AffineTransform? TransformStep(string name, string[] args, Rect box, double fontSize)
+        private static AffineTransform? TransformStep(string name, string[] args, Rect box, double fontSize, double rootFontSize)
         {
             double LengthOf(string token, double percentBase)
             {
                 if (token.EndsWith('%') && double.TryParse(token[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pct))
                     return pct / 100 * percentBase;
-                if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, fontSize, null, 0, 0)) is { } value)
+                if (CssCalc.TryParse(token, out var calc) && calc.ResolveLength(new CssLengthContext(fontSize, rootFontSize, null, 0, 0)) is { } value)
                     return value;
                 return double.NaN;
             }
@@ -598,7 +618,7 @@ public static class DocumentLayout
                 ch = measurer.Measure("0", fontSize, face).Size.Width;
                 chCache[(fontSize, face)] = ch;
             }
-            return new(fontSize, 16, percentBase, vw, vh, ch);
+            return new(fontSize, RootFontSize, percentBase, vw, vh, ch);
         }
 
         private CssEdges<double> Edges(ComputedStyle? style, string name, CssLengthContext context)
@@ -636,7 +656,7 @@ public static class DocumentLayout
         {
             var raw = style?.Get("font-size");
             if (raw is null) return parentFontSize;
-            return CssFontSize.Resolve(raw, parentFontSize, viewportWidth, viewportHeight) ?? parentFontSize;
+            return CssFontSize.Resolve(raw, parentFontSize, RootFontSize, viewportWidth, viewportHeight) ?? parentFontSize;
         }
 
         /// <summary>The face a style specifies, over the inherited face. Font
@@ -2563,7 +2583,7 @@ public static class DocumentLayout
             if (lineHeight is not null && lineHeight != "normal")
             {
                 if (double.TryParse(lineHeight, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var factor)) specifiedLineHeight = factor * fontSize;
-                else { try { var c = CssCalc.Parse(lineHeight); specifiedLineHeight = c.IsNumber ? c.Number * fontSize : c.ResolveLength(new CssLengthContext(fontSize, 16, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
+                else { try { var c = CssCalc.Parse(lineHeight); specifiedLineHeight = c.IsNumber ? c.Number * fontSize : c.ResolveLength(new CssLengthContext(fontSize, RootFontSize, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
             }
             var shifts = new Dictionary<string, (double Dx, double Dy)>(StringComparer.Ordinal);
             // Every line box also contains the block's strut: a

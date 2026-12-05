@@ -289,9 +289,14 @@ public readonly record struct CssCalc
 /// browser table anchored at medium = 16px; smaller/larger step relative
 /// to the parent by the 1.2 factor browsers apply off the table. Returns
 /// null for a value that does not resolve, leaving the caller to inherit.</summary>
+/// <summary>Font-size resolution. The rem unit resolves against
+/// the ROOT element's computed font size (rootPx); a caller
+/// resolving the root element's OWN font-size passes the initial
+/// value 16, because rem in the root's font-size refers to the
+/// property's initial value, not to itself (CSS Values 4).</summary>
 public static class CssFontSize
 {
-    public static double? Resolve(string raw, double parentPx, double viewportWidth, double viewportHeight)
+    public static double? Resolve(string raw, double parentPx, double rootPx, double viewportWidth, double viewportHeight)
     {
         switch (raw.Trim().ToLowerInvariant())
         {
@@ -306,7 +311,7 @@ public static class CssFontSize
             case "smaller": return parentPx / 1.2;
             case "larger": return parentPx * 1.2;
         }
-        try { return CssCalc.Parse(raw).ResolveLength(new(parentPx, 16, parentPx, viewportWidth, viewportHeight)); }
+        try { return CssCalc.Parse(raw).ResolveLength(new(parentPx, rootPx, parentPx, viewportWidth, viewportHeight)); }
         catch (FormatException) { return null; }
     }
 }

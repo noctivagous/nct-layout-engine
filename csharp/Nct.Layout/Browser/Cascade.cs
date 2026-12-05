@@ -545,6 +545,17 @@ public static class Cascade
         // In a scoped computation the walk starts inside the scope;
         // the scope's own parent style is the caller's seed (the
         // shadow host's computed style), not a result entry.
+        // The rem base for this computation: the document element's
+        // computed font size, learned when the preorder walk reaches
+        // it, so it is known before any descendant resolves. Until
+        // then - and for the document element's own font-size - the
+        // initial value 16 stands (CSS Values 4). A scoped (shadow)
+        // computation never sees the document element, so its rem
+        // base stays the initial value; threading the document root
+        // size into the shadow cascade is a recorded limitation
+        // (geometry backlog, heights cluster, 2026-12-05).
+        double rootFontPx = 16;
+        bool rootSeen = false;
         foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
             var offerStart = computeWatch.ElapsedTicks;
@@ -616,10 +627,16 @@ public static class Cascade
             { parentStyle = seedParentStyle; parentFontPx = seedFontPx; }
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
-            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, media, initialValues);
+            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
+            // The document element (the first element in document
+            // scope whose parent is not an element) sets the rem
+            // base for everything after it in the walk, including
+            // its own pseudo-elements below.
+            if (scopeRoot is null && !rootSeen && (element.Parent is null || element.Parent.Kind != BrowserNodeKind.Element))
+            { rootFontPx = fontPx; rootSeen = true; }
             if (pseudoMatches.TryGetValue(element.Id, out var elementPseudoRules))
             {
                 foreach (var pseudo in new[] { "before", "after" })
@@ -632,7 +649,7 @@ public static class Cascade
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
-                    var (pStyle, _) = ResolveStyle(pw, style, fontPx, media, initialValues);
+                    var (pStyle, _) = ResolveStyle(pw, style, fontPx, rootFontPx, media, initialValues);
                     pseudos[element.Id + "::" + pseudo] = pStyle;
                 }
             }
@@ -654,7 +671,7 @@ public static class Cascade
     /// px (the pseudo-element's parent size is its origin's).</summary>
     private static (ComputedStyle Style, double FontPx) ResolveStyle(
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
-        ComputedStyle? parentStyle, double parentFontPx, CssMediaContext media,
+        ComputedStyle? parentStyle, double parentFontPx, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues)
     {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -793,11 +810,11 @@ public static class Cascade
             // passes declared strings down, so compute it here, where
             // the element's font size first becomes known — font
             // sizes resolve down this preorder walk exactly as layout
-            // resolves them (em/% against the parent, root 16).
+            // resolves them (em/% against the parent, rem against the root element's computed size, tracked down the walk).
             double fontPx = parentFontPx;
             if (values.TryGetValue("font-size", out var fontRaw))
             {
-                fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
+                fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, rootFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
                 // font-size, like line-height above, computes to an
                 // absolute length: the declared em/%/keyword resolves
                 // against the PARENT here, and that length — not the
@@ -819,7 +836,7 @@ public static class Cascade
                     // the TryParse guard above only for literals), so
                     // only a length-typed calc is baked to pixels here.
                     var lhCalc = CssCalc.Parse(lhRaw);
-                    if (!lhCalc.IsNumber && lhCalc.ResolveLength(new(fontPx, 16, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
+                    if (!lhCalc.IsNumber && lhCalc.ResolveLength(new(fontPx, rootFontPx, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
                         values["line-height"] = lhPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
                 }
                 catch (FormatException) { }
