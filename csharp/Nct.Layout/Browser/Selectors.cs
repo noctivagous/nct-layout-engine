@@ -374,15 +374,17 @@ public sealed class BrowserSelector
         if(parts[index].Relation is Relation.NextSibling or Relation.Sibling)
         {
             // Sibling combinators walk preceding ELEMENT siblings (text
-            // nodes never count), within the same parent.
-            var parentOfNode=node.Parent;if(parentOfNode is null)return false;
-            var siblings=parentOfNode.Children;int at=-1;
-            for(int j=0;j<siblings.Count;j++)if(siblings[j].Id==node.Id){at=j;break;}
-            if(at<0)return false;
-            for(int j=at-1;j>=0;j--)
+            // nodes never count), within the same parent. The walk reads
+            // the document's cached element-sibling list: the facade
+            // Children array it used before is materialized fresh on
+            // every call (every child wrapped through the registry),
+            // which made sibling-combinator rules cost O(parent child
+            // count) of wrapper lookups per candidate.
+            if(document.ElementSiblingContext(node) is not { } context)return false;
+            for(int j=context.Index-1;j>=0;j--)
             {
-                if(siblings[j].Kind!=BrowserNodeKind.Element)continue;
-                if(MatchCore(document,scope,siblings[j],index-1,out leftmost,interaction))return true;
+                if(document.FindNodeById(context.Siblings[j]) is { } sibling
+                    && MatchCore(document,scope,sibling,index-1,out leftmost,interaction))return true;
                 if(parts[index].Relation==Relation.NextSibling)break;
             }
             return false;
@@ -732,19 +734,11 @@ public sealed class BrowserSelector
     }
 
     /// <summary>1-based position among element siblings, optionally only
-    /// counting siblings with the same element name.</summary>
+    /// counting siblings with the same element name. The document
+    /// computes and caches positions from its tree store (see
+    /// BrowserDocument.SiblingPositionOf): asking per candidate
+    /// through Node.Children re-materialized the parent's whole
+    /// child list on every call.</summary>
     private static (int Index,int Count) SiblingPosition(BrowserDocument.Node node,bool ofType)
-    {
-        var parent=node.Parent;
-        if(parent is null)return(1,1);
-        int index=0,count=0;
-        foreach(var sibling in parent.Children)
-        {
-            if(sibling.Kind!=BrowserNodeKind.Element)continue;
-            if(ofType&&!(string.Equals(sibling.Name,node.Name,StringComparison.Ordinal)&&sibling.Namespace==node.Namespace))continue;
-            count++;
-            if(sibling.Id==node.Id)index=count;
-        }
-        return(index==0?(1,Math.Max(count,1)):(index,count));
-    }
+        =>node.owner.SiblingPositionOf(node,ofType);
 }

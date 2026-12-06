@@ -56,6 +56,123 @@ public sealed class BrowserDocument
     internal void FinishInitialImport(){if(!importing)throw new InvalidOperationException("No initial import in progress.");JournalBaseVersion=Version;JournalBaseStructuralVersion=StructuralVersion;importing=false;}
     private string NewId() => checked(++nextId).ToString(System.Globalization.CultureInfo.InvariantCulture);
     private Node Wrap(string id){if(!wrappers.TryGetValue(id,out var node))wrappers.Add(id,node=new Node(this,id));return node;}
+
+    // Sibling positions for the structural pseudo-classes
+    // (:first-child, :nth-of-type, ...), computed from the tree
+    // store directly: one pass over a parent's children fills the
+    // positions of every element child, and the result is cached
+    // until the tree's structural version moves. Selector matching
+    // asks for a position per candidate element; computing it from
+    // Node.Children instead re-materialized the parent's whole
+    // child list (a wrapper dictionary lookup per child plus a
+    // fresh array) on every single ask, which made the cascade's
+    // matched-set pass scale as elements x siblings -- the WHATWG
+    // HTML spec page (342k elements, a 20,726-child body) held the
+    // pre-script layout checkpoint in the cascade for hundreds of
+    // CPU-seconds (front-info capture diagnosis, 2026-12-06).
+    // Positions depend only on tree structure, so
+    // StructuralVersion is the exact invalidation key: attribute
+    // and text changes cannot move a position.
+    private long siblingPositionVersion=-1;
+    private readonly Dictionary<string,(int Index,int Count,int TypeIndex,int TypeCount)> siblingPositions=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string[]> elementSiblingsByParent=new(StringComparer.Ordinal);
+
+    /// <summary>The 1-based position of a node among its element
+    /// siblings, with the element sibling count -- or, with
+    /// ofType, among its same-name element siblings, with that
+    /// count: the values the structural pseudo-classes test.
+    /// Semantics mirror the per-call computation this replaces: a
+    /// node with no parent is (1, 1), and a node that is not an
+    /// element child of its parent reports index 1 against the
+    /// counted siblings.</summary>
+    internal (int Index,int Count) SiblingPositionOf(Node node,bool ofType)
+    {
+        if(siblingPositionVersion!=StructuralVersion){siblingPositions.Clear();elementSiblingsByParent.Clear();siblingPositionVersion=StructuralVersion;}
+        if(siblingPositions.TryGetValue(node.id,out var cached))return ofType?(cached.TypeIndex,cached.TypeCount):(cached.Index,cached.Count);
+        var entry=Get(node);
+        var parent=entry.Parent;
+        if(parent is null)return(1,1);
+        var (count,typeCounts)=FillSiblingData(parent);
+        if(siblingPositions.TryGetValue(node.id,out var filled))return ofType?(filled.TypeIndex,filled.TypeCount):(filled.Index,filled.Count);
+        var selfCount=ofType?(typeCounts.TryGetValue((entry.Value.Name,entry.Value.Namespace),out var sc)?sc:0):count;
+        return(1,Math.Max(selfCount,1));
+    }
+    /// <summary>One pass over a parent's tree children filling
+    /// the sibling position cache and the element-sibling id list
+    /// for every element child; returns the counts the position
+    /// fallback reads. Reads the tree store's child data directly
+    /// (no facade materialization).</summary>
+    private (int Count,Dictionary<(string? Name,string? Namespace),int> TypeCounts) FillSiblingData(TreeDocument<Data>.Node parent)
+    {
+        int count=0;
+        var typeCounts=new Dictionary<(string? Name,string? Namespace),int>();
+        var elementChildren=new List<(string Id,string? Name,string? Namespace)>();
+        foreach(var child in parent.Children)
+        {
+            var data=child.Value;
+            if(data.Kind!=BrowserNodeKind.Element)continue;
+            count++;
+            var key=(data.Name,data.Namespace);
+            typeCounts[key]=typeCounts.TryGetValue(key,out var tc)?tc+1:1;
+            elementChildren.Add((child.Id,data.Name,data.Namespace));
+        }
+        var runningTypes=new Dictionary<(string? Name,string? Namespace),int>();
+        int index=0;
+        var ids=new string[elementChildren.Count];
+        foreach(var (childId,name,ns) in elementChildren)
+        {
+            index++;
+            var key=(name,ns);
+            var typeIndex=(runningTypes.TryGetValue(key,out var rt)?rt:0)+1;
+            runningTypes[key]=typeIndex;
+            siblingPositions[childId]=(index,count,typeIndex,typeCounts[key]);
+            ids[index-1]=childId;
+        }
+        elementSiblingsByParent[parent.Id]=ids;
+        return (count,typeCounts);
+    }
+
+    /// <summary>The node's element siblings (ids in document
+    /// order) and the node's own 0-based place among them, or null
+    /// when the node has no parent or is not an element child of
+    /// it. Selector matching's sibling combinators walk this list:
+    /// the facade Children array they used before is materialized
+    /// fresh on every call -- every child wrapped through the
+    /// registry -- so an A + B rule cost O(parent child count) of
+    /// wrapper lookups per candidate before testing a single
+    /// sibling (on the WHATWG spec document, whose body has
+    /// 20,726 children, single sibling-combinator rules cost over
+    /// ten seconds of the cascade; front-info capture diagnosis,
+    /// 2026-12-06). Shares the structural-version-keyed fill with
+    /// SiblingPositionOf.</summary>
+    internal (string[] Siblings,int Index)? ElementSiblingContext(Node node)
+    {
+        if(siblingPositionVersion!=StructuralVersion){siblingPositions.Clear();elementSiblingsByParent.Clear();siblingPositionVersion=StructuralVersion;}
+        var entry=Get(node);
+        var parent=entry.Parent;
+        if(parent is null)return null;
+        if(!elementSiblingsByParent.TryGetValue(parent.Id,out var siblings))
+        {
+            FillSiblingData(parent);
+            siblings=elementSiblingsByParent[parent.Id];
+        }
+        if(!siblingPositions.TryGetValue(node.id,out var position))return null;
+        return (siblings,position.Index-1);
+    }
+
+    /// <summary>The node with this internal id, or null when the
+    /// id is not a live node of this document. O(1) through the
+    /// tree store: the alternative -- a Descendants scan per
+    /// lookup -- is what the host's control-metrics provider used
+    /// before, which made box generation on the WHATWG spec
+    /// document (1,207 form controls) pay a full 730k-node walk
+    /// per control (front-info capture diagnosis, 2026-12-06).</summary>
+    public Node? FindNodeById(string id)
+    {
+        if(!tree.TryGet(id,out var entry)||entry is null)return null;
+        return Wrap(id);
+    }
+
     private TreeDocument<Data>.Node Get(Node node)
     {
         ArgumentNullException.ThrowIfNull(node);
