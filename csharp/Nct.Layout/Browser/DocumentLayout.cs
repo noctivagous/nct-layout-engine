@@ -1861,7 +1861,17 @@ public static class DocumentLayout
                 {
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
                     var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
-                    var marginSize = new Size(laid.BorderBox.Width + childMargin.Left + childMargin.Right, laid.BorderBox.Height + childMargin.Top + childMargin.Bottom);
+                    // A float's margin box can go negative when the
+                    // margins outweigh the border box (weather.gov's
+                    // .header-noaa: float:left, width 60px,
+                    // margin-left -636px gives a -576px margin box).
+                    // That is legal CSS and other engines place the
+                    // float; FloatFormatting.Place rightly refuses a
+                    // negative size, so the margin box is clamped to
+                    // zero here -- placement translation below still
+                    // applies the real margins, so the border box
+                    // lands where the negative margin puts it.
+                    var marginSize = new Size(Math.Max(0, laid.BorderBox.Width + childMargin.Left + childMargin.Right), Math.Max(0, laid.BorderBox.Height + childMargin.Top + childMargin.Bottom));
                     var placed = floats.Place(child.Id, side, marginSize, cursor + (prevBottomMargin ?? 0), ClearOf(childStyle));
                     double dx = placed.Bounds.X + childMargin.Left - laid.BorderBox.X + laid.OffsetX;
                     double dy = placed.Bounds.Y + childMargin.Top - laid.BorderBox.Y + laid.OffsetY;
