@@ -842,7 +842,13 @@ public static class DocumentLayout
             var border = Edges(style, "border-width", context);
             double extras = padding.Left + padding.Right + border.Left + border.Right;
             double borderWidth;
-            var specified = Length(style, "width", context) ?? box.Value.ReplacedWidth;
+            // A button with child boxes measures by its content, not
+            // by the host's label-derived metrics: the metrics are
+            // the childless button's size, and a browser sizes a
+            // button around what is actually inside it (an icon and
+            // a label, not the label alone).
+            var specified = Length(style, "width", context)
+                ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
             {
@@ -916,7 +922,10 @@ public static class DocumentLayout
             var border = Edges(style, "border-width", context);
             double extras = padding.Left + padding.Right + border.Left + border.Right;
             double borderWidth;
-            var specified = Length(style, "width", context) ?? box.Value.ReplacedWidth;
+            // The max-content rule for buttons with child boxes
+            // applies here too (see MaxContentOuterCore).
+            var specified = Length(style, "width", context)
+                ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
             {
@@ -1228,6 +1237,96 @@ public static class DocumentLayout
 
         // ----- box layout -----
 
+        // ----- SVG subtree layout -----
+        // The fragments for an <svg>'s geometry boxes: each
+        // element's placed box is its host-evaluated geometry
+        // bounds mapped by the composition of the transforms down
+        // the tree -- the root's viewBox mapping against its used
+        // content box, each element's transform attribute, and a
+        // nested svg's x/y + viewBox against its attribute size.
+        // Containers carry no bounds of their own; their fragment
+        // is the union of their children's placed boxes (and a
+        // container whose subtree places nothing emits nothing).
+        // Nothing here is clipped to the svg's box: geometry may
+        // legitimately overflow it, as a browser reports. The
+        // fragments are hit-test transparent -- hit testing keeps
+        // landing on the svg root, as it did when the subtree was
+        // a leaf.
+        private List<Fragment> LayoutSvgSubtree(TreeDocument<BoxData>.Node svgBox, Rect contentBox)
+        {
+            var spec = svgBox.Value.SvgViewport!;
+            var matrix = SvgViewBoxMatrix(spec, contentBox.Width, contentBox.Height);
+            var fragments = new List<Fragment>();
+            foreach (var child in svgBox.Children)
+                EmitSvgElement(child, matrix, contentBox.X, contentBox.Y, fragments);
+            return fragments;
+        }
+
+        private static AffineTransform SvgViewBoxMatrix(SvgViewportSpec spec, double width, double height)
+        {
+            if (spec.ViewBoxWidth is not { } vbW || spec.ViewBoxHeight is not { } vbH || vbW <= 0 || vbH <= 0
+                || spec.ViewBoxX is not { } vbX || spec.ViewBoxY is not { } vbY)
+                return AffineTransform.Identity;
+            var align = spec.PreserveAlign ?? "xMidYMid";
+            if (align == "none")
+                return new AffineTransform(width / vbW, 0, 0, height / vbH, -vbX * width / vbW, -vbY * height / vbH);
+            double scale = spec.PreserveMeet ? Math.Min(width / vbW, height / vbH) : Math.Max(width / vbW, height / vbH);
+            double alignX = align.Contains("xMax") ? width - vbW * scale : align.Contains("xMid") ? (width - vbW * scale) / 2 : 0;
+            double alignY = align.Contains("YMax") ? height - vbH * scale : align.Contains("YMid") ? (height - vbH * scale) / 2 : 0;
+            return new AffineTransform(1, 0, 0, 1, alignX, alignY)
+                * new AffineTransform(scale, 0, 0, scale, 0, 0)
+                * new AffineTransform(1, 0, 0, 1, -vbX, -vbY);
+        }
+
+        private void EmitSvgElement(TreeDocument<BoxData>.Node box, AffineTransform parentMatrix, double originX, double originY, List<Fragment> fragments)
+        {
+            var data = box.Value;
+            var matrix = data.SvgTransform is { } own ? parentMatrix * own : parentMatrix;
+            AffineTransform childMatrix = matrix;
+            if (data.SvgViewport is { } nested)
+            {
+                // A nested svg establishes its own viewport at its
+                // x/y, sized by its width/height attributes; its
+                // children map through its viewBox against that
+                // size. When an attribute size is absent or a
+                // percentage (the spec default is 100%), the size
+                // is unresolved here and the children map through
+                // the translation alone -- recorded approximation;
+                // the nested svg's own box still unions them.
+                childMatrix = matrix * new AffineTransform(1, 0, 0, 1, nested.X, nested.Y);
+                if (nested.Width is { } nw && nested.Height is { } nh)
+                    childMatrix = childMatrix * SvgViewBoxMatrix(nested, nw, nh);
+            }
+            int insertAt = fragments.Count;
+            Rect? union = null;
+            foreach (var child in box.Children)
+            {
+                int before = fragments.Count;
+                EmitSvgElement(child, childMatrix, originX, originY, fragments);
+                // The child's own fragment is the first it emitted.
+                if (fragments.Count > before)
+                {
+                    var childRect = fragments[before].BorderBox;
+                    union = union is { } u ? UnionRect(u, childRect) : childRect;
+                }
+            }
+            Rect? placed = null;
+            if (data.SvgBounds is { } bounds)
+            {
+                var mapped = VisualTransform.Bounds(bounds, matrix);
+                placed = new Rect(mapped.X + originX, mapped.Y + originY, mapped.Width, mapped.Height);
+            }
+            else if (union is { } u2) placed = u2;
+            if (placed is { } rect)
+                fragments.Insert(insertAt, new Fragment(box.Id, data.SourceNodeId, rect, rect, null, HitTestTransparent: true));
+        }
+
+        private static Rect UnionRect(Rect a, Rect b)
+        {
+            double x = Math.Min(a.X, b.X), y = Math.Min(a.Y, b.Y);
+            return new(x, y, Math.Max(a.X + a.Width, b.X + b.Width) - x, Math.Max(a.Y + a.Height, b.Y + b.Height) - y);
+        }
+
         internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null)
         {
             if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight);
@@ -1266,6 +1365,21 @@ public static class DocumentLayout
             // algorithm (which has already resolved the column widths),
             // not a box width: the cell fills its column.
             if (box.Value.Kind == BoxKind.TableCell && forcedWidth is null) specifiedWidth = null;
+            // A button with child boxes takes its auto width from its
+            // content (the shrink-to-fit formula over the children's
+            // contributions, which Max/MinContentOuter now measure
+            // for buttons), as a browser's button does -- it does not
+            // fill its containing block even at display:block, and
+            // the host's label-derived metrics are not its width when
+            // the page placed more than the label inside. The
+            // childless button keeps the metrics path below.
+            if (specifiedWidth is null && box.Value.Control == ControlKind.Button && box.Children.Count > 0)
+            {
+                double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize) - margin.Left - margin.Right);
+                double usedBorder = new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right), maxBorder)
+                    .FitContent(Math.Max(0, cbWidth - margin.Left - margin.Right));
+                specifiedWidth = borderBoxSizing ? usedBorder : Math.Max(0, usedBorder - padding.Left - padding.Right - border.Left - border.Right);
+            }
             // Replaced elements size from their intrinsic dimensions when CSS
             // gives no width; with only an intrinsic height, the default object
             // width (300) applies, per CSS sizing rules.
@@ -1399,7 +1513,18 @@ public static class DocumentLayout
             IReadOnlyList<LayoutLine> childLines = [];
             double? childBaseline = null;
             double? childFirstBaseline = null;
-            if (box.Value.Kind == BoxKind.Flex)
+            bool svgRoot = box.Value.SvgViewport is not null;
+            bool blockFlowChildren = false;
+            if (svgRoot)
+            {
+                // An <svg>'s children are geometry boxes, not CSS
+                // boxes: no CSS formatting runs inside it (a child
+                // is never positioned, floated or wrapped by CSS).
+                // Their fragments are emitted by LayoutSvgSubtree
+                // once this box's content box is final, below.
+                naturalHeight = 0; childFragments = [];
+            }
+            else if (box.Value.Kind == BoxKind.Flex)
                 (naturalHeight, childFragments) = LayoutFlexChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope, cbHeight, definiteContentHeight);
             else if (box.Value.Kind == BoxKind.Grid)
                 (naturalHeight, childFragments) = LayoutGridChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope, definiteContentHeight);
@@ -1444,9 +1569,12 @@ public static class DocumentLayout
                 childBaseline = restLast ?? (legendLaid.Baseline is { } lb ? borderY + lb : null);
             }
             else
+            {
                 (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight);
+                blockFlowChildren = true;
+            }
 
             var specifiedHeight = specifiedHeightEarly;
             // A table cell's height property is likewise a floor for the
@@ -1481,6 +1609,18 @@ public static class DocumentLayout
                 borderHeight = Math.Max(0, rph); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
             }
             else { contentHeight = replacedHeight ?? naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
+            if (box.Value.Control == ControlKind.Button && specifiedHeight is null && forcedHeight is null)
+            {
+                // A browser grows an auto-height button around its
+                // content; the host metrics (one text line) are the
+                // childless height, not a cap on taller content.
+                double grownBorder = naturalHeight + padding.Top + padding.Bottom + border.Top + border.Bottom;
+                if (grownBorder > borderHeight)
+                {
+                    borderHeight = grownBorder;
+                    contentHeight = Math.Max(0, grownBorder - padding.Top - padding.Bottom - border.Top - border.Bottom);
+                }
+            }
             // min/max-height clamp the used height the way min/max-width
             // clamp the width (min wins over max when they conflict).
             var minHeight = Length(style, "min-height", heightContext);
@@ -1507,10 +1647,30 @@ public static class DocumentLayout
                 if (borderBoxSizing) { borderHeight = Math.Max(borderHeight, floorH); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom); }
                 else { contentHeight = Math.Max(contentHeight, floorH); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             }
+            if (box.Value.Control == ControlKind.Button && blockFlowChildren)
+            {
+                // A browser centres a button's block-flow content
+                // stack vertically in the button's content box when
+                // the two differ in height (a definite height, a
+                // stretched height, the metrics height): the stack
+                // shifts by half the slack -- negative when the
+                // stack overflows, so it then spills both ends.
+                // Flex and grid buttons centre their items through
+                // their own alignment instead.
+                double shift = (contentHeight - naturalHeight) / 2;
+                if (shift != 0)
+                {
+                    childFragments = Translate(childFragments, 0, shift);
+                    childLines = [.. childLines.Select(l => TranslateLine(l, 0, shift))];
+                    if (childBaseline is { } baseTop) childBaseline = baseTop + shift;
+                    if (childFirstBaseline is { } baseFirst) childFirstBaseline = baseFirst + shift;
+                }
+            }
             var borderBox = new Rect(borderX, borderY, borderWidth, borderHeight);
             var contentBox = new Rect(contentX, contentY, contentWidth, contentHeight);
             var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null, PaddingBox: new Rect(borderX + border.Left, borderY + border.Top, contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom)) };
             fragments.AddRange(childFragments);
+            if (svgRoot) fragments.AddRange(LayoutSvgSubtree(box, contentBox));
 
             double offsetX = 0, offsetY = 0;
             if (position == "relative")
@@ -1559,6 +1719,11 @@ public static class DocumentLayout
 
         private bool CollapsesThrough(TreeDocument<BoxData>.Node node, ComputedStyle? style, bool top, double fontSize)
         {
+            // A form control's margins never collapse through it:
+            // its content's margins apply inside the control (a
+            // button's padded, bordered box contains them), as in
+            // a browser.
+            if (node.Value.Control is not null) return false;
             if (node.Value.Kind != BoxKind.Block) return false;
             if (style?.Get("position") is "absolute" or "fixed") return false;
             if (style?.Get("float") is "left" or "right") return false;
@@ -1923,6 +2088,18 @@ public static class DocumentLayout
                 // rather than the tallest item's height.
                 if (!column && resolved.LineCount == 1 && Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, viewportWidth, viewportHeight)) is { } definiteH)
                     lineCross = style?.Get("box-sizing") == "border-box" ? Math.Max(0, definiteH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : definiteH;
+                // A min-height floors the single line's cross size the
+                // same way: the container's used height cannot be
+                // smaller, so stretch and alignment work against the
+                // floored line. (Without this, an auto-height item in
+                // a min-height row kept its natural height -- a
+                // browser stretches it into the row -- and the
+                // container's extra height sat empty below it.)
+                if (!column && resolved.LineCount == 1 && Length(style, "min-height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, viewportWidth, viewportHeight)) is { } minH)
+                {
+                    double minContent = style?.Get("box-sizing") == "border-box" ? Math.Max(0, minH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : minH;
+                    lineCross = Math.Max(lineCross, minContent);
+                }
                 // Baseline alignment (row direction): every item's
                 // first baseline lands on one shared line baseline,
                 // placed at the deepest item baseline measured from the
@@ -1958,7 +2135,16 @@ public static class DocumentLayout
                     {
                         double stretchedSize = Math.Max(0, lineCross - crossMarginStart - crossMarginEnd);
                         var stretchEntry = entries.Single(e => e.Id == placement.Id);
-                        if (stretchEntry.Node is not null && Math.Abs(stretchedSize - crossSize) > 0.01)
+                        // A run entry holding exactly one element (an
+                        // inline-level flex item -- a <button> is the
+                        // common case) stretches by relayout like a
+                        // block item; the run's synthetic id matches
+                        // no fragment, so without this the fallback
+                        // below silently leaves it unstretched. A
+                        // multi-node run (bare text and friends)
+                        // keeps the fallback.
+                        var itemNode = stretchEntry.Node ?? (stretchEntry.Run is { Count: 1 } singleRun && singleRun[0].Value.Text is null ? singleRun[0] : null);
+                        if (itemNode is not null && Math.Abs(stretchedSize - crossSize) > 0.01)
                         {
                             // Lay the item out AT its stretched cross
                             // size. Resizing only the item's own
@@ -1972,8 +2158,8 @@ public static class DocumentLayout
                             // the stretched #guide-content: fragment
                             // 800, child 0, Chrome 744).
                             var relaid = column
-                                ? LayoutBox(stretchEntry.Node, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, forcedWidth: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight)
-                                : LayoutBox(stretchEntry.Node, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, forcedHeight: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight);
+                                ? LayoutBox(itemNode, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, forcedWidth: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight)
+                                : LayoutBox(itemNode, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, forcedHeight: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight);
                             effBorder = relaid.BorderBox;
                             effFragments = relaid.Fragments;
                             effOffsetX = relaid.OffsetX; effOffsetY = relaid.OffsetY;

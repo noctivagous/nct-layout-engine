@@ -192,7 +192,7 @@ public sealed class CssStylesheet
         // and each kind carries its own padding, border width and
         // box-sizing. The host's control metrics are calibrated to
         // compose with exactly these values.
-        sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial");
+        sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; text-align: center");
         sheet.Add("input", "background-color: #ffffff; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 2px; font-size: 13.3333px; font-family: Arial");
         sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676; padding: 2px; font-size: 13.3333px; font-family: monospace");
         sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676; box-sizing: border-box; font-size: 13.3333px; font-family: Arial");

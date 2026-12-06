@@ -7,7 +7,36 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null);
+
+/// <summary>An &lt;svg&gt; element's viewport data, carried on its box:
+/// the parsed viewBox (null fields when the attribute is absent or
+/// malformed), the preserveAspectRatio alignment (null = the
+/// xMidYMid default) and whether it is meet (true) or slice, and --
+/// for a nested svg -- its x/y position and width/height attributes
+/// in its parent's coordinate space (null sizes when the attributes
+/// are absent or percentages, which this slice does not resolve).
+/// The root svg's own x/y/sizes are unused: layout maps its subtree
+/// through the viewBox against the root's used content box.</summary>
+public sealed record SvgViewportSpec(double? ViewBoxX, double? ViewBoxY, double? ViewBoxWidth, double? ViewBoxHeight, string? PreserveAlign, bool PreserveMeet, double X, double Y, double? Width, double? Height);
+
+/// <summary>Host-supplied geometry for SVG-internal elements: the
+/// element's own geometry bounds in its local coordinate space (the
+/// space its parent maps through the element's transform attribute;
+/// the element's own transform is NOT applied, descendants' bounds
+/// are NOT included -- containers union their children's boxes in
+/// layout), or null when the element has no geometry the host
+/// evaluates (text, unknown leaves). The engine never parses path
+/// data or shape geometry; the host's paint layer already evaluates
+/// the subtree to paint it, so it answers here too -- the same
+/// division of labour as images and controls. For a &lt;use&gt;, the
+/// bounds are the referenced element's bounds in the use's parent
+/// space (the x/y translation applied), as the host's geometry
+/// service computes them.</summary>
+public interface ISvgGeometryProvider
+{
+    Rect? GetLocalBounds(BrowserDocument document, BrowserDocument.Node node, IReadOnlyDictionary<string, ComputedStyle> styles);
+}
 
 /// <summary>The form-control families the control host contract covers.
 /// The list grows by family; every kind travels the one host path —
@@ -88,7 +117,7 @@ public static class BoxGeneration
         };
     }
 
-    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null, IReadOnlyDictionary<string, ComputedStyle>? pseudoStyles = null)
+    public static GeneratedBoxes Generate(BrowserDocument document, IReadOnlyDictionary<string, ComputedStyle> styles, IImageInfoProvider? images = null, IControlInfoProvider? controls = null, IReadOnlyDictionary<string, ComputedStyle>? pseudoStyles = null, ISvgGeometryProvider? svgGeometry = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(styles);
         var tree = new TreeDocument<BoxData>();
@@ -189,6 +218,161 @@ public static class BoxGeneration
         ControlKind? ClassifyControl(BrowserDocument.Node source) =>
             controls is null ? null : ClassifyControlNode(source);
 
+        // ----- SVG subtree boxes -----
+        // The children of an <svg> are not CSS boxes: an element's
+        // box is its geometry bounds, evaluated by the host's
+        // geometry provider (the paint layer owns path data and
+        // shapes; the engine never parses them). Containers (g, a,
+        // switch, nested svg, unknown elements with element
+        // children) carry no bounds of their own -- layout unions
+        // their children's placed boxes, which is the box a
+        // browser reports for them. The transform attribute and
+        // the viewBox data ride on the box; composing them is
+        // layout's work, since the viewBox mapping needs the root
+        // svg's used size. Elements the provider does not evaluate
+        // and non-rendered subtrees (defs and the other
+        // never-rendered SVG containers, display:none) make no box.
+        static List<double> ParseSvgNumbers(string source)
+        {
+            var numbers = new List<double>();
+            var i = 0;
+            while (i < source.Length)
+            {
+                var c = source[i];
+                if (char.IsWhiteSpace(c) || c == ',') { i++; continue; }
+                var start = i;
+                if (c == '+' || c == '-') i++;
+                var seenDot = false;
+                while (i < source.Length)
+                {
+                    var d = source[i];
+                    if (char.IsDigit(d)) { i++; continue; }
+                    if (d == '.' && !seenDot) { seenDot = true; i++; continue; }
+                    if ((d == 'e' || d == 'E') && i > start) { i++; if (i < source.Length && (source[i] == '+' || source[i] == '-')) i++; continue; }
+                    break;
+                }
+                if (i == start) { i++; continue; }
+                if (double.TryParse(source.AsSpan(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+                    numbers.Add(value);
+            }
+            return numbers;
+        }
+
+        SvgViewportSpec SvgViewportOf(BrowserDocument.Node node)
+        {
+            double? vbX = null, vbY = null, vbW = null, vbH = null;
+            if (node.GetAttribute("viewBox") is { } vb)
+            {
+                var nums = ParseSvgNumbers(vb);
+                if (nums.Count == 4) { vbX = nums[0]; vbY = nums[1]; vbW = nums[2]; vbH = nums[3]; }
+            }
+            string? align = null; bool meet = true;
+            if (node.GetAttribute("preserveAspectRatio") is { } par)
+            {
+                var parts = par.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                int i = parts.Length > 0 && parts[0] == "defer" ? 1 : 0;
+                if (parts.Length > i) align = parts[i];
+                if (parts.Length > i + 1) meet = parts[i + 1] != "slice";
+            }
+            double Coord(string attribute) => node.GetAttribute(attribute) is { } raw
+                && double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
+            double? Size(string attribute) => node.GetAttribute(attribute) is { } raw
+                && double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v >= 0 ? v : null;
+            return new(vbX, vbY, vbW, vbH, align, meet, Coord("x"), Coord("y"), Size("width"), Size("height"));
+        }
+
+        // The transform attribute as an affine matrix: the list
+        // composes outermost-first (translate(5,6) scale(2) scales
+        // in the translated space), each function post-multiplied
+        // onto the accumulated matrix. A malformed list leaves the
+        // element untransformed, with a diagnostic -- the same
+        // recovery the painter's parser makes.
+        AffineTransform? ParseSvgTransform(BrowserDocument.Node node)
+        {
+            var raw = node.GetAttribute("transform");
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            try
+            {
+                var result = AffineTransform.Identity;
+                var i = 0;
+                while (i < raw.Length)
+                {
+                    while (i < raw.Length && (char.IsWhiteSpace(raw[i]) || raw[i] == ',')) i++;
+                    if (i >= raw.Length) break;
+                    var start = i;
+                    while (i < raw.Length && char.IsLetter(raw[i])) i++;
+                    var fn = raw[start..i];
+                    while (i < raw.Length && char.IsWhiteSpace(raw[i])) i++;
+                    if (i >= raw.Length || raw[i] != '(') throw new FormatException("expected (");
+                    var close = raw.IndexOf(')', i);
+                    if (close < 0) throw new FormatException("expected )");
+                    var args = ParseSvgNumbers(raw[(i + 1)..close]);
+                    i = close + 1;
+                    var radians = (args.Count > 0 ? args[0] : 0) * Math.PI / 180;
+                    var step = fn switch
+                    {
+                        "matrix" when args.Count == 6 => new AffineTransform(args[0], args[1], args[2], args[3], args[4], args[5]),
+                        "translate" when args.Count is 1 or 2 => new AffineTransform(1, 0, 0, 1, args[0], args.Count > 1 ? args[1] : 0),
+                        "scale" when args.Count is 1 or 2 => new AffineTransform(args[0], 0, 0, args.Count > 1 ? args[1] : args[0], 0, 0),
+                        "rotate" when args.Count == 1 => new AffineTransform(Math.Cos(radians), Math.Sin(radians), -Math.Sin(radians), Math.Cos(radians), 0, 0),
+                        "rotate" when args.Count == 3 => new AffineTransform(1, 0, 0, 1, args[1], args[2])
+                            * new AffineTransform(Math.Cos(radians), Math.Sin(radians), -Math.Sin(radians), Math.Cos(radians), 0, 0)
+                            * new AffineTransform(1, 0, 0, 1, -args[1], -args[2]),
+                        "skewX" when args.Count == 1 => new AffineTransform(1, 0, Math.Tan(radians), 1, 0, 0),
+                        "skewY" when args.Count == 1 => new AffineTransform(1, Math.Tan(radians), 0, 1, 0, 0),
+                        _ => throw new FormatException($"unsupported transform function {fn}"),
+                    };
+                    result = result * step;
+                }
+                return result;
+            }
+            catch (FormatException)
+            {
+                diagnostics.Add($"transform on <{node.Name}> could not be parsed; the element is laid out untransformed.");
+                return null;
+            }
+        }
+
+        TreeDocument<BoxData>.Node? BuildSvgElement(BrowserDocument.Node node)
+        {
+            var name = node.Name?.ToLowerInvariant() ?? "";
+            // Never-rendered SVG containers and their subtrees make
+            // no boxes (a browser reports no geometry for them; a
+            // <use> still resolves its target through the provider).
+            if (name is "defs" or "title" or "desc" or "metadata" or "style" or "script"
+                or "clippath" or "mask" or "pattern" or "marker" or "symbol" or "filter") return null;
+            if (DisplayOf(node) == "none") return null;
+            bool container = name is "g" or "a" or "switch" or "svg"
+                || node.Children.Any(c => c.Kind == BrowserNodeKind.Element);
+            var childBoxes = new List<TreeDocument<BoxData>.Node>();
+            if (container)
+            {
+                foreach (var child in node.Children)
+                {
+                    if (child.Kind != BrowserNodeKind.Element) continue;
+                    if (BuildSvgElement(child) is { } childBox) childBoxes.Add(childBox);
+                }
+            }
+            Rect? bounds = null;
+            if (childBoxes.Count == 0)
+            {
+                // A leaf (or a container whose subtree evaluated to
+                // nothing): the provider's own bounds decide. A
+                // container WITH child boxes takes the union in
+                // layout instead -- the provider's union would
+                // duplicate it.
+                bounds = svgGeometry!.GetLocalBounds(document, node, styles);
+                if (bounds is null) return null;
+            }
+            var svgBox = tree.Add(NewId(), new(node.Id, BoxKind.Inline,
+                SvgBounds: bounds,
+                SvgTransform: ParseSvgTransform(node),
+                SvgViewport: name == "svg" ? SvgViewportOf(node) : null));
+            all.Add(svgBox);
+            foreach (var childBox in childBoxes) tree.Move(childBox, svgBox);
+            return svgBox;
+        }
+
         // A ::before/::after generated box: created when the pseudo's
         // computed style carries a content value other than none /
         // normal and its display is not none. The box (and its text)
@@ -269,8 +453,10 @@ public static class BoxGeneration
             {
                 // An inline <svg> is a replaced element sized by its width and
                 // height attributes (300x150 default object size when neither
-                // is given). Its subtree is vector content, not layout boxes:
-                // it is not walked (painting it is the SVG slice's work).
+                // is given). Its subtree is vector content: it generates
+                // geometry boxes through the host's geometry provider when
+                // one is supplied (see BuildSvgElement), never CSS boxes;
+                // painting it remains the SVG slice's work.
                 if (display == "inline") kind = BoxKind.InlineBlock;
                 if (source.GetAttribute("width") is { } sw && double.TryParse(sw, out var swv) && swv > 0) replacedWidth = swv;
                 if (source.GetAttribute("height") is { } sh && double.TryParse(sh, out var shv) && shv > 0) replacedHeight = shv;
@@ -310,8 +496,13 @@ public static class BoxGeneration
             }
             // Form controls: classified by tag + type, sized by the host
             // through the control contract, laid out as replaced boxes.
-            // Their content (a button's label) makes no child boxes — the
-            // host paints it from the DOM, as with <svg>.
+            // Their content makes no child boxes -- except a button's:
+            // in a browser a <button>'s children are real flow content
+            // (they generate boxes, are hit-tested, wrap, and size the
+            // button), so the child walk below runs for buttons, layout
+            // sizes a button with child boxes by that content, and the
+            // host paints the button's chrome only, not its label. The
+            // host metrics remain the size of the CHILDLESS button.
             var control = ClassifyControl(source);
             double? controlBaseline = null;
             if (control is { } controlKind)
@@ -320,7 +511,7 @@ public static class BoxGeneration
                 if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
                 { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
             }
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null));
             all.Add(box);
             var children = EffectiveChildren(source);
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
@@ -348,7 +539,20 @@ public static class BoxGeneration
                 }
                 return false;
             }
-            if (!replacedLeaf && control is null)
+            if (isSvg && svgGeometry is not null)
+            {
+                // The svg subtree generates geometry boxes (see
+                // BuildSvgElement), not CSS boxes; without a
+                // geometry provider the subtree stays a leaf, as
+                // before -- the engine does not evaluate SVG
+                // geometry itself.
+                foreach (var child in EffectiveChildren(source))
+                {
+                    if (child.Kind != BrowserNodeKind.Element) continue;
+                    if (BuildSvgElement(child) is { } svgChildBox) tree.Move(svgChildBox, box);
+                }
+            }
+            else if (!replacedLeaf && (control is null || control == ControlKind.Button))
             {
                 BuildPseudo(source, box, "before");
                 // A fieldset's first legend element child straddles its

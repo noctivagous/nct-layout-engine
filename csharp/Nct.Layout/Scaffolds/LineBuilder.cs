@@ -64,7 +64,7 @@ public static class LineBuilder
                 // full, as before.
                 bool pureHang=f.Size.Width>0&&f.TrailingHang>=f.Size.Width;
                 double discount=f.TrailingHang+(pureHang?trailingRun:0);
-                if(members.Count>0&&!f.NoBreakBefore&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft))break;
+                if(members.Count>0&&!f.NoBreakBefore&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft)+0.01)break;
                 left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;edgeHeight=nextEdge;members.Add(f);index++;
                 trailingRun=f.TrailingHang+(pureHang?trailingRun:0);
                 if(f.BreakAfter)break;

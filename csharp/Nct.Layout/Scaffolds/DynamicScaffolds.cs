@@ -27,8 +27,17 @@ public class FlowScaffold(string name,double gutter=0,double rowGap=0,string ali
     {
         ClearGenerated();if(crossAlign is not ("top" or "baseline"))throw new ArgumentException("crossAlign must be top or baseline");
         for(int i=0;i<Math.Min(baselines?.Count??0,sizes.Count);i++)if(baselines![i] is double b&&(!double.IsFinite(b)||b<0||b>sizes[i].Height))throw new ArgumentException("Invalid baseline");
+        // The fit test below carries a 0.01px tolerance: a row whose
+        // width ties the parent's to within rounding still fits. Sizes
+        // are measured twice on independent paths (intrinsic sizing,
+        // then line layout) and a shrink-to-fit parent's width derives
+        // from the first measurement -- without the tolerance, a
+        // last-ulp difference between the two (an extras round-trip
+        // through border-box arithmetic is enough) wraps an exactly
+        // fitting row. Browsers quantize layout to 1/64px, which
+        // absorbs the same class of difference.
         var rows=new List<List<int>>();var row=new List<int>();double width=0;
-        for(var i=0;i<sizes.Count;i++){bool glued=noBreakBefore is not null&&i<noBreakBefore.Count&&noBreakBefore[i];if(row.Count>0&&!glued&&(width+Gutter+sizes[i].Width>parent.Width||breakAfter is not null&&i>0&&breakAfter[i-1])){rows.Add(row);row=[];width=0;}width+=(row.Count>0?Gutter:0)+sizes[i].Width;row.Add(i);}if(row.Count>0)rows.Add(row);
+        for(var i=0;i<sizes.Count;i++){bool glued=noBreakBefore is not null&&i<noBreakBefore.Count&&noBreakBefore[i];if(row.Count>0&&!glued&&(width+Gutter+sizes[i].Width>parent.Width+0.01||breakAfter is not null&&i>0&&breakAfter[i-1])){rows.Add(row);row=[];width=0;}width+=(row.Count>0?Gutter:0)+sizes[i].Width;row.Add(i);}if(row.Count>0)rows.Add(row);
         var boxes=new List<GuidelineBox>();double y=0;
         for(var ri=0;ri<rows.Count;ri++){var members=rows[ri];double rowWidth=members.Sum(i=>sizes[i].Width)+Gutter*(members.Count-1),ascent=0,descent=0,height=0;
             foreach(var i in members){bool edge=aligns is not null&&i<aligns.Count&&aligns[i]!=LineAlign.Baseline;if(edge){height=Math.Max(height,sizes[i].Height);continue;}var baseline=baselines!=null&&i<baselines.Count?baselines[i]??sizes[i].Height/2:sizes[i].Height/2;ascent=Math.Max(ascent,baseline);descent=Math.Max(descent,sizes[i].Height-baseline);if(crossAlign!="baseline")height=Math.Max(height,sizes[i].Height);}if(crossAlign=="baseline")height=Math.Max(ascent+descent,height);
