@@ -133,13 +133,30 @@ public static class BoxGeneration
         // blocks as usual), recursively — CSS splits such an inline box
         // around its block children; a block container stacks them to the
         // same geometry and keeps one box for the element.
+        // Whether a child forces an inline parent to blockify (the
+        // CSS inline-splitting rule): only a BLOCK-LEVEL child does.
+        // The Flex/Grid kinds conflate the outer display types --
+        // flex and grid are block-level, but inline-flex and
+        // inline-grid are inline-level atomic boxes; keying the test
+        // on the kind alone blockified every inline element wrapping
+        // an inline-flex child (kevlar's yt-icon inside ytd-logo),
+        // stacking its content as block boxes and reporting the
+        // wrapper's block box where a browser keeps the inline in
+        // the line and reports its own font box.
+        bool ChildIsBlockLevel(BrowserDocument.Node child)
+        {
+            var ck = EffectiveKind(child);
+            if (ck is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup) return true;
+            if (!IsBlockLevel(ck)) return false;
+            return DisplayOf(child) is not ("inline-flex" or "inline-grid");
+        }
         var effectiveKinds = new Dictionary<string, BoxKind>(StringComparer.Ordinal);
         BoxKind EffectiveKind(BrowserDocument.Node node)
         {
             if (effectiveKinds.TryGetValue(node.Id, out var cached)) return cached;
             var k = KindFor(DisplayOf(node), node.Name ?? "?");
             effectiveKinds[node.Id] = k;
-            if (k == BoxKind.Inline && EffectiveChildren(node).Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && (IsBlockLevel(EffectiveKind(c)) || EffectiveKind(c) is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup)))
+            if (k == BoxKind.Inline && EffectiveChildren(node).Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && ChildIsBlockLevel(c)))
                 k = BoxKind.Block;
             effectiveKinds[node.Id] = k;
             return k;

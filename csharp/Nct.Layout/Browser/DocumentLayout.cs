@@ -109,7 +109,7 @@ public static class DocumentLayout
         var profile = LayoutProfile.Enabled ? new ProfileRun() : null;
         var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight), Profile = profile };
         var scope = new Engine.PositionedScope();
-        var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null);
+        var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null, cbHeight: viewportHeight);
         var fragments = laid.Fragments;
         var lines = laid.Lines;
         if (laid.OffsetX != 0 || laid.OffsetY != 0)
@@ -117,7 +117,17 @@ public static class DocumentLayout
             fragments = Engine.Translate(fragments, laid.OffsetX, laid.OffsetY);
             lines = [.. lines.Select(l => Engine.TranslateLine(l, laid.OffsetX, laid.OffsetY))];
         }
-        var initial = new Rect(0, 0, viewportWidth, laid.BorderBox.Y + laid.BorderBox.Height);
+        // The initial containing block is the VIEWPORT (CSS 2.1
+        // 10.1): fixed and root-anchored absolute boxes resolve
+        // their insets and percentage heights against it. It was
+        // sized by the root's laid-out content height, so every
+        // ICB-anchored construct (an app shell's fixed drawer
+        // with top/bottom -120px, an absolute inset-0 overlay,
+        // min-height:100% on the root app element) resolved
+        // against the document's content height -- near zero on
+        // an app-shell page whose content is out of flow --
+        // instead of the viewport.
+        var initial = new Rect(0, 0, viewportWidth, viewportHeight);
         var (positionedFragments, positionedLines) = engine.ResolvePositioned(scope, initial, initial: true);
         fragments = [.. fragments, .. positionedFragments];
         lines = [.. lines, .. positionedLines];
@@ -1203,7 +1213,7 @@ public static class DocumentLayout
                     forcedWidth = Math.Max(0, containingBlock.Width - l - r - margin.Left - margin.Right);
                 if (top is { } t && bottom is { } b && Length(style, "height", ctxH) is null)
                     forcedHeight = Math.Max(0, containingBlock.Height - t - b - margin.Top - margin.Bottom);
-                var laid = LayoutBox(pending.Node, 0, 0, containingBlock.Width, pending.ParentFontSize, scope, null, forcedWidth, forcedHeight);
+                var laid = LayoutBox(pending.Node, 0, 0, containingBlock.Width, pending.ParentFontSize, scope, null, forcedWidth, forcedHeight, cbHeight: containingBlock.Height);
                 var placed = PositionedFormatting.Layout(containingBlock,
                     [new(pending.Node.Id, laid.BorderBox.Width, laid.BorderBox.Height, left, right, top, bottom)]).Boxes[pending.Node.Id];
                 double finalX = left is null && right is null ? pending.StaticX : placed.X + margin.Left;
@@ -1218,15 +1228,15 @@ public static class DocumentLayout
 
         // ----- box layout -----
 
-        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false)
+        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null)
         {
-            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse);
+            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight);
             Profile.EnterBox(box);
-            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse); }
+            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight); }
             finally { Profile.ExitBox(); }
         }
 
-        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false)
+        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -1343,14 +1353,56 @@ public static class DocumentLayout
             bool positioned = position is not null and not "static";
             var childScope = positioned ? new PositionedScope() : scope;
 
+            // Percentage heights resolve against the containing
+            // block's height: this box's own height / min-height /
+            // max-height against cbHeight (threaded from the
+            // parent; the viewport height at the root, the
+            // containing block's height for positioned boxes), and
+            // CHILDREN's percentages against this box's content
+            // height when that height is definite. A definite
+            // content height is knowable before the children are
+            // laid out exactly when it comes from the height
+            // property (resolved against cbHeight) or a forced
+            // height (positioned / flex / grid resolution); an
+            // auto height leaves children's percentages
+            // indefinite, so they fall back to auto (CSS 2.1
+            // 10.5). Until this threading existed every percentage
+            // height in block layout resolved against a null base
+            // and was treated as auto.
+            var heightContext = Ctx(fontSize, effectiveFace, cbHeight, viewportWidth, viewportHeight);
+            var specifiedHeightEarly = forcedHeight ?? Length(style, "height", heightContext);
+            double? definiteContentHeight = null;
+            if (specifiedHeightEarly is { } earlyH)
+            {
+                double earlyContent, earlyBorder;
+                if (forcedHeight is not null || borderBoxSizing) { earlyBorder = Math.Max(0, earlyH); earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom); }
+                else { earlyContent = Math.Max(0, earlyH); earlyBorder = earlyContent + padding.Top + padding.Bottom + border.Top + border.Bottom; }
+                var earlyMin = Length(style, "min-height", heightContext);
+                var earlyMax = Length(style, "max-height", heightContext);
+                if (borderBoxSizing)
+                {
+                    if (earlyMax is { } emx) earlyBorder = Math.Min(earlyBorder, emx);
+                    if (earlyMin is { } emn) earlyBorder = Math.Max(earlyBorder, emn);
+                    earlyBorder = Math.Max(0, earlyBorder);
+                    earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom);
+                }
+                else
+                {
+                    if (earlyMax is { } emx) earlyContent = Math.Min(earlyContent, emx);
+                    if (earlyMin is { } emn) earlyContent = Math.Max(earlyContent, emn);
+                    earlyContent = Math.Max(0, earlyContent);
+                }
+                definiteContentHeight = earlyContent;
+            }
+
             double naturalHeight; List<Fragment> childFragments;
             IReadOnlyList<LayoutLine> childLines = [];
             double? childBaseline = null;
             double? childFirstBaseline = null;
             if (box.Value.Kind == BoxKind.Flex)
-                (naturalHeight, childFragments) = LayoutFlexChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
+                (naturalHeight, childFragments) = LayoutFlexChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope, cbHeight, definiteContentHeight);
             else if (box.Value.Kind == BoxKind.Grid)
-                (naturalHeight, childFragments) = LayoutGridChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope);
+                (naturalHeight, childFragments) = LayoutGridChildren(box, style, contentX, contentY, contentWidth, fontSize, childScope, definiteContentHeight);
             else if (box.Value.Kind == BoxKind.Table)
             {
                 double tableUsedWidth;
@@ -1379,12 +1431,12 @@ public static class DocumentLayout
                 var legendCtx = Ctx(legendFont, FaceOf(legendStyle, effectiveFace), contentWidth, viewportWidth, viewportHeight);
                 var legendMargin = Edges(legendStyle, "margin", legendCtx);
                 double legendBorderWidth = Math.Clamp(MaxContentOuter(legendBox, fontSize) - legendMargin.Left - legendMargin.Right, 0, contentWidth);
-                var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak);
+                var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak, cbHeight: definiteContentHeight);
                 double legendHeight = legendLaid.BorderBox.Height;
                 var (restHeight, restFragments, restLines, restLast, restFirst) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     false,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize),
-                    skipChild: legendBox);
+                    skipChild: legendBox, childCbHeight: definiteContentHeight);
                 naturalHeight = restHeight + legendHeight - border.Top;
                 childFragments = [.. legendLaid.Fragments, .. restFragments];
                 childLines = [.. legendLaid.Lines, .. restLines];
@@ -1394,9 +1446,9 @@ public static class DocumentLayout
             else
                 (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
-                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize));
+                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight);
 
-            var specifiedHeight = forcedHeight ?? Length(style, "height", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight));
+            var specifiedHeight = specifiedHeightEarly;
             // A table cell's height property is likewise a floor for the
             // row, not an exact box height.
             double? cellHeightFloor = null;
@@ -1431,8 +1483,8 @@ public static class DocumentLayout
             else { contentHeight = replacedHeight ?? naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             // min/max-height clamp the used height the way min/max-width
             // clamp the width (min wins over max when they conflict).
-            var minHeight = Length(style, "min-height", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight));
-            var maxHeight = Length(style, "max-height", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight));
+            var minHeight = Length(style, "min-height", heightContext);
+            var maxHeight = Length(style, "max-height", heightContext);
             if (minHeight is not null || maxHeight is not null)
             {
                 if (borderBoxSizing)
@@ -1464,7 +1516,7 @@ public static class DocumentLayout
             if (position == "relative")
             {
                 offsetX = Length(style, "left", widthContext) ?? -(Length(style, "right", widthContext) ?? 0);
-                offsetY = Length(style, "top", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight)) ?? -(Length(style, "bottom", Ctx(fontSize, effectiveFace, null, viewportWidth, viewportHeight)) ?? 0);
+                offsetY = Length(style, "top", heightContext) ?? -(Length(style, "bottom", heightContext) ?? 0);
             }
             // The box's own baseline (for inline-block alignment): its
             // last in-flow line box's baseline, taken before positioned
@@ -1560,7 +1612,17 @@ public static class DocumentLayout
             return own;
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null)
+        // An inline-level atomic box whose kind conflates the
+        // outer display types: inline-flex / inline-grid generate
+        // Flex / Grid kinds but are inline-level -- they join
+        // inline runs and are placed by the run's atomic path,
+        // never stacked as block boxes (the BoxGeneration
+        // blockification fixup now agrees: see ChildIsBlockLevel).
+        private bool IsInlineLevelAtomic(TreeDocument<BoxData>.Node node) =>
+            node.Value.Kind is BoxKind.Flex or BoxKind.Grid
+            && StyleOf(node)?.Get("display") is "inline-flex" or "inline-grid";
+
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null)
         {
             var floats = ambientFloats ?? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000));
             var fragments = new List<Fragment>();
@@ -1597,7 +1659,7 @@ public static class DocumentLayout
                 if (element && childStyle?.Get("float") is "left" or "right")
                 {
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
-                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak);
+                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
                     var marginSize = new Size(laid.BorderBox.Width + childMargin.Left + childMargin.Right, laid.BorderBox.Height + childMargin.Top + childMargin.Bottom);
                     var placed = floats.Place(child.Id, side, marginSize, cursor + (prevBottomMargin ?? 0), ClearOf(childStyle));
                     double dx = placed.Bounds.X + childMargin.Left - laid.BorderBox.X + laid.OffsetX;
@@ -1624,7 +1686,7 @@ public static class DocumentLayout
                     // was placed, so it adds nothing inside.
                     double effTop = EffectiveTopMargin(child, contentWidth, fontSize);
                     double finalY = cursor + (!topChainSpent ? 0 : Gap(effTop));
-                    var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak);
+                    var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
                     // A table narrower than its container centres under
                     // text-align: center (the HTML centring quirk every
                     // browser applies to tables); other block boxes do
@@ -1675,14 +1737,14 @@ public static class DocumentLayout
                 while (i < children.Count)
                 {
                     var candidate = children[i];
-                    if (candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock)) break;
+                    if (candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
                     var candidateStyle = StyleOf(candidate);
                     if (candidate.Value.Text is null && (IsPositionedOutOfFlow(candidateStyle) || candidateStyle?.Get("float") is "left" or "right")) break;
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
                 topChainSpent = true;
-                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak);
+                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 if (rawLines.Count > 0) lastBaseline = rawLines[^1].Baseline;
@@ -1697,7 +1759,7 @@ public static class DocumentLayout
 
         // ----- flex -----
 
-        private (double Height, List<Fragment> Fragments) LayoutFlexChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
+        private (double Height, List<Fragment> Fragments) LayoutFlexChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, double? containerCbHeight = null, double? definiteContentHeight = null)
         {
             var direction = style?.Get("flex-direction") ?? "row";
             bool column = direction.StartsWith("column", StringComparison.Ordinal);
@@ -1733,7 +1795,7 @@ public static class DocumentLayout
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break")).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
@@ -1756,16 +1818,27 @@ public static class DocumentLayout
                 }
                 if (basisLength is { } b) hypothetical = b;
                 else if (!column && Length(itemStyle, "width", itemContext) is { } w) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? w : w + Edges(itemStyle, "padding", itemContext).Left + Edges(itemStyle, "padding", itemContext).Right + Edges(itemStyle, "border-width", itemContext).Left + Edges(itemStyle, "border-width", itemContext).Right;
-                else if (column && Length(itemStyle, "height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) is { } h) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? h : h + Edges(itemStyle, "padding", itemContext).Top + Edges(itemStyle, "padding", itemContext).Bottom + Edges(itemStyle, "border-width", itemContext).Top + Edges(itemStyle, "border-width", itemContext).Bottom;
+                else if (column && Length(itemStyle, "height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) is { } h) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? h : h + Edges(itemStyle, "padding", itemContext).Top + Edges(itemStyle, "padding", itemContext).Bottom + Edges(itemStyle, "border-width", itemContext).Top + Edges(itemStyle, "border-width", itemContext).Bottom;
                 else if (!column) hypothetical = MaxContentOuter(node, fontSize) - m.Left - m.Right;
-                else hypothetical = LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null, suppressCollapse: true).BorderBox.Height;
-                double minMain = (column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext)) ?? 0;
-                double maxMain = (column ? Length(itemStyle, "max-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
+                else hypothetical = LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight).BorderBox.Height;
+                double minMain = (column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext)) ?? 0;
+                double maxMain = (column ? Length(itemStyle, "max-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
                 flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right));
             }
 
+            // The column container's main size: its height property
+            // when it has one; when the height came from OUTSIDE the
+            // property -- a forced height (an inset-stretched
+            // positioned box, a flex item's resolved size, a
+            // stretched cross size) -- the property read finds
+            // nothing and the container would size to content,
+            // leaving flex-grow items at their hypothetical size
+            // (kevlar's #guide-inner-content, flex:1 in a stretched
+            // column-flex #guide-content, measured 0 against
+            // Chrome's 744). The caller's definite content height
+            // is exactly that forced size, already resolved.
             double containerMain = column
-                ? Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), null, contentWidth, 0)) ?? double.PositiveInfinity
+                ? Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, contentWidth, 0)) ?? definiteContentHeight ?? double.PositiveInfinity
                 : contentWidth;
             var resolved = FlexFormatting.ResolveMain(flexItems, containerMain, wrap, mainGap, justify);
 
@@ -1782,7 +1855,7 @@ public static class DocumentLayout
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
-                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
+                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         // The raw lines include wordless ones (a line
                         // holding only an inline-block or a control);
@@ -1794,10 +1867,10 @@ public static class DocumentLayout
                     else
                     {
                         var itemLayout = column
-                            ? LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, suppressCollapse: true)
-                            : LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, suppressCollapse: true);
+                            ? LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, suppressCollapse: true, cbHeight: definiteContentHeight)
+                            : LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, suppressCollapse: true, cbHeight: definiteContentHeight);
                         var itemStyle = StyleOf(entry.Node!);
-                        bool crossAuto = column ? Length(itemStyle, "width", widthContext) is null : Length(itemStyle, "height", Ctx(fontSize, FaceOf(itemStyle, FontFace.Default), null, contentWidth, 0)) is null;
+                        bool crossAuto = column ? Length(itemStyle, "width", widthContext) is null : Length(itemStyle, "height", Ctx(fontSize, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) is null;
                         // A flex item's baseline is its FIRST line's
                         // baseline (flexbox baseline alignment uses the
                         // first baseline set, unlike inline-blocks, which
@@ -1812,7 +1885,7 @@ public static class DocumentLayout
                 // sizes its line to the container's content height, so
                 // align-items positions items within the full height
                 // rather than the tallest item's height.
-                if (!column && resolved.LineCount == 1 && Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight)) is { } definiteH)
+                if (!column && resolved.LineCount == 1 && Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, viewportWidth, viewportHeight)) is { } definiteH)
                     lineCross = style?.Get("box-sizing") == "border-box" ? Math.Max(0, definiteH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : definiteH;
                 // Baseline alignment (row direction): every item's
                 // first baseline lands on one shared line baseline,
@@ -1841,10 +1914,40 @@ public static class DocumentLayout
                     };
                     double finalMain = (column ? contentY : contentX) + placement.MainOffset;
                     double finalCross = (column ? contentX : contentY) + lineStart + alignOffset + crossMarginStart;
-                    double dx = (column ? finalCross : finalMain) - border.X + offsetX;
-                    double dy = (column ? finalMain : finalCross) - border.Y + offsetY;
-                    var translated = Translate(itemFragments, dx, dy);
+                    var effBorder = border;
+                    var effFragments = itemFragments;
+                    double effOffsetX = offsetX, effOffsetY = offsetY;
+                    bool relaidStretch = false;
                     if (align == "stretch" && crossAuto)
+                    {
+                        double stretchedSize = Math.Max(0, lineCross - crossMarginStart - crossMarginEnd);
+                        var stretchEntry = entries.Single(e => e.Id == placement.Id);
+                        if (stretchEntry.Node is not null && Math.Abs(stretchedSize - crossSize) > 0.01)
+                        {
+                            // Lay the item out AT its stretched cross
+                            // size. Resizing only the item's own
+                            // fragment afterwards (the path below, kept
+                            // for run items) leaves its subtree sized
+                            // for the natural cross size: a stretched
+                            // column-flex item's flex-grow children
+                            // measured 0 inside a fragment that
+                            // reported the full stretched height
+                            // (kevlar's #guide-inner-content inside
+                            // the stretched #guide-content: fragment
+                            // 800, child 0, Chrome 744).
+                            var relaid = column
+                                ? LayoutBox(stretchEntry.Node, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, forcedWidth: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight)
+                                : LayoutBox(stretchEntry.Node, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, forcedHeight: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight);
+                            effBorder = relaid.BorderBox;
+                            effFragments = relaid.Fragments;
+                            effOffsetX = relaid.OffsetX; effOffsetY = relaid.OffsetY;
+                            relaidStretch = true;
+                        }
+                    }
+                    double dx = (column ? finalCross : finalMain) - effBorder.X + effOffsetX;
+                    double dy = (column ? finalMain : finalCross) - effBorder.Y + effOffsetY;
+                    var translated = Translate(effFragments, dx, dy);
+                    if (align == "stretch" && crossAuto && !relaidStretch)
                     {
                         int own = translated.FindIndex(f => f.BoxId == placement.Id);
                         if (own >= 0)
@@ -1867,7 +1970,7 @@ public static class DocumentLayout
 
         // ----- grid -----
 
-        private (double Height, List<Fragment> Fragments) LayoutGridChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
+        private (double Height, List<Fragment> Fragments) LayoutGridChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, double? definiteContentHeight = null)
         {
             var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             var (rowGap, columnGap) = Gaps(style, widthContext);
@@ -1912,13 +2015,13 @@ public static class DocumentLayout
                 var entry = entries[index];
                 if (entry.Run is not null)
                 {
-                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"));
+                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
                 else
                 {
-                    var itemLayout = LayoutBox(entry.Node!, 0, 0, trackWidths[col], fontSize, scope, null, suppressCollapse: true);
+                    var itemLayout = LayoutBox(entry.Node!, 0, 0, trackWidths[col], fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight);
                     var itemStyle = StyleOf(entry.Node!);
                     var m = Edges(itemStyle, "margin", Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), trackWidths[col], trackWidths[col], 0));
                     laid.Add((index, itemLayout.BorderBox, itemLayout.Fragments, m.Top, m.Left, itemLayout.OffsetX, itemLayout.OffsetY));
@@ -1939,7 +2042,7 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null)
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null)
         {
             var inlineFragments = new List<InlineFragment>();
             var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
@@ -2369,7 +2472,7 @@ public static class DocumentLayout
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
-                if (node.Value.Kind == BoxKind.InlineBlock)
+                if (node.Value.Kind == BoxKind.InlineBlock || IsInlineLevelAtomic(node))
                 {
                     lastSegmentOpen = false;
                     // An inline-block's margins are part of its line-box
@@ -2377,7 +2480,7 @@ public static class DocumentLayout
                     // box, and the border box sits inside it offset by
                     // the top/left margins.
                     var ibMargin = Edges(nodeStyle, "margin", Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight));
-                    var ibLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null);
+                    var ibLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null, cbHeight: cbHeight);
                     // The item's baseline is the inline-block's own
                     // baseline — the baseline of its last in-flow line
                     // box — when it has one; only a box with no line

@@ -143,7 +143,13 @@ public sealed class CssStylesheet
             var value = declaration[(colon + 1)..].Trim();
             bool important = false;
             if (value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) { important = true; value = value[..^"!important".Length].Trim(); }
-            if (property.Length == 0 || value.Length == 0) { diagnostic?.Invoke($"declaration dropped: '{CssStylesheetParser.FirstLine(declaration)}'"); continue; }
+            // A custom property may carry an EMPTY value: "--x:;" defines
+            // --x as the empty token stream (CSS Variables: an empty value
+            // is a valid custom-property value). Dropping it made
+            // var(--x, fallback) take the fallback where a browser
+            // substitutes the empty value and the referencing declaration
+            // goes invalid at computed-value time instead.
+            if (property.Length == 0 || (value.Length == 0 && !property.StartsWith("--", StringComparison.Ordinal))) { diagnostic?.Invoke($"declaration dropped: '{CssStylesheetParser.FirstLine(declaration)}'"); continue; }
             result.Add(new(property, value, important));
         }
         return result.ToArray();
@@ -160,6 +166,16 @@ public sealed class CssStylesheet
         // modelled — see the dialog notes in the architecture doc.)
         sheet.Add("dialog:not([open])", "display: none");
         sheet.Add("datalist", "display: none");
+        // The hidden attribute's UA mapping (HTML rendering):
+        // an element with the attribute generates no rendering
+        // unless an author display value overrides it -- the
+        // cascade's origin order gives exactly that (this rule
+        // is UA-origin, so a normal author display wins, and
+        // an author [hidden] rule -- kevlar carries one with
+        // !important -- wins over both). Without the rule,
+        // attribute-hidden elements with no author display of
+        // their own (the common case) rendered.
+        sheet.Add("[hidden]", "display: none");
         sheet.Add("body", "margin: 8px");
         // Fieldset chrome, measured against Chrome for Testing: a 2px
         // groove border, 2px inline margins, em-based padding (0.35em
