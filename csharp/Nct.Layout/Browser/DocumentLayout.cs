@@ -1578,17 +1578,11 @@ public static class DocumentLayout
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), basisWidth, viewportWidth, viewportHeight);
             double own = Edges(style, "margin", context).Top;
             if (!CollapsesThrough(node, style, true, fontSize)) return own;
-            foreach (var child in node.Children)
-            {
-                var childStyle = StyleOf(child);
-                if (child.Value.Text is null && IsPositionedOutOfFlow(childStyle)) continue;
-                if (child.Value.Text is null && childStyle?.Get("float") is "left" or "right") continue;
-                if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) return own;
-                var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
-                double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-                return BlockFormatting.CollapseMargins([own, EffectiveTopMargin(child, childBasis, fontSize)]);
-            }
-            return own;
+            var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
+            double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
+            return ChainMargin(node, childBasis, fontSize, top: true) is { } chained
+                ? BlockFormatting.CollapseMargins([own, chained])
+                : own;
         }
 
         private double EffectiveBottomMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize)
@@ -1598,18 +1592,60 @@ public static class DocumentLayout
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), basisWidth, viewportWidth, viewportHeight);
             double own = Edges(style, "margin", context).Bottom;
             if (!CollapsesThrough(node, style, false, fontSize)) return own;
-            for (int i = node.Children.Count - 1; i >= 0; i--)
+            var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
+            double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
+            return ChainMargin(node, childBasis, fontSize, top: false) is { } chained
+                ? BlockFormatting.CollapseMargins([own, chained])
+                : own;
+        }
+
+        // The margin at the end of the first (top) or last
+        // (bottom) in-flow child chain, or null when the chain
+        // reaches no block-level box. Out-of-flow and floated
+        // children are skipped, and anonymous boxes are looked
+        // through: box generation wraps inline-level children in
+        // anonymous block boxes, and a wrapper whose only content
+        // is out-of-flow must not terminate the chain -- kevlar's
+        // position:fixed, display:inline-block mini-guide sits in
+        // such a wrapper ahead of the page-manager inside #content,
+        // and the chain died at the wrapper, so the page-manager's
+        // margin-top (56px, correctly computed by the cascade)
+        // applied nowhere and the whole app stack sat 56px high.
+        // A wrapper that DOES hold in-flow inline content still
+        // ends the chain: a line box separates the margins.
+        private double? ChainMargin(TreeDocument<BoxData>.Node node, double childBasis, double fontSize, bool top)
+        {
+            for (int k = 0; k < node.Children.Count; k++)
             {
-                var child = node.Children[i];
+                var child = node.Children[top ? k : node.Children.Count - 1 - k];
                 var childStyle = StyleOf(child);
                 if (child.Value.Text is null && IsPositionedOutOfFlow(childStyle)) continue;
                 if (child.Value.Text is null && childStyle?.Get("float") is "left" or "right") continue;
-                if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) return own;
-                var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
-                double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-                return BlockFormatting.CollapseMargins([own, EffectiveBottomMargin(child, childBasis, fontSize)]);
+                if (child.Value.Anonymous)
+                {
+                    if (ChainMargin(child, childBasis, fontSize, top) is { } inner) return inner;
+                    if (HasInFlowContent(child)) return null;
+                    continue;
+                }
+                if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) return null;
+                return top
+                    ? EffectiveTopMargin(child, childBasis, fontSize)
+                    : EffectiveBottomMargin(child, childBasis, fontSize);
             }
-            return own;
+            return null;
+        }
+
+        private bool HasInFlowContent(TreeDocument<BoxData>.Node node)
+        {
+            foreach (var child in node.Children)
+            {
+                var childStyle = StyleOf(child);
+                if (child.Value.Text is null && IsPositionedOutOfFlow(childStyle)) continue;
+                if (child.Value.Text is null && childStyle?.Get("float") is "left" or "right") continue;
+                if (child.Value.Anonymous && !HasInFlowContent(child)) continue;
+                return true;
+            }
+            return false;
         }
 
         // An inline-level atomic box whose kind conflates the

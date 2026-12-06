@@ -731,7 +731,19 @@ public static class Cascade
                 if (!ownCustoms.TryGetValue(name, out var raw))
                     return customs.TryGetValue(name, out var inheritedOnly) ? inheritedOnly : null;
                 if (!visiting.Add(name)) return null; // reference cycle
-                var substituted = SubstituteVars(raw, n => ResolveCustom(n, visiting));
+                // A custom property whose value is a CSS-wide keyword
+                // is invalid at computed-value time (the keyword is
+                // the one token stream a custom property may not
+                // carry): it behaves as unset, which for a custom
+                // property means it inherits.
+                var trimmed = raw.Trim();
+                var substituted = trimmed.Equals("inherit", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals("initial", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals("unset", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals("revert", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals("revert-layer", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : SubstituteVars(raw, n => ResolveCustom(n, visiting));
                 visiting.Remove(name);
                 var resolved = substituted ?? (customs.TryGetValue(name, out var inh) ? inh : null);
                 if (resolved is not null) resolvedCustoms[name] = resolved;
@@ -816,6 +828,70 @@ public static class Cascade
                     foreach (var (p, v) in expansion)
                         if (p == longhand) { values[longhand] = v; break; }
                 }
+            }
+            // CSS-wide keywords (CSS Cascading 5: a winning value of
+            // inherit / initial / unset / revert applies to EVERY
+            // property, not just the inherited set): inherit takes
+            // the parent's computed value, initial the property's
+            // initial value, unset whichever of the two the
+            // property's own inheritance prescribes. Resolution
+            // belongs here, at computed-value time -- after var()
+            // substitution, which may itself produce a keyword --
+            // so no downstream consumer (box generation, layout,
+            // paint, the style API) ever sees the keyword. Before
+            // this pass an unresolved display:inherit reached box
+            // generation, whose display table has no keyword
+            // entry: kevlar's stamped icon svg (component CSS sets
+            // display:inherit on it) silently lost its box and
+            // vanished from layout while its wrapper span and div
+            // boxed normally. revert / revert-layer need the
+            // pre-cascade origin stack, which winner resolution
+            // has already collapsed; they take the unset path
+            // (recorded approximation).
+            static bool IsWideKeyword(string value, out string keyword)
+            {
+                keyword = value.Trim().ToLowerInvariant();
+                return keyword is "inherit" or "initial" or "unset" or "revert" or "revert-layer";
+            }
+            void ApplyWideKeyword(string property, string keyword)
+            {
+                bool takeParent = keyword == "inherit"
+                    || (keyword != "initial" && InheritedProperties.Contains(property));
+                string? resolved = null;
+                if (takeParent && parentStyle is not null) resolved = parentStyle.Get(property);
+                if (resolved is null && initialValues is not null
+                    && initialValues.TryGetValue(property, out var initial)) resolved = initial;
+                if (resolved is null) values.Remove(property);
+                else values[property] = resolved;
+            }
+            // A shorthand whose whole value is a wide keyword
+            // applies the keyword to each of its longhands.
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding" })
+            {
+                if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
+                var longhands = shorthand switch
+                {
+                    "background" => new[] { "background-color", "background-image" },
+                    "border" => new[] { "border-width", "border-style", "border-color" },
+                    "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
+                    "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
+                    _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
+                };
+                values.Remove(shorthand);
+                foreach (var longhand in longhands)
+                {
+                    // Offer-time expansion may already have carried
+                    // the keyword into the longhand (the main pass
+                    // below resolves it); a longhand with its own
+                    // stronger winner keeps that winner.
+                    if (values.TryGetValue(longhand, out var current) && !IsWideKeyword(current, out _)) continue;
+                    ApplyWideKeyword(longhand, shorthandKeyword);
+                }
+            }
+            foreach (var property in values.Keys.ToArray())
+            {
+                if (property.StartsWith("--", StringComparison.Ordinal)) continue;
+                if (IsWideKeyword(values[property], out var keyword)) ApplyWideKeyword(property, keyword);
             }
             // line-height is the one property whose computed value is
             // not its declared value: a length or percentage computes
