@@ -70,15 +70,71 @@ public static class CssSupports
     };
 
     /// <summary>The display values box generation maps to real box
-    /// kinds (plus none). Anything else (flow-root, subgrid, ...)
-    /// is approximated or ignored by box generation, so it does not
-    /// count as supported.</summary>
+    /// kinds (plus none). Anything else (run-in, subgrid, ...) is
+    /// not implemented: the cascade drops such a declaration (see
+    /// IsImplementedDisplayValue), so it does not count as
+    /// supported here either.</summary>
     private static readonly HashSet<string> DisplayValues = new(StringComparer.Ordinal)
     {
         "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "none",
         "table", "table-row", "table-cell", "table-row-group", "table-header-group", "table-footer-group",
-        "table-column", "table-column-group", "table-caption", "list-item", "contents",
+        "table-column", "table-column-group", "table-caption", "list-item", "contents", "flow-root",
     };
+
+    /// <summary>Normalizes a display value to the single-keyword
+    /// form the rest of the engine consumes: the CSS Display 3
+    /// two-value syntax (an outside keyword, an inside keyword,
+    /// optionally list-item) maps to its legacy equivalent -- block
+    /// flow-root is flow-root, inline flow-root is inline-block,
+    /// block flex is flex, and so on. A single keyword passes
+    /// through; anything unrecognized is returned trimmed and
+    /// lower-cased but otherwise unchanged.</summary>
+    public static string NormalizeDisplayValue(string value)
+    {
+        var text = (value ?? "").Trim().ToLowerInvariant();
+        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return text;
+        bool listItem = parts[^1] == "list-item";
+        if (listItem) parts = parts[..^1];
+        if (parts.Length == 1) return listItem ? "list-item" : parts[0];
+        if (parts.Length != 2) return text;
+        var mapped = (parts[0], parts[1]) switch
+        {
+            ("block", "flow") => "block",
+            ("inline", "flow") => "inline",
+            ("block", "flow-root") => "flow-root",
+            ("inline", "flow-root") => "inline-block",
+            ("block", "flex") => "flex",
+            ("inline", "flex") => "inline-flex",
+            ("block", "grid") => "grid",
+            ("inline", "grid") => "inline-grid",
+            ("block", "table") => "table",
+            ("inline", "table") => "inline-table",
+            _ => text,
+        };
+        return listItem && mapped == "block" ? "list-item" : mapped;
+    }
+
+    /// <summary>Whether a display value is one box generation
+    /// implements, judged after two-value normalization. CSS-wide
+    /// keywords pass (the cascade resolves them at computed-value
+    /// time), and a value still carrying var() passes (it can only
+    /// be judged after substitution; the cascade's resolution
+    /// pass applies this same test then). Any other unimplemented
+    /// value (run-in, -webkit-box, an unknown keyword) makes the
+    /// declaration invalid, so the cascade drops it and the next
+    /// declaration in the cascade -- typically the UA sheet's --
+    /// stands: the CSS error-handling rule, and what a browser
+    /// does with a display value it does not support.</summary>
+    public static bool IsImplementedDisplayValue(string value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return false;
+        if (text.Contains("var(", StringComparison.OrdinalIgnoreCase)) return true;
+        var normalized = NormalizeDisplayValue(text);
+        return normalized is "inherit" or "initial" or "unset" or "revert" or "revert-layer"
+            || DisplayValues.Contains(normalized);
+    }
 
     /// <summary>The position values layout implements. sticky is
     /// parsed as a value but never positioned, so it is not

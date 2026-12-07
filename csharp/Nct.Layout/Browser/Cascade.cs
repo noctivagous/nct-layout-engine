@@ -523,6 +523,27 @@ public static class Cascade
             int sequence = 0;
             void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order, string? layer = null)
             {
+                // A display declaration whose value box generation
+                // does not implement is invalid and is never
+                // offered: the next declaration in the cascade
+                // (typically the UA sheet's) decides the element's
+                // display, exactly as a browser drops a display
+                // value it does not support. Before this filter the
+                // value reached box generation, whose kind table
+                // defaulted every unrecognized value to an inline
+                // box -- an h2 with display:flow-root (valid CSS,
+                // set on every MediaWiki heading) silently laid out
+                // as an inline box and lost its block geometry,
+                // line-height included (simple-first geometry
+                // stage, cluster K2, Wikipedia, 2026-12-06). The
+                // stored value is the normalized single-keyword
+                // form, so downstream consumers never see the
+                // two-value syntax either.
+                if (property == "display")
+                {
+                    if (!CssSupports.IsImplementedDisplayValue(value)) return;
+                    value = CssSupports.NormalizeDisplayValue(value);
+                }
                 var seq = sequence++;
                 var layerKey = LayerKeyOf(tier, layer);
                 (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
@@ -780,6 +801,21 @@ public static class Cascade
                     var substituted = SubstituteVars(value, name => customs.TryGetValue(name, out var cv) ? cv : null);
                     if (substituted is null) continue;
                     value = substituted;
+                }
+                if (property == "display")
+                {
+                    // A var() that resolved to a display value box
+                    // generation does not implement is invalid at
+                    // computed-value time, like a failed
+                    // substitution above: the property is unset.
+                    // The UA origin's declaration has already lost
+                    // the winner competition at this point, so this
+                    // path (only reachable through var()) lands on
+                    // the initial value where the offer-time filter
+                    // would have kept the UA value -- a recorded
+                    // approximation.
+                    if (!CssSupports.IsImplementedDisplayValue(value)) continue;
+                    value = CssSupports.NormalizeDisplayValue(value);
                 }
                 values[property] = value;
             }
