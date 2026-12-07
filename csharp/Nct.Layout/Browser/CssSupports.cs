@@ -82,23 +82,63 @@ public static class CssSupports
     };
 
     /// <summary>Normalizes a display value to the single-keyword
-    /// form the rest of the engine consumes: the CSS Display 3
-    /// two-value syntax (an outside keyword, an inside keyword,
-    /// optionally list-item) maps to its legacy equivalent -- block
-    /// flow-root is flow-root, inline flow-root is inline-block,
-    /// block flex is flex, and so on. A single keyword passes
-    /// through; anything unrecognized is returned trimmed and
-    /// lower-cased but otherwise unchanged.</summary>
+    /// form the rest of the engine consumes, VALIDATING the
+    /// multi-keyword grammar (section 201; the earlier version
+    /// dropped parts it did not recognize, turning
+    /// "flex list-item" and "none list-item" into a plain
+    /// "list-item"). The CSS Display grammar, as Chrome accepts
+    /// it (probed value by value): a list-item form is a SET --
+    /// exactly one list-item, at most one outside (block /
+    /// inline), at most one inside (flow / flow-root), in any
+    /// order -- and every valid list-item form maps to the
+    /// engine's one list-item kind (Chrome computes inline and
+    /// flow-root list items to two-value forms; box generation
+    /// has no separate kind for them). A two-keyword form is
+    /// one outside (block / inline) and one inside (flow /
+    /// flow-root / flex / grid / table / ruby), in either order,
+    /// mapping to its legacy equivalent -- block flow-root is
+    /// flow-root, inline flow-root is inline-block, block flex
+    /// is flex, and so on. Anything else -- a display-box or
+    /// internal keyword in a combination (none list-item,
+    /// block table-cell), two outsides or two insides
+    /// (inline block, block flow flow), a legacy keyword in a
+    /// combination (inline-grid block), a list-item with a
+    /// non-flow inside (flex list-item) -- is INVALID grammar:
+    /// the value is returned unchanged, so
+    /// IsImplementedDisplayValue rejects it and the cascade
+    /// drops the declaration as an invalid value (the section
+    /// 174 rule). A single keyword passes through; its validity
+    /// is the implemented-set test's business, not this one's.</summary>
     public static string NormalizeDisplayValue(string value)
     {
         var text = (value ?? "").Trim().ToLowerInvariant();
-        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var parts = text.Split(new[] { ' ', '\t', '\n', '\r', '\f' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return text;
-        bool listItem = parts[^1] == "list-item";
-        if (listItem) parts = parts[..^1];
-        if (parts.Length == 1) return listItem ? "list-item" : parts[0];
+        if (parts.Contains("list-item"))
+        {
+            int outside = 0, inside = 0, items = 0;
+            foreach (var part in parts)
+            {
+                switch (part)
+                {
+                    case "list-item": items++; break;
+                    case "block" or "inline": outside++; break;
+                    case "flow" or "flow-root": inside++; break;
+                    default: return text;
+                }
+            }
+            return items == 1 && outside <= 1 && inside <= 1 ? "list-item" : text;
+        }
         if (parts.Length != 2) return text;
-        var mapped = (parts[0], parts[1]) switch
+        string? outsideKw = null, insideKw = null;
+        foreach (var part in parts)
+        {
+            if (part is "block" or "inline") { if (outsideKw is not null) return text; outsideKw = part; }
+            else if (part is "flow" or "flow-root" or "flex" or "grid" or "table" or "ruby") { if (insideKw is not null) return text; insideKw = part; }
+            else return text;
+        }
+        if (outsideKw is null || insideKw is null) return text;
+        return (outsideKw, insideKw) switch
         {
             ("block", "flow") => "block",
             ("inline", "flow") => "inline",
@@ -110,9 +150,10 @@ public static class CssSupports
             ("inline", "grid") => "inline-grid",
             ("block", "table") => "table",
             ("inline", "table") => "inline-table",
+            ("block", "ruby") => "block ruby",
+            ("inline", "ruby") => "ruby",
             _ => text,
         };
-        return listItem && mapped == "block" ? "list-item" : mapped;
     }
 
     /// <summary>Whether a display value is one box generation
