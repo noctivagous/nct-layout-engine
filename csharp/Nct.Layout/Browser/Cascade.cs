@@ -294,6 +294,17 @@ public sealed class CssStylesheet
         sheet.Add("h6", "font-size: 0.67em; margin: 2.33em 0; font-weight: bold");
         sheet.Add("ul", "margin: 1em 0; padding-left: 40px");
         sheet.Add("ol", "margin: 1em 0; padding-left: 40px");
+        // A list nested inside another list carries no block margins
+        // of its own (the UA rule Chrome ships: nested lists have no
+        // top/bottom margins). Without it each nesting level adds its
+        // own 1em above and below the nested list, and the items after
+        // it are displaced by two margin quanta per nested item (the
+        // SQLite sidebar's nested ULs: +64 over two items, section
+        // 206). The descendant combinator is Chrome's: the rule also
+        // reaches a list nested through an intermediate box (a div
+        // inside an li). Author rules still win -- this is UA origin.
+        foreach (var nested in new[] { "ul ul", "ul ol", "ol ul", "ol ol" })
+            sheet.Add(nested, "margin-top: 0; margin-bottom: 0");
         sheet.Add("blockquote", "margin: 1em 40px");
         sheet.Add("figure", "margin: 1em 40px");
         sheet.Add("pre", "margin: 1em 0");
