@@ -43,8 +43,8 @@ public static class CssStylesheetParser
     /// splice into this sheet at the import's position. A null
     /// return (unfetchable, cyclic, refused) splices nothing
     /// and leaves a diagnostic on this sheet.</summary>
-    public static CssStylesheet Parse(string css, Uri? baseUri, Func<CssImportRule, CssStylesheet?>? importResolver) =>
-        ParseCore(css, baseUri, null, null, null, importResolver);
+    public static CssStylesheet Parse(string css, Uri? baseUri, Func<CssImportRule, CssStylesheet?>? importResolver, string? sheetKey = null) =>
+        ParseCore(css, baseUri, null, null, null, importResolver, sheetKey);
 
     /// <summary>Parses the text of a sheet pulled in by an
     /// @import: the import's layer / supports / media conditions
@@ -52,13 +52,13 @@ public static class CssStylesheetParser
     /// sheet produces carries them (its own nested blocks
     /// AND-combine on top), and the layer the import names is
     /// registered first in the sheet's layer order.</summary>
-    public static CssStylesheet ParseImported(string css, Uri? baseUri, CssImportRule import, Func<CssImportRule, CssStylesheet?>? importResolver) =>
-        ParseCore(css, baseUri, import.Media, import.Layer, import.Supports, importResolver);
+    public static CssStylesheet ParseImported(string css, Uri? baseUri, CssImportRule import, Func<CssImportRule, CssStylesheet?>? importResolver, string? sheetKey = null) =>
+        ParseCore(css, baseUri, import.Media, import.Layer, import.Supports, importResolver, sheetKey);
 
-    private static CssStylesheet ParseCore(string css, Uri? baseUri, CssMediaCondition? media, string? layer, CssSupportsCondition? supports, Func<CssImportRule, CssStylesheet?>? importResolver)
+    private static CssStylesheet ParseCore(string css, Uri? baseUri, CssMediaCondition? media, string? layer, CssSupportsCondition? supports, Func<CssImportRule, CssStylesheet?>? importResolver, string? sheetKey = null)
     {
         ArgumentNullException.ThrowIfNull(css);
-        var sheet = new CssStylesheet { BaseUri = baseUri };
+        var sheet = new CssStylesheet { BaseUri = baseUri, AnonymousLayerKey = sheetKey ?? "" };
         if (layer is not null) sheet.RegisterLayer(layer);
         var text = StripComments(css, sheet);
         ParseRuleList(text, sheet, media, layer, supports, topLevel: true, importResolver);

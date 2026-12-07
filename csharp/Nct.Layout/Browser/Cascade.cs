@@ -156,7 +156,20 @@ public sealed class CssStylesheet
     /// the parser composes it into the layer path and registers
     /// the path. Control characters cannot appear in an author
     /// layer name, so collisions are impossible.</summary>
-    internal string NextAnonymousLayerName() => "\u0001anon-" + anonymousLayers++;
+    /// <summary>The host-assigned identity of this sheet's
+    /// occurrence (section 198), stamped by the parser from the
+    /// parse's sheet key: anonymous-layer names minted in this
+    /// sheet carry it, so two sheets in one cascade never mint
+    /// the same anonymous-layer name, while the probe and
+    /// expansion parses of one sheet (the same key) mint the
+    /// same names. Empty for sheets parsed without a key (built
+    /// sheets, engine-level parses), whose names keep the
+    /// historical per-sheet form.</summary>
+    internal string AnonymousLayerKey { get; set; } = "";
+
+    internal string NextAnonymousLayerName() => AnonymousLayerKey.Length == 0
+        ? "\u0001anon-" + anonymousLayers++
+        : "\u0001anon-" + AnonymousLayerKey + "-" + anonymousLayers++;
     /// <summary>The @font-face rules declared in this sheet, in order.</summary>
     public IReadOnlyList<CssFontFaceRule> FontFaces => fontFaces.AsReadOnly();
     /// <summary>The @import rules declared in this sheet's valid
