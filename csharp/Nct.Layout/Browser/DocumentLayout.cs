@@ -1956,9 +1956,46 @@ public static class DocumentLayout
             node.Value.Kind is BoxKind.Flex or BoxKind.Grid
             && StyleOf(node)?.Get("display") is "inline-flex" or "inline-grid";
 
+        /// <summary>Whether a box establishes a block formatting
+        /// context for float scoping: it is floated or positioned
+        /// out of flow itself, is a flow-root, or has a non-visible
+        /// overflow. Such a box's floats are scoped to it, and it
+        /// contains them.</summary>
+        private bool EstablishesBfc(TreeDocument<BoxData>.Node node)
+        {
+            var style = StyleOf(node);
+            if (style is null) return false;
+            if (IsPositionedOutOfFlow(style)) return true;
+            if (style.Get("float") is "left" or "right") return true;
+            if (style.Get("display") == "flow-root") return true;
+            return style.Get("overflow") is "hidden" or "auto" or "scroll"
+                || style.Get("overflow-x") is "hidden" or "auto" or "scroll"
+                || style.Get("overflow-y") is "hidden" or "auto" or "scroll";
+        }
+
+        /// <summary>Whether an in-flow child narrows beside floats
+        /// instead of sliding under them: block boxes that establish
+        /// a formatting context (above), and flex / grid containers,
+        /// which always establish one. Tables are excluded: their
+        /// float interaction is the table model's own question.</summary>
+        private bool NarrowsBesideFloats(TreeDocument<BoxData>.Node node)
+        {
+            if (node.Value.Kind == BoxKind.Table) return false;
+            if (node.Value.Kind is BoxKind.Flex or BoxKind.Grid) return true;
+            return EstablishesBfc(node);
+        }
+
         private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null)
         {
-            var floats = ambientFloats ?? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000));
+            // A box that establishes a block formatting context
+            // scopes its floats to itself: they neither narrow nor
+            // are cleared by boxes outside it. Other boxes share
+            // the ambient context, so their floats interact with
+            // their ancestors' and siblings' content as CSS
+            // requires (a float escaping a plain block narrows the
+            // line boxes of what follows the block).
+            bool ownContext = EstablishesBfc(box);
+            var floats = ambientFloats is null || ownContext ? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000)) : ambientFloats;
             var fragments = new List<Fragment>();
             var lines = new List<LayoutLine>();
             double? lastBaseline = null;
@@ -2005,7 +2042,12 @@ public static class DocumentLayout
                     // applies the real margins, so the border box
                     // lands where the negative margin puts it.
                     var marginSize = new Size(Math.Max(0, laid.BorderBox.Width + childMargin.Left + childMargin.Right), Math.Max(0, laid.BorderBox.Height + childMargin.Top + childMargin.Bottom));
-                    var placed = floats.Place(child.Id, side, marginSize, cursor + (prevBottomMargin ?? 0), ClearOf(childStyle));
+                    // Placement is against the float's containing
+                    // block -- this box's content box -- not the
+                    // shared context's own bounds: a right float in
+                    // a narrower or offset container aligns to the
+                    // container's right edge, not the root's.
+                    var placed = floats.Place(child.Id, side, marginSize, cursor + (prevBottomMargin ?? 0), new Rect(contentX, contentY, contentWidth, 1_000_000), ClearOf(childStyle));
                     double dx = placed.Bounds.X + childMargin.Left - laid.BorderBox.X + laid.OffsetX;
                     double dy = placed.Bounds.Y + childMargin.Top - laid.BorderBox.Y + laid.OffsetY;
                     fragments.AddRange(Translate(laid.Fragments, dx, dy));
@@ -2030,7 +2072,57 @@ public static class DocumentLayout
                     // was placed, so it adds nothing inside.
                     double effTop = EffectiveTopMargin(child, contentWidth, fontSize);
                     double finalY = cursor + (!topChainSpent ? 0 : Gap(effTop));
-                    var laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                    BoxLayout laid;
+                    if (NarrowsBesideFloats(child) && floats.Floats.Count > 0)
+                    {
+                        // A formatting-context box beside floats
+                        // narrows to the float-free interval instead
+                        // of sliding under them; a definite-width
+                        // box that cannot fit in the interval drops
+                        // below the floats instead. The probe layout
+                        // at the full containing width settles the
+                        // definite size (percentages keep resolving
+                        // against the real containing block); the
+                        // auto-width case re-lays into the interval
+                        // while the height the interval depends on
+                        // keeps changing.
+                        double childTop = finalY;
+                        var cbRect = new Rect(contentX, contentY, contentWidth, 1_000_000);
+                        var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                        laid = probe;
+                        if (Length(childStyle, "width", childContext) is not null || childStyle?.Get("width") is "fit-content" or "min-content" or "max-content")
+                        {
+                            double marginBoxWidth = probe.BorderBox.Width + childMargin.Left + childMargin.Right;
+                            for (int pass = 0; pass < 6; pass++)
+                            {
+                                var interval = floats.AvailableIn(childTop, Math.Max(probe.BorderBox.Height, 1), cbRect);
+                                if (marginBoxWidth <= interval.Width + 0.01) { laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight); break; }
+                                var bottoms = floats.Floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < childTop + Math.Max(probe.BorderBox.Height, 1) && f.Bounds.Y + f.Bounds.Height > childTop).Select(f => f.Bounds.Y + f.Bounds.Height).ToArray();
+                                if (bottoms.Length == 0) break;
+                                childTop = bottoms.Min();
+                                probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                                laid = probe;
+                            }
+                        }
+                        else
+                        {
+                            double guessHeight = probe.BorderBox.Height;
+                            for (int pass = 0; pass < 3; pass++)
+                            {
+                                var interval = floats.AvailableIn(childTop, Math.Max(guessHeight, 1), cbRect);
+                                if (interval.Left <= contentX + 0.01 && interval.Right >= contentX + contentWidth - 0.01) break;
+                                var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                                laid = attempt;
+                                if (Math.Abs(attempt.BorderBox.Height - guessHeight) < 0.01) break;
+                                guessHeight = attempt.BorderBox.Height;
+                            }
+                        }
+                        finalY = childTop;
+                    }
+                    else
+                    {
+                        laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                    }
                     // A table narrower than its container centres under
                     // text-align: center (the HTML centring quirk every
                     // browser applies to tables); other block boxes do
@@ -2098,6 +2190,10 @@ public static class DocumentLayout
                 placedAny = true;
             }
             double height = cursor - contentY + (collapseBottom ? 0 : (prevBottomMargin ?? 0));
+            // A block formatting context contains its floats: its
+            // height extends to the lowest float bottom inside it.
+            if (ownContext && floats.Floats.Count > 0)
+                height = Math.Max(height, floats.Floats.Max(f => f.Bounds.Y + f.Bounds.Height) - contentY);
             return (height, fragments, lines, lastBaseline, firstBaseline);
         }
 

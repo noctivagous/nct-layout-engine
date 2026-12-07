@@ -93,13 +93,26 @@ public sealed class FloatFormatting
     }
 
     public PlacedFloat Place(string id, FloatSide side, Size size, double top, ClearSide clear = ClearSide.None)
+        => Place(id, side, size, top, bounds, clear);
+
+    /// <summary>Place a float against an explicit containing block:
+    /// the interval the float may occupy is the containing block's
+    /// content edges narrowed by the floats already placed in this
+    /// context, NOT this context's own bounds. A shared context's
+    /// bounds are the box that created it (often the root); a
+    /// float's containing block is its parent block's content box,
+    /// which can be narrower and offset (a right float in an
+    /// 800-wide container sits at the container's right edge, not
+    /// the viewport's).</summary>
+    public PlacedFloat Place(string id, FloatSide side, Size size, double top, Rect containingBlock, ClearSide clear = ClearSide.None)
     {
         if (string.IsNullOrWhiteSpace(id) || floats.Any(f => f.Id == id)) throw new ArgumentException("Float IDs must be unique and nonempty.");
         if (!Enum.IsDefined(side) || !double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width < 0 || size.Height < 0 || !double.IsFinite(top)) throw new ArgumentException("Invalid float.");
-        top = Clearance(Math.Max(Math.Max(top, bounds.Y), lastTop), clear);
+        if (!double.IsFinite(containingBlock.X) || !double.IsFinite(containingBlock.Y) || !double.IsFinite(containingBlock.Width) || containingBlock.Width < 0) throw new ArgumentException("Invalid float containing block.", nameof(containingBlock));
+        top = Clearance(Math.Max(Math.Max(top, containingBlock.Y), lastTop), clear);
         while (true)
         {
-            var available = AvailableAt(top, size.Height);
+            var available = AvailableIn(top, size.Height, containingBlock);
             // Oversized floats overflow at the containing edge once nothing blocks them.
             var blockers = floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < top + size.Height && f.Bounds.Y + f.Bounds.Height > top).ToArray();
             if (size.Width <= available.Width || blockers.Length == 0)
@@ -110,6 +123,22 @@ public sealed class FloatFormatting
             }
             top = blockers.Min(f => f.Bounds.Y + f.Bounds.Height);
         }
+    }
+
+    /// <summary>The float-free interval at a band, clipped to an
+    /// explicit containing block's edges instead of this context's
+    /// bounds.</summary>
+    public FloatInterval AvailableIn(double top, double height, Rect containingBlock)
+    {
+        if (!double.IsFinite(top) || !double.IsFinite(height) || height < 0) throw new ArgumentException("Invalid line band.");
+        double left = containingBlock.X, right = containingBlock.X + containingBlock.Width;
+        foreach (var f in floats)
+        {
+            if (f.Bounds.Height <= 0 || top >= f.Bounds.Y + f.Bounds.Height || top + height <= f.Bounds.Y) continue;
+            if (f.Side == FloatSide.Left) left = Math.Max(left, f.Bounds.X + f.Bounds.Width);
+            else right = Math.Min(right, f.Bounds.X);
+        }
+        return new(left, right);
     }
 
     public Scaffold Guidelines()
