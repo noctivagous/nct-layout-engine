@@ -98,7 +98,19 @@ public static class TableFormatting
                 if (exactWidth is { } exactW)
                 {
                     double basis = target + gaps;
-                    for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * basis));
+                    // A percentage column's desired width is its
+                    // percentage of the table's width, floored at
+                    // min-content: max-content does NOT raise it
+                    // (section 224 -- the archives.gov homepage
+                    // cells at 37/37/26 percent stand at exactly
+                    // those shares in Chrome however long their
+                    // text runs; raising the 26 percent column to
+                    // its max-content pushed all three columns
+                    // into the over-full shrink and displaced the
+                    // row by 241px). A column carrying both a
+                    // percentage and a px width (different rows'
+                    // cells) follows the percentage.
+                    for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pcx ? Math.Max(pcx * basis, min[i]) : Math.Max(max[i], specified[i] ?? 0);
                 }
                 else if (p < 1)
                 {
@@ -108,11 +120,11 @@ public static class TableFormatting
                     if (contentW <= availableWidth)
                     {
                         budget = contentW - gaps;
-                        for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pc ? pc * contentW : Math.Max(max[i], specified[i] ?? 0);
+                        for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pc ? Math.Max(pc * contentW, min[i]) : Math.Max(max[i], specified[i] ?? 0);
                     }
-                    else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * availableWidth)); }
+                    else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pc2 ? Math.Max(pc2 * availableWidth, min[i]) : Math.Max(max[i], specified[i] ?? 0); }
                 }
-                else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], Math.Max(specified[i] ?? 0, (percent[i] ?? 0) * availableWidth)); }
+                else { budget = availableWidth - gaps; for (int i = 0; i < columns; i++) desired[i] = percent[i] is { } pc3 ? Math.Max(pc3 * availableWidth, min[i]) : Math.Max(max[i], specified[i] ?? 0); }
             }
             else for (int i = 0; i < columns; i++) desired[i] = Math.Max(max[i], specified[i] ?? 0);
             double minSum = min.Sum(), desiredSum = desired.Sum();
@@ -155,19 +167,50 @@ public static class TableFormatting
                 // take their min-content and the table overflows.
                 // With no held columns this is the previous
                 // shrink-toward-min distribution unchanged.
-                double heldSum = 0, restDesired = 0, restMin = 0;
+                // Percentage columns (section 224) hold the same
+                // way while the un-sized columns can absorb the
+                // deficit; when they cannot, the percentage
+                // columns are satisfied in document order from
+                // what remains -- each takes its desired width
+                // or what is left after reserving the min-content
+                // of the percentage columns after it, whichever
+                // is smaller, floored at its own min-content
+                // (Chrome: two 60 percent columns in a 1000px
+                // table stand 600 and 400, not 500 and 500).
+                double pxSum = 0, pctSum = 0, restDesired = 0, restMin = 0;
                 for (int i = 0; i < columns; i++)
                 {
-                    if (isSpecified[i] && !isPercent[i]) heldSum += desired[i];
+                    if (isPercent[i]) pctSum += desired[i];
+                    else if (isSpecified[i]) pxSum += desired[i];
                     else { restDesired += desired[i]; restMin += min[i]; }
                 }
-                double restBudget = budget - heldSum;
-                for (int i = 0; i < columns; i++)
+                double restBudget = budget - pxSum - pctSum;
+                if (restBudget >= restMin)
                 {
-                    if (isSpecified[i] && !isPercent[i]) { widths[i] = desired[i]; continue; }
-                    widths[i] = restDesired > restMin && restBudget > restMin
-                        ? min[i] + (desired[i] - min[i]) * (restBudget - restMin) / (restDesired - restMin)
-                        : min[i];
+                    for (int i = 0; i < columns; i++)
+                    {
+                        if (isPercent[i] || isSpecified[i]) { widths[i] = desired[i]; continue; }
+                        widths[i] = restDesired > restMin && restBudget > restMin
+                            ? min[i] + (desired[i] - min[i]) * (restBudget - restMin) / (restDesired - restMin)
+                            : min[i];
+                    }
+                }
+                else
+                {
+                    // The un-sized columns sit at min-content and
+                    // the percentage columns divide what the
+                    // px-specified columns and those minima leave,
+                    // in document order (see the comment above).
+                    double remaining = budget - pxSum - restMin;
+                    for (int i = 0; i < columns; i++)
+                    {
+                        if (isSpecified[i] && !isPercent[i]) { widths[i] = desired[i]; continue; }
+                        if (!isPercent[i]) { widths[i] = min[i]; continue; }
+                        double reserve = 0;
+                        for (int j = i + 1; j < columns; j++) if (isPercent[j]) reserve += min[j];
+                        widths[i] = Math.Max(min[i], Math.Min(desired[i], remaining - reserve));
+                        remaining -= widths[i];
+                    }
                 }
             }
         }
