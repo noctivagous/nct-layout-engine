@@ -2284,7 +2284,6 @@ public static class DocumentLayout
                     // covers table-internal kinds appearing outside a table, and
                     // guarantees the loop always consumes the child.
                     var clear = ClearOf(childStyle);
-                    if (clear != ClearSide.None) cursor = Math.Max(cursor, floats.Clearance(cursor, clear));
                     // In-flow block children are laid out directly at their final
                     // position: a box's size never depends on where it is placed, and
                     // absolute coordinates keep the shared float context consistent
@@ -2296,6 +2295,15 @@ public static class DocumentLayout
                     // was placed, so it adds nothing inside.
                     double effTop = EffectiveTopMargin(child, contentWidth, fontSize);
                     double finalY = cursor + (!topChainSpent ? 0 : Gap(effTop));
+                    // Clearance (CSS 2.1 9.5.2): the margin-collapsed
+                    // position is computed FIRST, and clearance then
+                    // pushes the border top down to the float's
+                    // bottom margin edge only if the margin did not
+                    // already take it there -- the margin is absorbed
+                    // by the clearance, not added on top of it. (The
+                    // kernel footer read the float's bottom plus its
+                    // 2em margin, +32; section 213.)
+                    if (clear != ClearSide.None) finalY = Math.Max(finalY, floats.Clearance(finalY, clear));
                     BoxLayout laid;
                     if (NarrowsBesideFloats(child) && floats.Floats.Count > 0)
                     {
