@@ -398,6 +398,84 @@ public static class CssShorthand
         return [("flex-grow", grow ?? "1"), ("flex-shrink", shrink ?? "1"), ("flex-basis", basis ?? "0%")];
     }
 
+    /// <summary>Expands the grid-template shorthand into
+    /// grid-template-rows, grid-template-columns and
+    /// grid-template-areas: the value is a row track list --
+    /// optionally with a quoted area string before each row's
+    /// size -- then '/' and the column track list. A row whose
+    /// area string carries no size is auto; a shorthand without
+    /// area strings resets the areas to none, as the shorthand
+    /// does; 'none' alone resets all three longhands.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandGridTemplate(string source)
+    {
+        var trimmed = source.Trim();
+        if (trimmed == "none") return [("grid-template-rows", "none"), ("grid-template-columns", "none"), ("grid-template-areas", "none")];
+        int depth = 0, slash = -1;
+        char quote = '\0';
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; }
+            else if (c is '\'' or '"') quote = c;
+            else if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (c == '/' && depth == 0) { slash = i; break; }
+        }
+        string rowsPart = slash >= 0 ? trimmed[..slash].Trim() : trimmed;
+        string? columnsPart = slash >= 0 ? trimmed[(slash + 1)..].Trim() : null;
+        var result = new List<(string, string)>();
+        var rowTokens = Tokenize(rowsPart);
+        static bool IsAreaString(string token) => token.Length >= 2 && (token[0] == '"' || token[0] == '\'');
+        if (rowTokens.Any(IsAreaString))
+        {
+            var areaRows = new List<string>();
+            var sizes = new List<string>();
+            string pending = "auto";
+            bool open = false;
+            foreach (var token in rowTokens)
+            {
+                if (IsAreaString(token)) { if (open) sizes.Add(pending); areaRows.Add(token); open = true; pending = "auto"; }
+                else pending = token;
+            }
+            if (open) sizes.Add(pending);
+            result.Add(("grid-template-rows", string.Join(" ", sizes)));
+            result.Add(("grid-template-areas", string.Join(" ", areaRows)));
+        }
+        else
+        {
+            if (rowsPart.Length > 0) result.Add(("grid-template-rows", rowsPart));
+            result.Add(("grid-template-areas", "none"));
+        }
+        if (columnsPart is not null && columnsPart.Length > 0) result.Add(("grid-template-columns", columnsPart));
+        return result;
+    }
+
+    /// <summary>Expands grid-area into grid-row-start,
+    /// grid-column-start, grid-row-end and grid-column-end:
+    /// missing trailing values copy across the diagonal, as the
+    /// shorthand specifies -- column-start defaults to row-start,
+    /// row-end to row-start, and column-end to column-start.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandGridArea(string source)
+    {
+        var parts = source.Split('/').Select(p => p.Trim()).Where(p => p.Length > 0).ToArray();
+        if (parts.Length is < 1 or > 4) return [];
+        string rowStart = parts[0];
+        string columnStart = parts.Length > 1 ? parts[1] : rowStart;
+        string rowEnd = parts.Length > 2 ? parts[2] : rowStart;
+        string columnEnd = parts.Length > 3 ? parts[3] : columnStart;
+        return [("grid-row-start", rowStart), ("grid-column-start", columnStart), ("grid-row-end", rowEnd), ("grid-column-end", columnEnd)];
+    }
+
+    /// <summary>Expands grid-row / grid-column into their start
+    /// and end longhands; a single value sets the start and an
+    /// auto end.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandGridLine(string property, string source)
+    {
+        var parts = source.Split('/').Select(p => p.Trim()).Where(p => p.Length > 0).ToArray();
+        if (parts.Length is < 1 or > 2) return [];
+        return [(property + "-start", parts[0]), (property + "-end", parts.Length > 1 ? parts[1] : "auto")];
+    }
+
     /// <summary>Splits a declaration value into top-level tokens: whitespace
     /// inside parentheses or quotes does not split, so functional values
     /// (rgb(...), light-dark(...)) and quoted family names stay whole.</summary>

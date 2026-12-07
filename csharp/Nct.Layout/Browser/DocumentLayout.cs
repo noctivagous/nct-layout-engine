@@ -2507,19 +2507,82 @@ public static class DocumentLayout
 
         // ----- grid -----
 
+        /// <summary>Parses grid-template-areas into a name ->
+        /// (row, column, row span, column span) map with the grid's
+        /// row and column counts. Null when the value is absent,
+        /// 'none', or ragged (rows of unequal length invalidate the
+        /// whole value, as they do in a browser).</summary>
+        private (int Rows, int Columns, Dictionary<string, (int Row, int Col, int RowSpan, int ColSpan)> Map)? ParseGridAreas(string? raw)
+        {
+            if (raw is null || raw == "none") return null;
+            var rows = new List<string[]>();
+            foreach (var token in CssShorthand.Tokenize(raw))
+            {
+                if (token.Length < 2 || (token[0] != '"' && token[0] != '\'')) return null;
+                rows.Add(token[1..^1].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries));
+            }
+            if (rows.Count == 0 || rows[0].Length == 0 || rows.Any(r => r.Length != rows[0].Length)) return null;
+            var bounds = new Dictionary<string, (int MinR, int MinC, int MaxR, int MaxC)>(StringComparer.Ordinal);
+            for (int r = 0; r < rows.Count; r++)
+                for (int c = 0; c < rows[r].Length; c++)
+                {
+                    var name = rows[r][c];
+                    if (name.All(ch => ch == '.')) continue;
+                    if (bounds.TryGetValue(name, out var b)) bounds[name] = (Math.Min(b.MinR, r), Math.Min(b.MinC, c), Math.Max(b.MaxR, r), Math.Max(b.MaxC, c));
+                    else bounds[name] = (r, c, r, c);
+                }
+            var map = bounds.ToDictionary(kv => kv.Key, kv => (kv.Value.MinR, kv.Value.MinC, kv.Value.MaxR - kv.Value.MinR + 1, kv.Value.MaxC - kv.Value.MinC + 1), StringComparer.Ordinal);
+            return (rows.Count, rows[0].Length, map);
+        }
+
+        /// <summary>Resolves one axis of an item's placement from
+        /// its start and end line values (the grid-row-start /
+        /// grid-row-end or grid-column-start / grid-column-end
+        /// longhands the cascade expanded the shorthands into):
+        /// a line number (1-based), a 'span N', or a named area's
+        /// lines. Returns the 0-based start line (null when the
+        /// axis is automatic) and the span.</summary>
+        private (int? Start, int Span) GridAxis(ComputedStyle? itemStyle, string axis, (int Rows, int Columns, Dictionary<string, (int Row, int Col, int RowSpan, int ColSpan)> Map)? areas)
+        {
+            string? startRaw = itemStyle?.Get($"grid-{axis}-start");
+            string? endRaw = itemStyle?.Get($"grid-{axis}-end");
+            int? start = null, end = null;
+            int span = 1;
+            bool startSpan = false;
+            void Parse(string? raw, bool isStart)
+            {
+                if (raw is null) return;
+                var value = raw.Trim();
+                if (value.Length == 0 || value == "auto") return;
+                if (value.StartsWith("span", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(value[4..].Trim(), out int n) && n > 0) { if (isStart) { span = n; startSpan = true; } else span = n; }
+                    return;
+                }
+                if (int.TryParse(value, out int line))
+                {
+                    if (line > 0) { if (isStart) start = line - 1; else end = line - 1; }
+                    return;
+                }
+                // A named area contributes its lines on this axis.
+                if (areas is { } a && a.Map.TryGetValue(value, out var rect))
+                {
+                    if (axis == "row") { if (isStart) start = rect.Row; else end = rect.Row + rect.RowSpan; }
+                    else { if (isStart) start = rect.Col; else end = rect.Col + rect.ColSpan; }
+                }
+            }
+            Parse(startRaw, true);
+            Parse(endRaw, false);
+            if (start is { } s && end is { } e && e > s) span = e - s;
+            else if (start is null && end is { } e2) start = Math.Max(0, e2 - span);
+            else if (startSpan && start is null) span = Math.Max(1, span);
+            return (start, Math.Max(1, span));
+        }
+
         private (double Height, List<Fragment> Fragments) LayoutGridChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, double? definiteContentHeight = null)
         {
             var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             var (rowGap, columnGap) = Gaps(style, widthContext);
-            IReadOnlyList<GridTrack> tracks;
-            var template = style?.Get("grid-template-columns");
-            if (template is null) { note("Grid container without grid-template-columns gets a single column in this slice."); tracks = [new(GridTrackKind.Fixed, contentWidth)]; }
-            else
-            {
-                try { tracks = GridFormatting.ParseTemplate(template); }
-                catch (FormatException) { note($"grid-template-columns '{template}' is not supported in this slice; a single column is used."); tracks = [new(GridTrackKind.Fixed, contentWidth)]; }
-            }
-            int columns = tracks.Count;
             var entries = new List<(TreeDocument<BoxData>.Node? Node, List<TreeDocument<BoxData>.Node>? Run, double MaxContent)>();
             var children = box.Children;
             for (int i = 0; i < children.Count;)
@@ -2539,6 +2602,214 @@ public static class DocumentLayout
                 }
                 else { entries.Add((children[i], null, MaxContentOuter(children[i], fontSize))); i++; }
             }
+
+            // ---- placement ----
+            var areas = ParseGridAreas(style?.Get("grid-template-areas"));
+            IReadOnlyList<GridTrack>? colTemplate = null, rowTemplate = null;
+            bool colTemplateFailed = false;
+            if (style?.Get("grid-template-columns") is { } colRaw && colRaw != "none")
+            {
+                try { colTemplate = GridFormatting.ParseTemplate(colRaw); }
+                catch (FormatException) { note($"grid-template-columns '{colRaw}' is not supported in this slice; a single column is used."); colTemplateFailed = true; }
+            }
+            if (style?.Get("grid-template-rows") is { } rowRaw && rowRaw != "none")
+            {
+                try { rowTemplate = GridFormatting.ParseTemplate(rowRaw); }
+                catch (FormatException) { note($"grid-template-rows '{rowRaw}' is not supported; rows size to content."); }
+            }
+            if (colTemplateFailed || (colTemplate is null && areas is null))
+            {
+                // The historical fallback: one full-width column,
+                // items stacked in order -- kept for templates the
+                // parser still cannot read, and for a grid with no
+                // columns template and no areas at all.
+                if (!colTemplateFailed) note("Grid container without grid-template-columns gets a single column in this slice.");
+                var single = new List<GridTrack> { new(GridTrackKind.Fixed, contentWidth) };
+                return LayoutGridStacked(box, entries, single, contentX, contentY, contentWidth, fontSize, scope, definiteContentHeight, rowGap, columnGap, style);
+            }
+            int columns = Math.Max(colTemplate?.Count ?? 0, areas?.Columns ?? 0);
+            if (columns == 0) columns = 1;
+            var placed = new (int Row, int Col, int RowSpan, int ColSpan)[entries.Count];
+            var occupancy = new List<bool[]>();
+            void EnsureRows(int count) { while (occupancy.Count < count) occupancy.Add(new bool[columns]); }
+            bool Free(int r, int c, int rs, int cs)
+            {
+                if (c + cs > columns) return false;
+                EnsureRows(r + rs);
+                for (int rr = r; rr < r + rs; rr++) for (int cc = c; cc < c + cs; cc++) if (occupancy[rr][cc]) return false;
+                return true;
+            }
+            void Mark(int r, int c, int rs, int cs)
+            {
+                EnsureRows(r + rs);
+                for (int rr = r; rr < r + rs; rr++) for (int cc = c; cc < c + cs; cc++) occupancy[rr][cc] = true;
+            }
+            var axes = new (int? RowStart, int RowSpan, int? ColStart, int ColSpan)[entries.Count];
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var itemStyle = entries[index].Node is { } n ? StyleOf(n) : null;
+                var (rowStart, rowSpan) = GridAxis(itemStyle, "row", areas);
+                var (colStart, colSpan) = GridAxis(itemStyle, "column", areas);
+                axes[index] = (rowStart, rowSpan, colStart, colSpan);
+            }
+            // Fully placed items first, then one-axis items, then
+            // automatic items in row-major flow order.
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var a = axes[index];
+                if (a.RowStart is { } r && a.ColStart is { } c)
+                {
+                    int cs = Math.Min(a.ColSpan, columns - Math.Min(c, columns - 1));
+                    placed[index] = (r, Math.Min(c, columns - 1), a.RowSpan, Math.Max(1, cs));
+                    Mark(placed[index].Row, placed[index].Col, placed[index].RowSpan, placed[index].ColSpan);
+                }
+            }
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var a = axes[index];
+                if (a.RowStart is not null && a.ColStart is not null) continue;
+                if (a.RowStart is { } r)
+                {
+                    int cs = Math.Min(a.ColSpan, columns);
+                    int found = -1;
+                    for (int c = 0; c + cs <= columns; c++) if (Free(r, c, a.RowSpan, cs)) { found = c; break; }
+                    if (found < 0) found = 0;
+                    placed[index] = (r, found, a.RowSpan, cs);
+                    Mark(r, found, a.RowSpan, cs);
+                }
+                else if (a.ColStart is { } c0)
+                {
+                    int cs = Math.Min(a.ColSpan, columns - Math.Min(c0, columns - 1));
+                    int col = Math.Min(c0, columns - 1);
+                    int row = 0;
+                    while (!Free(row, col, a.RowSpan, Math.Max(1, cs))) row++;
+                    placed[index] = (row, col, a.RowSpan, Math.Max(1, cs));
+                    Mark(row, col, a.RowSpan, Math.Max(1, cs));
+                }
+            }
+            int cursorRow = 0, cursorCol = 0;
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var a = axes[index];
+                if (a.RowStart is not null || a.ColStart is not null) continue;
+                int cs = Math.Min(a.ColSpan, columns), rs = a.RowSpan;
+                int r = cursorRow, c = cursorCol;
+                while (true)
+                {
+                    if (c + cs > columns) { r++; c = 0; continue; }
+                    if (Free(r, c, rs, cs)) break;
+                    c++;
+                }
+                placed[index] = (r, c, rs, cs);
+                Mark(r, c, rs, cs);
+                cursorRow = r; cursorCol = c + cs;
+            }
+            int rowCount = Math.Max(Math.Max(occupancy.Count, rowTemplate?.Count ?? 0), areas?.Rows ?? 0);
+
+            // ---- column sizing ----
+            IReadOnlyList<GridTrack> colTracks = colTemplate ?? Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), columns).ToArray();
+            (double Min, double Max) ColMeasure(int col)
+            {
+                double min = 0, max = 0;
+                for (int index = 0; index < entries.Count; index++)
+                {
+                    if (placed[index].Col != col || placed[index].ColSpan != 1) continue;
+                    var e = entries[index];
+                    double itemMin = e.Node is { } n ? MinContentOuter(n, fontSize) : e.Run!.Sum(r => InlineMinWidth(r, fontSize, FaceOf(style, FontFace.Default)));
+                    min = Math.Max(min, itemMin);
+                    max = Math.Max(max, e.MaxContent);
+                }
+                return (min, max);
+            }
+            var trackWidths = GridFormatting.ResolveTracks(colTracks, contentWidth, columnGap, ColMeasure);
+            var trackX = new double[columns];
+            for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + columnGap;
+            double CellWidth(int index)
+            {
+                double w = 0;
+                for (int c = placed[index].Col; c < placed[index].Col + placed[index].ColSpan; c++) w += trackWidths[c];
+                return w + columnGap * (placed[index].ColSpan - 1);
+            }
+
+            // ---- item measure at final widths (drives row sizing) ----
+            var natural = new (BoxLayout? Layout, double RunHeight, List<Fragment>? RunFragments, CssEdges<double> Margin)[entries.Count];
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var e = entries[index];
+                double cellW = CellWidth(index);
+                if (e.Run is not null)
+                {
+                    var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
+                    natural[index] = (null, runHeight, runFragments, default);
+                }
+                else
+                {
+                    var itemLayout = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight);
+                    var itemStyle = StyleOf(e.Node!);
+                    var m = Edges(itemStyle, "margin", Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), cellW, cellW, 0));
+                    natural[index] = (itemLayout, 0, null, m);
+                }
+            }
+            double NaturalHeight(int index) => natural[index].Layout is { } l
+                ? l.BorderBox.Height + natural[index].Margin.Top + natural[index].Margin.Bottom
+                : natural[index].RunHeight;
+
+            // ---- row sizing ----
+            IReadOnlyList<GridTrack> rowTracks = rowTemplate ?? Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), rowCount).ToArray();
+            if (rowTracks.Count < rowCount) rowTracks = rowTracks.Concat(Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), rowCount - rowTracks.Count)).ToArray();
+            (double Min, double Max) RowMeasure(int row)
+            {
+                double h = 0;
+                for (int index = 0; index < entries.Count; index++)
+                    if (placed[index].Row == row && placed[index].RowSpan == 1) h = Math.Max(h, NaturalHeight(index));
+                return (h, h);
+            }
+            var rowHeights = GridFormatting.ResolveTracks(rowTracks, definiteContentHeight ?? double.PositiveInfinity, rowGap, RowMeasure);
+            var rowY = new double[rowCount];
+            for (int r = 1; r < rowCount; r++) rowY[r] = rowY[r - 1] + rowHeights[r - 1] + rowGap;
+            double CellHeight(int index)
+            {
+                double h = 0;
+                for (int r = placed[index].Row; r < placed[index].Row + placed[index].RowSpan && r < rowCount; r++) h += rowHeights[r];
+                return h + rowGap * (placed[index].RowSpan - 1);
+            }
+
+            // ---- final layout: stretch auto-sized items to their
+            // area, translate everything into place ----
+            var fragments = new List<Fragment>();
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var e = entries[index];
+                double cellX = contentX + trackX[placed[index].Col], cellY = contentY + rowY[placed[index].Row];
+                double cellW = CellWidth(index), cellH = CellHeight(index);
+                if (e.Run is not null)
+                {
+                    fragments.AddRange(Translate(natural[index].RunFragments!, cellX, cellY));
+                    continue;
+                }
+                var itemStyle = StyleOf(e.Node!);
+                var m = natural[index].Margin;
+                var laidItem = natural[index].Layout!;
+                // Stretch: an item whose height is auto fills its
+                // area (the default align-self), re-laid at the
+                // area height; one whose height is definite keeps
+                // it and aligns to the area's start.
+                var heightContext = Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), definiteContentHeight, cellW, 0);
+                if (Length(itemStyle, "height", heightContext) is null && Math.Abs(cellH - m.Top - m.Bottom - laidItem.BorderBox.Height) > 0.01 && cellH - m.Top - m.Bottom > laidItem.BorderBox.Height)
+                    laidItem = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, forcedHeight: Math.Max(0, cellH - m.Top - m.Bottom), suppressCollapse: true, cbHeight: definiteContentHeight);
+                fragments.AddRange(Translate(laidItem.Fragments, cellX + m.Left - laidItem.BorderBox.X + laidItem.OffsetX, cellY + m.Top - laidItem.BorderBox.Y + laidItem.OffsetY));
+            }
+            double height = rowCount == 0 ? 0 : rowY[rowCount - 1] + rowHeights[rowCount - 1];
+            return (height, fragments);
+        }
+
+        /// <summary>The pre-areas grid behaviour, kept as the
+        /// fallback for a columns template the parser cannot read:
+        /// one full-width column, items stacked in order, rows sized
+        /// by content.</summary>
+        private (double Height, List<Fragment> Fragments) LayoutGridStacked(TreeDocument<BoxData>.Node box, List<(TreeDocument<BoxData>.Node? Node, List<TreeDocument<BoxData>.Node>? Run, double MaxContent)> entries, IReadOnlyList<GridTrack> tracks, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, double? definiteContentHeight, double rowGap, double columnGap, ComputedStyle? style)
+        {
+            int columns = tracks.Count;
             var trackWidths = GridFormatting.ResolveTracks(tracks, contentWidth, columnGap, col =>
                 entries.Where((_, index) => index % columns == col).Select(e => e.MaxContent).DefaultIfEmpty(0).Max());
             var trackX = new double[columns];

@@ -1,13 +1,24 @@
 namespace Nct.Layout.Browser;
 
-public enum GridTrackKind { Fixed, Percent, Fraction, Auto }
-public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0);
+public enum GridTrackKind { Fixed, Percent, Fraction, Auto, MinContent, MaxContent, MinMax }
+
+/// <summary>One track of a grid template. For a MinMax track, Kind
+/// is MinMax and the two ends live in MinKind/MinValue and
+/// MaxKind/MaxValue; for every other kind, Value carries the
+/// track's own measure (a length, a percentage number, or a
+/// fraction factor).</summary>
+public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0, GridTrackKind MinKind = GridTrackKind.Fixed, double MinValue = 0, GridTrackKind MaxKind = GridTrackKind.Fixed, double MaxValue = 0);
 
 /// <summary>
-/// Grid track sizing for explicit templates: fixed, percentage, auto (sized by the
-/// caller's per-track content measure) and fr tracks sharing what remains.
-/// Template parsing covers single track sizes only — repeat(), minmax() and named
-/// lines are not implemented and raise FormatException.
+/// Grid track sizing for explicit templates: fixed, percentage,
+/// auto and content-sized tracks, fr tracks sharing what
+/// remains, and minmax() tracks that fit their content between
+/// their two ends and then grow toward their growth limit with
+/// the free space. Template parsing is parenthesis-aware and
+/// covers repeat() with a numeric count, minmax(), min-content
+/// and max-content; named lines are skipped (line-name placement
+/// is not modelled) and repeat(auto-fill / auto-fit) raises
+/// FormatException.
 /// </summary>
 public static class GridFormatting
 {
@@ -15,39 +26,180 @@ public static class GridFormatting
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = new List<GridTrack>();
-        foreach (var token in source.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (token == "auto") { result.Add(new(GridTrackKind.Auto)); continue; }
-            if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
-            {
-                var value = CssLength.Parse(token[..^2] + "px").Value;
-                result.Add(new(GridTrackKind.Fraction, value)); continue;
-            }
-            var length = CssLength.Parse(token);
-            result.Add(length.Unit == CssLengthUnit.Percent ? new(GridTrackKind.Percent, length.Value) : new(GridTrackKind.Fixed, length.Resolve(new(16, 16, null, 0, 0)) ?? 0));
-        }
+        foreach (var token in CssShorthand.Tokenize(source))
+            ExpandToken(token, result);
         if (result.Count == 0) throw new FormatException("Empty grid template.");
         return result;
     }
 
-    public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, double> autoSize)
+    private static void ExpandToken(string token, List<GridTrack> result)
     {
-        ArgumentNullException.ThrowIfNull(tracks); ArgumentNullException.ThrowIfNull(autoSize);
-        var sizes = new double[tracks.Count];
-        double used = gap * Math.Max(0, tracks.Count - 1), fractions = 0;
-        for (int i = 0; i < tracks.Count; i++)
+        if (token.StartsWith('[')) return; // named lines: not modelled; the track list is unaffected
+        if (token == "none") return;
+        if (token.StartsWith("repeat(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
         {
-            switch (tracks[i].Kind)
+            var inner = token[7..^1];
+            int comma = TopLevelComma(inner);
+            if (comma < 0 || !int.TryParse(inner[..comma].Trim(), out int count) || count < 1)
+                throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
+            var body = new List<GridTrack>();
+            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body);
+            for (int i = 0; i < count; i++) result.AddRange(body);
+            return;
+        }
+        result.Add(ParseSingle(token));
+    }
+
+    private static int TopLevelComma(string value)
+    {
+        int depth = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '(') depth++;
+            else if (value[i] == ')') depth--;
+            else if (value[i] == ',' && depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static GridTrack ParseSingle(string token)
+    {
+        if (token == "auto") return new(GridTrackKind.Auto);
+        if (token == "min-content") return new(GridTrackKind.MinContent);
+        if (token == "max-content") return new(GridTrackKind.MaxContent);
+        if (token.StartsWith("minmax(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
+        {
+            var inner = token[7..^1];
+            int comma = TopLevelComma(inner);
+            if (comma < 0) throw new FormatException($"minmax() needs two ends: '{token}'.");
+            var (minKind, minValue) = ParseEnd(inner[..comma].Trim(), isMin: true);
+            var (maxKind, maxValue) = ParseEnd(inner[(comma + 1)..].Trim(), isMin: false);
+            return new(GridTrackKind.MinMax, 0, minKind, minValue, maxKind, maxValue);
+        }
+        if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
+            return new(GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
+        var length = CssLength.Parse(token);
+        return length.Unit == CssLengthUnit.Percent
+            ? new(GridTrackKind.Percent, length.Value)
+            : new(GridTrackKind.Fixed, length.Resolve(new(16, 16, null, 0, 0)) ?? 0);
+    }
+
+    private static (GridTrackKind Kind, double Value) ParseEnd(string token, bool isMin)
+    {
+        if (token == "auto") return (GridTrackKind.Auto, 0);
+        if (token == "min-content") return (GridTrackKind.MinContent, 0);
+        if (token == "max-content") return (GridTrackKind.MaxContent, 0);
+        if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
+        {
+            // A fraction is only a valid max end; as a min it
+            // counts as zero (the spec makes minmax(fr, ...) treat
+            // the min as 0fr-equivalent -- the min is ignored).
+            return isMin ? (GridTrackKind.Fixed, 0) : (GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
+        }
+        var length = CssLength.Parse(token);
+        return length.Unit == CssLengthUnit.Percent
+            ? (GridTrackKind.Percent, length.Value)
+            : (GridTrackKind.Fixed, length.Resolve(new(16, 16, null, 0, 0)) ?? 0);
+    }
+
+    /// <summary>The original single-measure resolver, kept for
+    /// existing callers: the auto measure serves both content
+    /// ends.</summary>
+    public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, double> autoSize)
+        => ResolveTracks(tracks, available, gap, i => (autoSize(i), autoSize(i)));
+
+    /// <summary>Resolve track sizes against an available size
+    /// (pass PositiveInfinity for an indefinite axis: fraction
+    /// and percentage tracks then size to their content). Each
+    /// track first takes its base size -- fixed and percentage
+    /// tracks their value, content tracks their measure, a
+    /// minmax track its content fitted between its ends -- then
+    /// minmax tracks grow toward their growth limits with the
+    /// free space, and fraction tracks share what remains,
+    /// floored at their minmax min end.</summary>
+    public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, (double Min, double Max)> measure)
+    {
+        ArgumentNullException.ThrowIfNull(tracks); ArgumentNullException.ThrowIfNull(measure);
+        int n = tracks.Count;
+        var sizes = new double[n];
+        var limits = new double[n];
+        var fractionBase = new double[n];
+        var isFraction = new bool[n];
+        bool indefinite = !double.IsFinite(available);
+        double End(GridTrackKind kind, double value, int i, bool isMin) => kind switch
+        {
+            GridTrackKind.Fixed => value,
+            GridTrackKind.Percent => indefinite ? measure(i).Max : value / 100 * available,
+            GridTrackKind.MinContent => measure(i).Min,
+            GridTrackKind.MaxContent => measure(i).Max,
+            GridTrackKind.Auto => isMin ? measure(i).Min : measure(i).Max,
+            _ => 0,
+        };
+        double used = gap * Math.Max(0, n - 1), fractions = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var t = tracks[i];
+            if (t.Kind == GridTrackKind.Fraction) { fractions += t.Value; isFraction[i] = true; limits[i] = double.PositiveInfinity; continue; }
+            if (t.Kind == GridTrackKind.MinMax)
             {
-                case GridTrackKind.Fixed: sizes[i] = tracks[i].Value; used += sizes[i]; break;
-                case GridTrackKind.Percent: sizes[i] = tracks[i].Value / 100 * available; used += sizes[i]; break;
-                case GridTrackKind.Auto: sizes[i] = Math.Max(0, autoSize(i)); used += sizes[i]; break;
-                case GridTrackKind.Fraction: fractions += tracks[i].Value; break;
+                double minR = End(t.MinKind, t.MinValue, i, true);
+                if (t.MaxKind == GridTrackKind.Fraction)
+                {
+                    fractions += t.MaxValue; fractionBase[i] = minR; sizes[i] = minR; isFraction[i] = true; limits[i] = double.PositiveInfinity; used += minR; continue;
+                }
+                double maxR = End(t.MaxKind, t.MaxValue, i, false);
+                double limit = Math.Max(minR, maxR);
+                sizes[i] = Math.Clamp(measure(i).Max, minR, limit);
+                limits[i] = limit;
+                used += sizes[i];
+                continue;
+            }
+            double v = End(t.Kind, t.Value, i, false);
+            sizes[i] = v; limits[i] = v; used += v;
+        }
+        if (!indefinite)
+        {
+            // Maximize: grow the tracks that have a growth limit
+            // above their size toward those limits with the free
+            // space, shared equally, before fractions divide what
+            // remains. Fraction tracks take no part: they are
+            // sized by the fraction step alone, so growing one
+            // here would consume the very space that step then
+            // divides out from under it.
+            double free = available - used;
+            while (free > 0.01)
+            {
+                int growable = 0;
+                for (int i = 0; i < n; i++) if (!isFraction[i] && sizes[i] < limits[i] - 0.001) growable++;
+                if (growable == 0) break;
+                double share = free / growable;
+                bool progressed = false;
+                for (int i = 0; i < n; i++)
+                {
+                    if (isFraction[i] || sizes[i] >= limits[i] - 0.001) continue;
+                    double grow = Math.Min(share, limits[i] - sizes[i]);
+                    if (grow > 0) { sizes[i] += grow; free -= grow; progressed = true; }
+                }
+                if (!progressed) break;
+            }
+            double remaining = Math.Max(0, available - (sizes.Sum() + gap * Math.Max(0, n - 1)));
+            for (int i = 0; i < n; i++)
+            {
+                if (tracks[i].Kind == GridTrackKind.Fraction)
+                    sizes[i] = fractions > 0 ? remaining * tracks[i].Value / fractions : 0;
+                else if (tracks[i].Kind == GridTrackKind.MinMax && tracks[i].MaxKind == GridTrackKind.Fraction)
+                    sizes[i] = Math.Max(fractionBase[i], fractions > 0 ? remaining * tracks[i].MaxValue / fractions : fractionBase[i]);
             }
         }
-        double remaining = Math.Max(0, available - used);
-        for (int i = 0; i < tracks.Count; i++)
-            if (tracks[i].Kind == GridTrackKind.Fraction) sizes[i] = fractions > 0 ? remaining * tracks[i].Value / fractions : 0;
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (tracks[i].Kind == GridTrackKind.Fraction) sizes[i] = measure(i).Max;
+                else if (tracks[i].Kind == GridTrackKind.MinMax && tracks[i].MaxKind == GridTrackKind.Fraction)
+                    sizes[i] = Math.Max(fractionBase[i], measure(i).Max);
+            }
+        }
         return sizes;
     }
 }
