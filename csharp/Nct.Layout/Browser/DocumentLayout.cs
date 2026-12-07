@@ -2254,7 +2254,46 @@ public static class DocumentLayout
                 if (children[i].Value.Text is null && IsPositionedOutOfFlow(childStyle))
                 {
                     var m = Edges(childStyle, "margin", Ctx(FontSize(childStyle, fontSize), FaceOf(childStyle, FontFace.Default), contentWidth, contentWidth, 0));
-                    scope.Items.Add(new(children[i], contentX + m.Left, contentY + m.Top, fontSize, childStyle?.Get("position") == "fixed"));
+                    // The static position of an out-of-flow child of
+                    // a flex container is its position as the sole
+                    // flex item: justify-content along the main
+                    // axis, align-items / align-self across it --
+                    // not the container's content origin (a centred
+                    // visually-hidden label sat at 0,0 of its button
+                    // instead of its centre). The size is the
+                    // fit-content size: an intrinsic width when the
+                    // width is auto, then a probe layout at that
+                    // width for the height, in a throwaway scope so
+                    // the probe registers nothing. With an
+                    // indefinite container height the main / cross
+                    // extent falls back to the child's own size,
+                    // which centres nothing -- the definite cases
+                    // (fixed-height bars and buttons) are exact.
+                    var probeScope = new PositionedScope();
+                    double probeWidth = Length(childStyle, "width", Ctx(FontSize(childStyle, fontSize), FaceOf(childStyle, FontFace.Default), contentWidth, contentWidth, 0)) is not null
+                        ? LayoutBox(children[i], 0, 0, contentWidth, fontSize, probeScope, null, cbHeight: definiteContentHeight).BorderBox.Width
+                        : Math.Min(Math.Max(0, MaxContentOuter(children[i], fontSize) - m.Left - m.Right), contentWidth);
+                    var probe = LayoutBox(children[i], 0, 0, Math.Max(probeWidth, 0), fontSize, probeScope, null, cbHeight: definiteContentHeight);
+                    double outerW = probe.BorderBox.Width + m.Left + m.Right;
+                    double outerH = probe.BorderBox.Height + m.Top + m.Bottom;
+                    double mainExtent = column ? definiteContentHeight ?? outerH : contentWidth;
+                    double crossExtent = column ? contentWidth : definiteContentHeight ?? outerH;
+                    string selfAlign = childStyle?.Get("align-self") is { } self && self != "auto" ? self : align;
+                    double mainPos = justify switch
+                    {
+                        "center" => (mainExtent - (column ? outerH : outerW)) / 2,
+                        "flex-end" or "end" => mainExtent - (column ? outerH : outerW),
+                        _ => 0,
+                    };
+                    double crossPos = selfAlign switch
+                    {
+                        "center" => (crossExtent - (column ? outerW : outerH)) / 2,
+                        "flex-end" or "end" => crossExtent - (column ? outerW : outerH),
+                        _ => 0,
+                    };
+                    double staticX = contentX + (column ? crossPos : mainPos) + m.Left;
+                    double staticY = contentY + (column ? mainPos : crossPos) + m.Top;
+                    scope.Items.Add(new(children[i], staticX, staticY, fontSize, childStyle?.Get("position") == "fixed"));
                     i++; continue;
                 }
                 if (children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock)
