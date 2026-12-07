@@ -877,6 +877,39 @@ public static class DocumentLayout
             finally { Profile.ExitIntrinsic(); }
         }
 
+        /// <summary>The intrinsic width of a replaced element whose
+        /// height is definite: the height transferred through the
+        /// aspect ratio (the style's, else the intrinsic ratio of
+        /// the replaced size), mirroring the used-layout transfer
+        /// of section 176, expressed with Length() semantics (a
+        /// content width under content-box sizing, a border width
+        /// under border-box). Null when the element is not a
+        /// replaced element with a usable ratio, or its height is
+        /// not definite in this context (a percentage height
+        /// against an indefinite base is not). Without it, the
+        /// intrinsic measure took the raw replaced width: for a
+        /// viewBox-only SVG the host's intrinsic size is the
+        /// default object size fitted to the ratio (300 wide for
+        /// the arXiv logo at height 39), which is not a content
+        /// width, and the logo's flex link measured 300 where
+        /// Chrome measures the transferred 86.7.</summary>
+        private double? ReplacedTransferredWidth(TreeDocument<BoxData>.Node box, ComputedStyle? style, CssLengthContext context)
+        {
+            if (box.Value.ReplacedWidth is not { } rw || box.Value.ReplacedHeight is not { } rh || rw <= 0 || rh <= 0) return null;
+            if (box.Value.Control is not null && box.Value.Control != ControlKind.ImageButton) return null;
+            if (Length(style, "height", context) is not { } h) return null;
+            if (EffectiveAspectRatio(style, rw / rh) is not { } eff) return null;
+            var padding = Edges(style, "padding", context);
+            var border = Edges(style, "border-width", context);
+            bool borderBox = style?.Get("box-sizing") == "border-box";
+            double definiteH = borderBox ? Math.Max(0, h - padding.Top - padding.Bottom - border.Top - border.Bottom) : Math.Max(0, h);
+            return borderBox
+                ? (eff.FromStyle
+                    ? (definiteH + padding.Top + padding.Bottom + border.Top + border.Bottom) * eff.Ratio
+                    : definiteH * eff.Ratio + padding.Left + padding.Right + border.Left + border.Right)
+                : definiteH * eff.Ratio;
+        }
+
         private double MaxContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize)
         {
             var style = StyleOf(box);
@@ -893,6 +926,7 @@ public static class DocumentLayout
             // button around what is actually inside it (an icon and
             // a label, not the label alone).
             var specified = Length(style, "width", context)
+                ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
@@ -978,6 +1012,7 @@ public static class DocumentLayout
             // The max-content rule for buttons with child boxes
             // applies here too (see MaxContentOuterCore).
             var specified = Length(style, "width", context)
+                ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else
