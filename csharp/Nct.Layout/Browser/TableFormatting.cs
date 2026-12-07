@@ -122,21 +122,54 @@ public static class TableFormatting
             // the non-percentage columns in proportion to their
             // desired widths (the CSS 2.1 auto-layout distribution,
             // and what Chrome measures on the conformance fixture's
-            // percentage table — distributing to the percentage
+            // percentage table -- distributing to the percentage
             // columns too inflated a 25% column to over half the
-            // table). When every column is a percentage column the
-            // excess still distributes in proportion to desired.
+            // table). Specified-width columns hold the same way at
+            // their desired width (the larger of max-content and
+            // the specified width): a column the author sized is
+            // not a sponge for the table's excess -- growing it
+            // pro-rata to desired was the second half of the HN
+            // logo cell (a 24px column measured 47.63). When every
+            // column is held, the excess still distributes in
+            // proportion to desired.
             var isPercent = percent.Select(s => s is not null).ToArray();
+            var isSpecified = specified.Select(s => s is not null).ToArray();
             double flexSum = 0;
-            for (int i = 0; i < columns; i++) if (!isPercent[i]) flexSum += desired[i];
-            var holdPercent = flexSum > 0 && isPercent.Any(p => p);
+            for (int i = 0; i < columns; i++) if (!isPercent[i] && !isSpecified[i]) flexSum += desired[i];
+            var holdSet = flexSum > 0 && (isPercent.Any(p => p) || isSpecified.Any(s => s));
             if (desiredSum <= budget)
                 for (int i = 0; i < columns; i++)
-                    widths[i] = holdPercent && isPercent[i] ? desired[i]
-                        : desired[i] + (desiredSum > 0 ? (budget - desiredSum) * desired[i] / (holdPercent ? flexSum : desiredSum) : (budget - desiredSum) / columns);
-            else if (desiredSum > minSum && budget > minSum)
-                for (int i = 0; i < columns; i++) widths[i] = min[i] + (desired[i] - min[i]) * (budget - minSum) / (desiredSum - minSum);
-            else widths = (double[])min.Clone();
+                    widths[i] = holdSet && (isPercent[i] || isSpecified[i]) ? desired[i]
+                        : desired[i] + (desiredSum > 0 ? (budget - desiredSum) * desired[i] / (holdSet ? flexSum : desiredSum) : (budget - desiredSum) / columns);
+            else
+            {
+                // Over-full. A px-specified column holds at its
+                // desired width even here (fixture-pinned against
+                // Chrome: a 100px column beside an over-long text
+                // column stands at its 104 track width, a 500px
+                // one at 504, while the un-sized columns absorb
+                // the whole deficit). The remaining columns divide
+                // what the held columns leave, shrinking toward
+                // their min-content in proportion to
+                // (desired - min); if even that does not fit they
+                // take their min-content and the table overflows.
+                // With no held columns this is the previous
+                // shrink-toward-min distribution unchanged.
+                double heldSum = 0, restDesired = 0, restMin = 0;
+                for (int i = 0; i < columns; i++)
+                {
+                    if (isSpecified[i] && !isPercent[i]) heldSum += desired[i];
+                    else { restDesired += desired[i]; restMin += min[i]; }
+                }
+                double restBudget = budget - heldSum;
+                for (int i = 0; i < columns; i++)
+                {
+                    if (isSpecified[i] && !isPercent[i]) { widths[i] = desired[i]; continue; }
+                    widths[i] = restDesired > restMin && restBudget > restMin
+                        ? min[i] + (desired[i] - min[i]) * (restBudget - restMin) / (restDesired - restMin)
+                        : min[i];
+                }
+            }
         }
         else
         {

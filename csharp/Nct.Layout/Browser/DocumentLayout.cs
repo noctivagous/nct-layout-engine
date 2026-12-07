@@ -1017,7 +1017,17 @@ public static class DocumentLayout
             // the childless button's size, and a browser sizes a
             // button around what is actually inside it (an icon and
             // a label, not the label alone).
-            var specified = Length(style, "width", context)
+            // A table cell's width property is not the cell's
+            // intrinsic width: the table algorithm consumes the
+            // property itself (as the column's specified width, in
+            // TableFormatting), and the cell measures by its
+            // content -- the same exclusion LayoutBoxCore applies
+            // when it lays a cell out. Reading it here made a
+            // specified-width cell measure ITSELF at the specified
+            // width (plus padding) whatever its content held, and
+            // the distribution then grew that phantom (the HN
+            // logo cell: 47.63 for a 24px column).
+            var specified = (box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context))
                 ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
@@ -1116,7 +1126,17 @@ public static class DocumentLayout
             double borderWidth;
             // The max-content rule for buttons with child boxes
             // applies here too (see MaxContentOuterCore).
-            var specified = Length(style, "width", context)
+            // A table cell's width property is not the cell's
+            // intrinsic width: the table algorithm consumes the
+            // property itself (as the column's specified width, in
+            // TableFormatting), and the cell measures by its
+            // content -- the same exclusion LayoutBoxCore applies
+            // when it lays a cell out. Reading it here made a
+            // specified-width cell measure ITSELF at the specified
+            // width (plus padding) whatever its content held, and
+            // the distribution then grew that phantom (the HN
+            // logo cell: 47.63 for a 24px column).
+            var specified = (box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context))
                 ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
@@ -1167,6 +1187,31 @@ public static class DocumentLayout
         /// rows that should stack, dropping cell padding and the
         /// spacing: the floated kernel #latest table measured
         /// 305.9 against the algorithm's own 205.</summary>
+        /// <summary>A table cell's specified width in track
+        /// (border-box) space: the resolved width plus the cell's
+        /// padding and border under content-box sizing (as-is
+        /// under border-box) -- the space TableFormatting's cell
+        /// Widths and desired widths are stated in, so the two
+        /// compare like with like. Null for auto and percentage
+        /// widths (a percentage travels symbolically, resolved by
+        /// the table algorithm against the table's own width).</summary>
+        private double? CellSpecifiedOuterWidth(TreeDocument<BoxData>.Node cell, double fontSize, double? containingWidth)
+        {
+            var style = StyleOf(cell);
+            var w = style?.Get("width");
+            if (w is null || w == "auto") return null;
+            w = w.Trim();
+            if (w.EndsWith('%')) return null;
+            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), containingWidth, viewportWidth, viewportHeight);
+            double? px;
+            try { px = CssCalc.Parse(w).ResolveLength(context); } catch (FormatException) { return null; }
+            if (px is not { } v) return null;
+            if (style?.Get("box-sizing") == "border-box") return v;
+            var padding = Edges(style, "padding", context);
+            var border = Edges(style, "border-width", context);
+            return v + padding.Left + padding.Right + border.Left + border.Right;
+        }
+
         private IntrinsicWidths? TableIntrinsicWidths(TreeDocument<BoxData>.Node box, double fontSize)
         {
             var style = StyleOf(box);
@@ -1203,6 +1248,12 @@ public static class DocumentLayout
                     int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
                     for (int dr = 0; dr < rs; dr++) for (int dc = 0; dc < cs; dc++) occupied.Add((r + dr, c + dc));
                     double max = MaxContentOuter(cell, fontSize);
+                    // A specified width raises the cell's
+                    // max-content contribution to at least itself
+                    // (in track space): the table's preferred width
+                    // accounts for what the author asked the column
+                    // to be, as the layout path's desired width does.
+                    if (CellSpecifiedOuterWidth(cell, fontSize, null) is { } specifiedMax) max = Math.Max(max, specifiedMax);
                     cells.Add(new(cell.Id, r, c, new IntrinsicWidths(Math.Min(MinContentOuter(cell, fontSize), max), max), 0, rs, cs));
                     columns = Math.Max(columns, c + cs);
                     c += cs;
@@ -1289,6 +1340,16 @@ public static class DocumentLayout
             var intrinsics = cells.ToDictionary(x => x.Cell.Id, x =>
             {
                 double max = MaxContentOuter(x.Cell, fontSize);
+                // The specified-width fold, as in
+                // TableIntrinsicWidths: the cell's max-content
+                // contribution is at least its specified width,
+                // so a shrink-to-fit table's own target width
+                // accounts for the columns the author sized (a
+                // 30px first column in an auto-width table --
+                // without the fold the table wrapped at the
+                // content's 9px and the distribution's shrink
+                // branch discarded the specified width entirely).
+                if (CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth) is { } specifiedMax) max = Math.Max(max, specifiedMax);
                 return new IntrinsicWidths(Math.Min(MinContentOuter(x.Cell, fontSize), max), max);
             }, StringComparer.Ordinal);
             int RowSpanOf(TreeDocument<BoxData>.Node cell, int row) => Math.Min(cell.Value.RowSpan, rows - row);
@@ -1321,7 +1382,7 @@ public static class DocumentLayout
                 if (rowHeight is null || rowHeight == "auto" || rowHeight.EndsWith('%')) continue;
                 try { rowMinHeights[r] = CssCalc.Parse(rowHeight).ResolveLength(widthContext); } catch (FormatException) { }
             }
-            var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, s.Px, s.Pct); }).ToList();
+            var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth), s.Pct); }).ToList();
             // The table's own specified width (style or width-attribute
             // hint) makes its columns fill the resolved content width.
             double? exactWidth = style?.Get("width") is { } tableWidth && tableWidth != "auto" ? contentWidth : null;
@@ -1369,7 +1430,7 @@ public static class DocumentLayout
                 int cellScopeStart = scope.Items.Count;
                 var laid = LayoutBox(x.Cell, 0, 0, spanWidth, fontSize, scope, null);
                 var fs = SpecifiedOf(x.Cell);
-                finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, fs.Px, fs.Pct));
+                finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth), fs.Pct));
                 laidCells.Add((x, laid, cellScopeStart, scope.Items.Count - cellScopeStart));
             }
             var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights);
