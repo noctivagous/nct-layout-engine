@@ -2435,6 +2435,12 @@ public static class DocumentLayout
             double? firstBaseline = null;
             var children = box.Children;
             double cursor = contentY;
+            // The end point of the last inline run laid out in
+            // this box (the static position an inline-level
+            // positioned sibling continues from); reset by any
+            // intervening block-level or floated child.
+            double? lastRunEndX = null;
+            double lastRunLineTop = 0;
             double? prevBottomMargin = null;
             bool placedAny = false;
             // When this box collapses through at the top, the leading
@@ -2457,7 +2463,29 @@ public static class DocumentLayout
 
                 if (element && IsPositionedOutOfFlow(childStyle))
                 {
-                    scope.Items.Add(new(child, contentX + childMargin.Left, cursor + Gap(childMargin.Top), fontSize, childStyle?.Get("position") == "fixed"));
+                    double staticX = contentX + childMargin.Left;
+                    double staticY = cursor + Gap(childMargin.Top);
+                    // An inline-level positioned box after an
+                    // inline run takes its static position where
+                    // the run's last line left off -- the point
+                    // it would have occupied in the line -- not
+                    // the next line's start at the block cursor
+                    // (the Slashdot byline, section 229: Chrome
+                    // continues the line at its end; the box sat
+                    // a line lower at the content edge). When
+                    // the box would not fit on the line, the
+                    // block-cursor position stands.
+                    if (lastRunEndX is { } endX
+                        && (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock || IsInlineLevelAtomic(child)))
+                    {
+                        double probeWidth = Math.Max(0, MaxContentOuter(child, fontSize) - childMargin.Left - childMargin.Right);
+                        if (endX + childMargin.Left + probeWidth + childMargin.Right <= contentX + contentWidth + 0.01)
+                        {
+                            staticX = endX + childMargin.Left;
+                            staticY = lastRunLineTop + childMargin.Top;
+                        }
+                    }
+                    scope.Items.Add(new(child, staticX, staticY, fontSize, childStyle?.Get("position") == "fixed"));
                     i++; continue;
                 }
                 // A floated BLOCK-level child is placed here, at the
@@ -2471,6 +2499,7 @@ public static class DocumentLayout
                 if (element && childStyle?.Get("float") is "left" or "right"
                     && child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
+                    lastRunEndX = null;
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
                     var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                     // A float's margin box can go negative when the
@@ -2498,6 +2527,7 @@ public static class DocumentLayout
                 }
                 if (child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
+                    lastRunEndX = null;
                     // Any non-inline kind is stacked as a block-level box; this also
                     // covers table-internal kinds appearing outside a table, and
                     // guarantees the loop always consumes the child.
@@ -2668,6 +2698,23 @@ public static class DocumentLayout
                 var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
+                if (runLines.Count > 0)
+                {
+                    var lastLine = runLines[^1];
+                    lastRunEndX = lastLine.Fragments.Count > 0
+                        ? lastLine.Fragments.Max(f => f.Rect.X + f.Rect.Width)
+                        : lastLine.Bounds.X;
+                    // The last line's top edge: the run's start
+                    // plus the preceding lines' heights (a line
+                    // record's own Y is its first fragment's
+                    // top, which sits a half-leading below the
+                    // line's top edge -- the edge the static
+                    // position continues from).
+                    double lineTop = runY;
+                    for (int li = 0; li < runLines.Count - 1; li++) lineTop += runLines[li].Bounds.Height;
+                    lastRunLineTop = lineTop;
+                }
+                else lastRunEndX = null;
                 if (rawLines.Count > 0) lastBaseline = rawLines[^1].Baseline;
                 if (firstBaseline is null && rawLines.Count > 0) firstBaseline = rawLines[0].Baseline;
                 cursor = runY + runHeight;
