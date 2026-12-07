@@ -173,9 +173,29 @@ public static class TableFormatting
         }
         else
         {
-            widths = (double[])min.Clone(); var extra = target - min.Sum(); var flexibility = max.Sum() - min.Sum();
-            if (flexibility > 0) for (int i = 0; i < columns; i++) widths[i] += extra * (max[i] - min[i]) / flexibility;
-            else if (extra > 0) { var maxSum = max.Sum(); for (int i = 0; i < columns; i++) widths[i] += maxSum > 0 ? extra * max[i] / maxSum : extra / columns; }
+            double maxSum = max.Sum(), minSum = min.Sum();
+            if (target > maxSum && maxSum > 0)
+            {
+                // Beyond the max-content sum the columns scale in
+                // proportion to max-content (each takes
+                // max * target / maxSum): the auto-layout rule for
+                // a table wider than its contents, and Chrome's
+                // measure both on the kernel.org releases table
+                // (the section 219 probes: a 24px-max column in a
+                // 1280 table whose max-content sum is 593.2 stands
+                // 51.78 wide) and on the section 223 fixtures. The
+                // (max - min) interpolation below governs only the
+                // regime between the min and max sums, where the
+                // two engines already agreed.
+                widths = new double[columns];
+                for (int i = 0; i < columns; i++) widths[i] = max[i] * target / maxSum;
+            }
+            else
+            {
+                widths = (double[])min.Clone(); var extra = target - minSum; var flexibility = maxSum - minSum;
+                if (flexibility > 0) for (int i = 0; i < columns; i++) widths[i] += extra * (max[i] - min[i]) / flexibility;
+                else if (extra > 0) for (int i = 0; i < columns; i++) widths[i] += maxSum > 0 ? extra * max[i] / maxSum : extra / columns;
+            }
         }
         var x = new double[columns]; var y = new double[rows]; x[0] = origin.X; y[0] = origin.Y;
         for (int i = 1; i < columns; i++) x[i] = x[i - 1] + widths[i - 1] + columnGap;
