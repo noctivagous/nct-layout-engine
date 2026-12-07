@@ -1717,7 +1717,14 @@ public static class DocumentLayout
             }
             // Replaced elements size from their intrinsic dimensions when CSS
             // gives no width; with only an intrinsic height, the default object
-            // width (300) applies, per CSS sizing rules. A definite
+            // width (300) applies, per CSS sizing rules. A ratio-only
+            // replaced element (an intrinsic ratio with no intrinsic size --
+            // a viewBox-only SVG image) has no natural width to take: with
+            // no definite height to transfer from, its width is the
+            // containing block's width and the height below derives
+            // through the ratio, the same fill the inline-SVG viewport
+            // rule above applies (the K1 remainder: Chrome fills the
+            // container width; the fitted raster size is not a width). A definite
             // height transfers through the aspect ratio first (the
             // style's aspect-ratio, else the intrinsic ratio): the
             // used width of a height-constrained replaced element
@@ -1735,6 +1742,7 @@ public static class DocumentLayout
                             ? (definiteH + padding.Top + padding.Bottom + border.Top + border.Bottom) * effW.Ratio
                             : definiteH * effW.Ratio + padding.Left + padding.Right + border.Left + border.Right)
                         : definiteH * effW.Ratio;
+                else if (box.Value.ReplacedRatioOnly) specifiedWidth = cbWidth;
                 else if (box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
                 else specifiedWidth = 300;
             }

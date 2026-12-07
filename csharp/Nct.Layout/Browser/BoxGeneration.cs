@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false);
 
 /// <summary>An &lt;svg&gt; element's viewport data, carried on its box:
 /// the parsed viewBox (null fields when the attribute is absent or
@@ -69,6 +69,16 @@ public interface IControlInfoProvider
 public interface IImageInfoProvider
 {
     (double Width, double Height)? GetIntrinsicSize(string sourceNodeId);
+    /// <summary>Whether the node's image has an intrinsic aspect
+    /// ratio but no intrinsic size (an SVG image document whose
+    /// root carries a viewBox and neither an absolute width nor
+    /// height): the reported size is then a fitted default, not a
+    /// natural size, and layout applies the ratio-only default
+    /// sizing -- the containing block's width, with the height
+    /// derived through the ratio (simple-first geometry stage,
+    /// block step 7 item 3; Checks section 218). Default: a
+    /// natural size.</summary>
+    bool IsRatioOnly(string sourceNodeId) => false;
 }
 
 public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics);
@@ -432,6 +442,7 @@ public static class BoxGeneration
             // covers; it rides the same field cells use for colspan.
             if (kind == BoxKind.TableColumn && source.GetAttribute("span") is { } spn && int.TryParse(spn, out var spv) && spv >= 1) columnSpan = spv;
             double? replacedWidth = null, replacedHeight = null;
+            bool replacedRatioOnly = false;
             bool isSvg = string.Equals(source.Name, "svg", StringComparison.OrdinalIgnoreCase);
             // Canvas and iframe are replaced leaves like svg: their
             // content (a bitmap, a nested document) is painted by
@@ -487,7 +498,7 @@ public static class BoxGeneration
                 // otherwise; intrinsic size from the host provider, falling back
                 // to the width/height attributes (the HTML dimension hints).
                 if (display == "inline") kind = BoxKind.InlineBlock;
-                if (images?.GetIntrinsicSize(source.Id) is { } intrinsic) { replacedWidth = intrinsic.Width; replacedHeight = intrinsic.Height; }
+                if (images?.GetIntrinsicSize(source.Id) is { } intrinsic) { replacedWidth = intrinsic.Width; replacedHeight = intrinsic.Height; replacedRatioOnly = images!.IsRatioOnly(source.Id); }
                 else
                 {
                     if (source.GetAttribute("width") is { } aw && double.TryParse(aw, out var awv) && awv > 0) replacedWidth = awv;
@@ -527,7 +538,7 @@ public static class BoxGeneration
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind == BoxKind.InlineBlock
                 && (replacedLeaf || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
                 kind = BoxKind.Block;
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly));
             all.Add(box);
             var children = EffectiveChildren(source);
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
