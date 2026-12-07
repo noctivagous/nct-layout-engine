@@ -271,6 +271,24 @@ public static class DocumentLayout
             return shift;
         }
 
+        /// <summary>Moves a range of positioned registrations by
+        /// the same delta a laid-out subtree's fragments are
+        /// translated by (section 215): a flex, grid or table item
+        /// is laid out at the origin and translated into place,
+        /// and its in-flow descendants' positioned registrations
+        /// -- made against the shared scope during that origin
+        /// layout -- must travel with it, or ResolvePositioned
+        /// reads the static position in origin space (the section
+        /// 196 finding: a no-inset abspos descendant of a flex
+        /// item sat at the item's measure-origin, (0,50) against
+        /// Chrome's (8,58)).</summary>
+        private static void TranslateScopeRange(PositionedScope scope, int start, int count, double dx, double dy)
+        {
+            if (dx == 0 && dy == 0) return;
+            for (int s = start; s < start + count && s < scope.Items.Count; s++)
+                scope.Items[s] = scope.Items[s] with { StaticX = scope.Items[s].StaticX + dx, StaticY = scope.Items[s].StaticY + dy };
+        }
+
         internal sealed record BoxLayout(Rect BorderBox, List<Fragment> Fragments, double OffsetX, double OffsetY)
         {
             public IReadOnlyList<LayoutLine> Lines { get; init; } = [];
@@ -1343,22 +1361,25 @@ public static class DocumentLayout
             double trackAvailable = Math.Max(0, contentWidth - 2 * columnGap);
             double? trackExact = exactWidth is { } ew ? Math.Max(0, ew - 2 * columnGap) : null;
             var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights).ColumnWidths;
-            var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid)>();
+            var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid, int ScopeStart, int ScopeCount)>();
             var finalCells = new List<TableCell>();
             foreach (var x in cells)
             {
                 double spanWidth = widths.Skip(x.Col).Take(x.Cell.Value.ColumnSpan).Sum() + columnGap * (x.Cell.Value.ColumnSpan - 1);
+                int cellScopeStart = scope.Items.Count;
                 var laid = LayoutBox(x.Cell, 0, 0, spanWidth, fontSize, scope, null);
                 var fs = SpecifiedOf(x.Cell);
                 finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, fs.Px, fs.Pct));
-                laidCells.Add((x, laid));
+                laidCells.Add((x, laid, cellScopeStart, scope.Items.Count - cellScopeStart));
             }
             var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights);
             var cellsByRow = new Dictionary<int, List<Fragment>>();
-            foreach (var (x, laid) in laidCells)
+            foreach (var (x, laid, cellScopeStart, cellScopeCount) in laidCells)
             {
                 var rect = table.Cells[x.Cell.Id];
-                var translated = Translate(laid.Fragments, rect.X - laid.BorderBox.X + laid.OffsetX, rect.Y - laid.BorderBox.Y + laid.OffsetY);
+                double cellDx = rect.X - laid.BorderBox.X + laid.OffsetX, cellDy = rect.Y - laid.BorderBox.Y + laid.OffsetY;
+                var translated = Translate(laid.Fragments, cellDx, cellDy);
+                TranslateScopeRange(scope, cellScopeStart, cellScopeCount, cellDx, cellDy);
                 int own = translated.FindIndex(f => f.BoxId == x.Cell.Id);
                 if (own >= 0)
                 {
@@ -2717,6 +2738,7 @@ public static class DocumentLayout
                 int scopeShift = 0;
                 foreach (var (placement, border, itemFragments, m, crossAuto, offsetX, offsetY, itemBaseline, scopeStart, scopeCount) in laid)
                 {
+                    int scopeShiftBefore = scopeShift;
                     double crossSize = column ? border.Width : border.Height;
                     double crossMarginStart = column ? m.Left : m.Top, crossMarginEnd = column ? m.Right : m.Bottom;
                     // Cross-axis auto margins absorb the line's free
@@ -2810,6 +2832,7 @@ public static class DocumentLayout
                         }
                     }
                     fragments.AddRange(translated);
+                    TranslateScopeRange(scope, scopeStart + scopeShiftBefore, scopeCount + (scopeShift - scopeShiftBefore), dx, dy);
                     usedMain = Math.Max(usedMain, placement.MainOffset + placement.MainSize + (column ? m.Bottom : m.Right));
                 }
                 lineStart += lineCross + crossGap;
@@ -3095,11 +3118,13 @@ public static class DocumentLayout
             for (int index = 0; index < entries.Count; index++)
             {
                 var e = entries[index];
+                int scopeShiftBefore = scopeShift;
                 double cellX = contentX + trackX[placed[index].Col], cellY = contentY + rowY[placed[index].Row];
                 double cellW = CellWidth(index), cellH = CellHeight(index);
                 if (e.Run is not null)
                 {
                     fragments.AddRange(Translate(natural[index].RunFragments!, cellX, cellY));
+                    TranslateScopeRange(scope, natural[index].ScopeStart + scopeShift, natural[index].ScopeCount, cellX, cellY);
                     continue;
                 }
                 var itemStyle = StyleOf(e.Node!);
@@ -3119,7 +3144,10 @@ public static class DocumentLayout
                     scopeShift += ReplaceScopeRange(scope, natural[index].ScopeStart + scopeShift, natural[index].ScopeCount, () => relaidItem = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, forcedHeight: Math.Max(0, cellH - m.Top - m.Bottom), suppressCollapse: true, cbHeight: definiteContentHeight));
                     laidItem = relaidItem;
                 }
-                fragments.AddRange(Translate(laidItem.Fragments, cellX + m.Left - laidItem.BorderBox.X + laidItem.OffsetX, cellY + m.Top - laidItem.BorderBox.Y + laidItem.OffsetY));
+                double itemDx = cellX + m.Left - laidItem.BorderBox.X + laidItem.OffsetX;
+                double itemDy = cellY + m.Top - laidItem.BorderBox.Y + laidItem.OffsetY;
+                fragments.AddRange(Translate(laidItem.Fragments, itemDx, itemDy));
+                TranslateScopeRange(scope, natural[index].ScopeStart + scopeShiftBefore, natural[index].ScopeCount + (scopeShift - scopeShiftBefore), itemDx, itemDy);
             }
             double height = rowCount == 0 ? 0 : rowY[rowCount - 1] + rowHeights[rowCount - 1];
             return (height, fragments);
@@ -3138,33 +3166,38 @@ public static class DocumentLayout
             for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + columnGap;
             int rows = (entries.Count + columns - 1) / columns;
             var rowHeights = new double[rows];
-            var laid = new List<(int Index, Rect Border, List<Fragment> Fragments, double MarginTop, double MarginLeft, double OffsetX, double OffsetY)>();
+            var laid = new List<(int Index, Rect Border, List<Fragment> Fragments, double MarginTop, double MarginLeft, double OffsetX, double OffsetY, int ScopeStart, int ScopeCount)>();
             for (int index = 0; index < entries.Count; index++)
             {
                 int col = index % columns, row = index / columns;
                 var entry = entries[index];
                 if (entry.Run is not null)
                 {
+                    int runScopeStart = scope.Items.Count;
                     var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
-                    laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0));
+                    laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0, runScopeStart, scope.Items.Count - runScopeStart));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
                 else
                 {
+                    int itemScopeStart = scope.Items.Count;
                     var itemLayout = LayoutBox(entry.Node!, 0, 0, trackWidths[col], fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight);
                     var itemStyle = StyleOf(entry.Node!);
                     var m = Edges(itemStyle, "margin", Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), trackWidths[col], trackWidths[col], 0));
-                    laid.Add((index, itemLayout.BorderBox, itemLayout.Fragments, m.Top, m.Left, itemLayout.OffsetX, itemLayout.OffsetY));
+                    laid.Add((index, itemLayout.BorderBox, itemLayout.Fragments, m.Top, m.Left, itemLayout.OffsetX, itemLayout.OffsetY, itemScopeStart, scope.Items.Count - itemScopeStart));
                     rowHeights[row] = Math.Max(rowHeights[row], itemLayout.BorderBox.Height + m.Top + m.Bottom);
                 }
             }
             var rowY = new double[rows];
             for (int r = 1; r < rows; r++) rowY[r] = rowY[r - 1] + rowHeights[r - 1] + rowGap;
             var fragments = new List<Fragment>();
-            foreach (var (index, border, itemFragments, marginTop, marginLeft, offsetX, offsetY) in laid)
+            foreach (var (index, border, itemFragments, marginTop, marginLeft, offsetX, offsetY, itemScopeStart2, itemScopeCount2) in laid)
             {
                 int col = index % columns, row = index / columns;
-                fragments.AddRange(Translate(itemFragments, contentX + trackX[col] + marginLeft - border.X + offsetX, contentY + rowY[row] + marginTop - border.Y + offsetY));
+                double sdx = contentX + trackX[col] + marginLeft - border.X + offsetX;
+                double sdy = contentY + rowY[row] + marginTop - border.Y + offsetY;
+                fragments.AddRange(Translate(itemFragments, sdx, sdy));
+                TranslateScopeRange(scope, itemScopeStart2, itemScopeCount2, sdx, sdy);
             }
             double height = rows == 0 ? 0 : rowY[rows - 1] + rowHeights[rows - 1];
             return (height, fragments);
