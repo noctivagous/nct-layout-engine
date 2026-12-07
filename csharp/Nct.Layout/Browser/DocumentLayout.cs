@@ -3646,6 +3646,25 @@ public static class DocumentLayout
                     double ibBaseline = Math.Max(0, ibMargin.Top + (ibLayout.Baseline ?? ibLayout.BorderBox.Height));
                     double ibHeight = Math.Max(0, Math.Max(ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom, ibBaseline));
                     var ibAlign = nodeStyle?.Get("vertical-align") switch { "top" => LineAlign.Top, "bottom" => LineAlign.Bottom, _ => LineAlign.Baseline };
+                    if (ibAlign == LineAlign.Baseline && nodeStyle?.Get("vertical-align") == "middle")
+                    {
+                        // vertical-align: middle (CSS 2.1 10.8.1):
+                        // the box's vertical midpoint sits on the
+                        // line's baseline shifted up by half the
+                        // PARENT's x-height. In the line builder's
+                        // ascent/descent model that is a synthetic
+                        // baseline of half the item's margin-box
+                        // height plus half the x-height: the item
+                        // centres on baseline - xHeight/2 and grows
+                        // the line by exactly its extents above and
+                        // below that point. (The kernel #latest
+                        // button cell read 52 against Chrome's 48
+                        // under plain baseline alignment, and the
+                        // #donors logos' centres missed by 5;
+                        // section 210.)
+                        double xHeight = measurer.XHeight(inheritedFontSize, inheritedFace) ?? inheritedFontSize / 2;
+                        ibBaseline = (ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom) / 2 + xHeight / 2;
+                    }
                     // Negative margins can make the margin-box advance
                     // negative; line items require a nonnegative footprint.
                     // The stored margin still positions the painted border box.
