@@ -358,6 +358,46 @@ public static class CssShorthand
         return [(property + "-top", top), (property + "-right", right), (property + "-bottom", bottom), (property + "-left", left)];
     }
 
+    /// <summary>Expands the flex shorthand into flex-grow, flex-shrink
+    /// and flex-basis: none is 0 0 auto, auto is 1 1 auto, initial is
+    /// 0 1 auto; otherwise the numeric tokens are grow then shrink and
+    /// the remaining token is the basis. Omitted components take the
+    /// shorthand's own defaults (grow 1, shrink 1, basis 0%) -- a lone
+    /// basis token (flex: 100px) therefore implies grow 1, and a third
+    /// numeric token is the basis only when it is a unitless zero
+    /// (flex: 1 1 0). Negative factors or surplus tokens expand to
+    /// nothing: the declaration is invalid and sets no longhand.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandFlex(string source)
+    {
+        var tokens = Tokenize(source);
+        if (tokens.Count == 1)
+        {
+            if (tokens[0] == "none") return [("flex-grow", "0"), ("flex-shrink", "0"), ("flex-basis", "auto")];
+            if (tokens[0] == "auto") return [("flex-grow", "1"), ("flex-shrink", "1"), ("flex-basis", "auto")];
+            if (tokens[0] == "initial") return [("flex-grow", "0"), ("flex-shrink", "1"), ("flex-basis", "auto")];
+        }
+        if (tokens.Count is < 1 or > 3) return [];
+        string? grow = null, shrink = null, basis = null;
+        foreach (var token in tokens)
+        {
+            if (double.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number))
+            {
+                if (number < 0) return [];
+                if (grow is null) grow = token;
+                else if (shrink is null) shrink = token;
+                else if (number == 0 && basis is null) basis = token;
+                else return [];
+            }
+            else
+            {
+                if (basis is not null) return [];
+                basis = token;
+            }
+        }
+        if (grow is null && basis is null) return [];
+        return [("flex-grow", grow ?? "1"), ("flex-shrink", shrink ?? "1"), ("flex-basis", basis ?? "0%")];
+    }
+
     /// <summary>Splits a declaration value into top-level tokens: whitespace
     /// inside parentheses or quotes does not split, so functional values
     /// (rgb(...), light-dark(...)) and quoted family names stay whole.</summary>

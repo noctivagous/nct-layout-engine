@@ -583,6 +583,9 @@ public static class Cascade
                 else if (property is "margin" or "padding")
                     foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "flex")
+                    foreach (var (longhand, value) in CssShorthand.ExpandFlex(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
             }
             return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
@@ -877,7 +880,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
@@ -896,6 +899,7 @@ public static class Cascade
                         "border" => CssShorthand.ExpandBorder(substituted),
                         "border-top" or "border-right" or "border-bottom" or "border-left" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
                         "font" => CssShorthand.ExpandFont(substituted),
+                        "flex" => CssShorthand.ExpandFlex(substituted),
                         _ => CssShorthand.ExpandEdgeShorthand(shorthand, substituted),
                     };
                 var candidates = shorthand switch
@@ -904,6 +908,7 @@ public static class Cascade
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
+                    "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
                 foreach (var longhand in candidates)
@@ -958,7 +963,7 @@ public static class Cascade
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex" })
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
                 var longhands = shorthand switch
@@ -967,6 +972,7 @@ public static class Cascade
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
+                    "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
                 values.Remove(shorthand);
