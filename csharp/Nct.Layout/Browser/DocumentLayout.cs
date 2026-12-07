@@ -844,6 +844,26 @@ public static class DocumentLayout
             _ => ClearSide.None
         };
 
+        /// <summary>The legacy -webkit-line-clamp combination on one
+        /// element (section 203): display -webkit-box (or
+        /// -webkit-inline-box) with -webkit-box-orient: vertical and a
+        /// positive-integer -webkit-line-clamp. Anything less -- no box
+        /// display, a horizontal or absent orient, clamp none / zero /
+        /// unparseable -- is inert, as Chrome's fixtures pin: the
+        /// clamp exists only as the whole combination. (overflow is
+        /// NOT part of it: Chrome clamps with overflow visible too.)
+        /// Returns the line count, or null when the combination is
+        /// absent.</summary>
+        private static int? OwnLineClamp(ComputedStyle? style)
+        {
+            if (style is null) return null;
+            if (style.Get("display") is not ("-webkit-box" or "-webkit-inline-box")) return null;
+            if (style.Get("-webkit-box-orient") != "vertical") return null;
+            var raw = style.Get("-webkit-line-clamp");
+            if (raw is null) return null;
+            return int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= 1 ? n : null;
+        }
+
         private static bool IsPositionedOutOfFlow(ComputedStyle? style) => style?.Get("position") is "absolute" or "fixed";
 
         // ----- max-content -----
@@ -1463,15 +1483,15 @@ public static class DocumentLayout
             return new(x, y, Math.Max(a.X + a.Width, b.X + b.Width) - x, Math.Max(a.Y + a.Height, b.Y + b.Height) - y);
         }
 
-        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null)
+        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
         {
-            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight);
+            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp);
             Profile.EnterBox(box);
-            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight); }
+            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp); }
             finally { Profile.ExitBox(); }
         }
 
-        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null)
+        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -1485,6 +1505,13 @@ public static class DocumentLayout
             var effectiveWhiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
             var effectiveWordBreak = style?.Get("word-break") ?? inheritedWordBreak;
             var effectiveLineBreak = style?.Get("line-break") ?? inheritedLineBreak;
+            // The legacy line clamp (section 203): this box's own
+            // -webkit-box combination wins; an anonymous box (no style
+            // of its own) passes the clamp of the element whose content
+            // it wraps down to the runs it holds; any other box stops
+            // it -- the clamp applies to the -webkit-box element's own
+            // line boxes, never through a real child box.
+            var effectiveLineClamp = OwnLineClamp(style) ?? (box.Value.Anonymous ? inheritedLineClamp : null);
             var widthContext = Ctx(fontSize, effectiveFace, cbWidth, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", widthContext);
             var padding = Edges(style, "padding", widthContext);
@@ -1758,7 +1785,7 @@ public static class DocumentLayout
                 var (restHeight, restFragments, restLines, restLast, restFirst) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     false,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize),
-                    skipChild: legendBox, childCbHeight: definiteContentHeight);
+                    skipChild: legendBox, childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
                 naturalHeight = restHeight + legendHeight - border.Top;
                 childFragments = [.. legendLaid.Fragments, .. restFragments];
                 childLines = [.. legendLaid.Lines, .. restLines];
@@ -1769,7 +1796,7 @@ public static class DocumentLayout
             {
                 (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
-                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight);
+                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
                 blockFlowChildren = true;
             }
 
@@ -2067,7 +2094,7 @@ public static class DocumentLayout
             return EstablishesBfc(node);
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null)
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null, int? lineClamp = null)
         {
             // A box that establishes a block formatting context
             // scopes its floats to itself: they neither narrow nor
@@ -2112,7 +2139,7 @@ public static class DocumentLayout
                 if (element && childStyle?.Get("float") is "left" or "right")
                 {
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
-                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                     // A float's margin box can go negative when the
                     // margins outweigh the border box (weather.gov's
                     // .header-noaa: float:left, width 60px,
@@ -2183,7 +2210,7 @@ public static class DocumentLayout
                         int scopeMark = scope.Items.Count;
                         double childTop = finalY;
                         var cbRect = new Rect(contentX, contentY, contentWidth, 1_000_000);
-                        var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                        var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                         laid = probe;
                         if (Length(childStyle, "width", childContext) is not null || childStyle?.Get("width") is "fit-content" or "min-content" or "max-content")
                         {
@@ -2191,12 +2218,12 @@ public static class DocumentLayout
                             for (int pass = 0; pass < 6; pass++)
                             {
                                 var interval = floats.AvailableIn(childTop, Math.Max(probe.BorderBox.Height, 1), cbRect);
-                                if (marginBoxWidth <= interval.Width + 0.01) { RollbackScope(scope, scopeMark); laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight); break; }
+                                if (marginBoxWidth <= interval.Width + 0.01) { RollbackScope(scope, scopeMark); laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp); break; }
                                 var bottoms = floats.Floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < childTop + Math.Max(probe.BorderBox.Height, 1) && f.Bounds.Y + f.Bounds.Height > childTop).Select(f => f.Bounds.Y + f.Bounds.Height).ToArray();
                                 if (bottoms.Length == 0) break;
                                 childTop = bottoms.Min();
                                 RollbackScope(scope, scopeMark);
-                                probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                                probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                                 laid = probe;
                             }
                         }
@@ -2208,7 +2235,7 @@ public static class DocumentLayout
                                 var interval = floats.AvailableIn(childTop, Math.Max(guessHeight, 1), cbRect);
                                 if (interval.Left <= contentX + 0.01 && interval.Right >= contentX + contentWidth - 0.01) break;
                                 RollbackScope(scope, scopeMark);
-                                var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                                var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                                 laid = attempt;
                                 if (Math.Abs(attempt.BorderBox.Height - guessHeight) < 0.01) break;
                                 guessHeight = attempt.BorderBox.Height;
@@ -2218,7 +2245,7 @@ public static class DocumentLayout
                     }
                     else
                     {
-                        laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
+                        laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                     }
                     // A block-level child centres under a container
                     // whose text-align is the <center> element's
@@ -2284,7 +2311,7 @@ public static class DocumentLayout
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
                 topChainSpent = true;
-                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight);
+                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 if (rawLines.Count > 0) lastBaseline = rawLines[^1].Baseline;
@@ -2987,7 +3014,7 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null)
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null)
         {
             var inlineFragments = new List<InlineFragment>();
             var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
@@ -3567,6 +3594,135 @@ public static class DocumentLayout
                 else if (!inlineFragments[fi].NoBreakBefore)
                     inlineFragments[fi] = inlineFragments[fi] with { NoBreakBefore = true };
             }
+            void ApplyLineClamp(InlineLayout firstLayout, int clampCount)
+            {
+                var fragById = new Dictionary<string, InlineFragment>(StringComparer.Ordinal);
+                foreach (var f in inlineFragments) fragById[f.Id] = f;
+                var keep = new HashSet<string>(StringComparer.Ordinal);
+                for (int li = 0; li < clampCount - 1; li++)
+                    foreach (var id in firstLayout.Lines[li].Fragments) keep.Add(id);
+                var lastLine = firstLayout.Lines[clampCount - 1];
+                var keptLast = new List<string>(lastLine.Fragments);
+                foreach (var id in keptLast) keep.Add(id);
+                // The ellipsis is measured in the last word's font on
+                // the clamped line (the run's font when the line holds
+                // no word of its own).
+                double ellipsisFontSize = fontSize;
+                var ellipsisFace = face ?? FontFace.Default;
+                string? ellipsisColor = color;
+                TreeDocument<BoxData>.Node? ellipsisBox = null;
+                foreach (var id in keptLast)
+                    if (words.TryGetValue(id, out var wLast))
+                    { ellipsisFontSize = wLast.FontSize; ellipsisFace = wLast.Face; ellipsisColor = wLast.Color; ellipsisBox = wLast.Box; }
+                double ellipsisWidth = measurer.Measure("\u2026", ellipsisFontSize, ellipsisFace).Size.Width;
+                // The interval the clamped line was broken against:
+                // the run width, narrowed by floats at that band.
+                double lineLeft = absX, segRight = absX + width;
+                if (keptLast.Count > 0 && firstLayout.Fragments.TryGetValue(keptLast[0], out var firstRect)) lineLeft = firstRect.X;
+                if (floats is not null)
+                {
+                    var interval = floats.LineIntervalAt(lastLine.Bounds.Y, lastLine.Bounds.Height);
+                    segRight = Math.Min(absX + width, interval.Right);
+                    lineLeft = Math.Max(lineLeft, Math.Max(absX, interval.Left));
+                }
+                double avail = Math.Max(0, segRight - lineLeft);
+                double Accounted()
+                {
+                    double s = 0;
+                    foreach (var id in keptLast) s += fragById[id].Size.Width;
+                    return s;
+                }
+                // Truncate from the line's end until the ellipsis
+                // fits: an item that is not a word drops whole; a word
+                // is cut character by character (batched while the
+                // excess is large, single-stepped at the boundary, so
+                // the cut lands where Chrome's does -- the ellipsis
+                // takes the place of the first dropped character,
+                // after any space that precedes it, which the kept
+                // items' advances already account).
+                while (keptLast.Count > 0 && Accounted() + ellipsisWidth > avail)
+                {
+                    var lastId = keptLast[^1];
+                    if (words.TryGetValue(lastId, out var w) && w.Text.Length > 0)
+                    {
+                        double excess = Accounted() + ellipsisWidth - avail;
+                        double avg = fragById[lastId].Size.Width / w.Text.Length;
+                        int drop = avg > 0 ? Math.Min(w.Text.Length, Math.Max(1, (int)Math.Floor(excess / avg))) : 1;
+                        var newText = w.Text[..^drop];
+                        if (newText.Length == 0) { keptLast.RemoveAt(keptLast.Count - 1); continue; }
+                        var m = measurer.Measure(newText, w.FontSize, w.Face);
+                        var orig = fragById[lastId];
+                        var replacement = orig with { Size = new Size(m.Size.Width, orig.Size.Height), TrailingHang = 0 };
+                        fragById[lastId] = replacement;
+                        inlineFragments[inlineFragments.FindIndex(f => f.Id == lastId)] = replacement;
+                        words[lastId] = (w.Box, newText, w.FontSize, w.Color, w.Face, w.RunOffset, w.SourceOffset);
+                        // Inline-element parts slice this item by
+                        // character range: clamp them to the shortened
+                        // text so the union pass stays in range.
+                        foreach (var entry in inlineElements.Values)
+                        {
+                            var parts = entry.Parts;
+                            for (int pi = 0; pi < parts.Count; pi++)
+                            {
+                                var p = parts[pi];
+                                if (p.Id != lastId || p.Length <= 0) continue;
+                                int start = Math.Min(p.Start, newText.Length);
+                                int length = Math.Min(p.Length, newText.Length - start);
+                                if (start != p.Start || length != p.Length) parts[pi] = (p.Id, start, length);
+                            }
+                        }
+                    }
+                    else keptLast.RemoveAt(keptLast.Count - 1);
+                }
+                // Remove everything the clamp clips: the items of the
+                // lines past the count, and whatever the truncation
+                // dropped from the last kept line. Inline-element
+                // parts referencing removed items go with them (the
+                // union pass resolves every part against the final
+                // layout).
+                var removeIds = new HashSet<string>(StringComparer.Ordinal);
+                for (int li = clampCount; li < firstLayout.Lines.Count; li++)
+                    foreach (var id in firstLayout.Lines[li].Fragments) removeIds.Add(id);
+                foreach (var id in lastLine.Fragments)
+                    if (!keptLast.Contains(id)) removeIds.Add(id);
+                if (removeIds.Count > 0)
+                {
+                    inlineFragments.RemoveAll(f => removeIds.Contains(f.Id));
+                    foreach (var entry in inlineElements.Values)
+                        entry.Parts.RemoveAll(p => removeIds.Contains(p.Id));
+                }
+                // The ellipsis item closes the clamped line. It is a
+                // word in the words table (so it paints and appears in
+                // the line records) whose run offset sits past the
+                // run's text: bidi gives it the base level, and the
+                // record merger never joins it to the kept text (the
+                // clipped text stands between them in the run).
+                var anchor = keptLast.Count > 0 ? fragById[keptLast[^1]] : null;
+                var ellipsisId = (keptLast.Count > 0 ? keptLast[^1] : run[0].Id) + "#clamp";
+                var ellipsisMeasure = measurer.Measure("\u2026", ellipsisFontSize, ellipsisFace);
+                inlineFragments.Add(new(ellipsisId,
+                    new Size(ellipsisWidth, anchor?.Size.Height ?? ellipsisMeasure.Size.Height),
+                    anchor?.Baseline ?? ellipsisMeasure.Baseline));
+                words[ellipsisId] = (ellipsisBox ?? run[0], "\u2026", ellipsisFontSize, ellipsisColor, ellipsisFace, runText.Length, 0);
+            }
+            // The legacy line clamp (section 203), applied as line
+            // construction: when the run's block carries a clamp count
+            // and the run lays out to more lines than the count, the
+            // first layout (the same call the run makes below) learns
+            // the lines, ApplyLineClamp removes the clipped content
+            // and closes the last kept line with an ellipsis, and the
+            // layout below runs on the clamped item list -- so the
+            // clamped size is the run's size for every consumer
+            // (block height, flex stretch, baselines) by construction,
+            // not by a height adjustment after the fact.
+            var bounds = new Rect(absX, absY, width, 0);
+            if (lineClamp is { } clampCount && clampCount >= 1)
+            {
+                var firstLayout = floats is not null
+                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats)
+                    : InlineFormatting.Layout(bounds, inlineFragments);
+                if (firstLayout.Lines.Count > clampCount) ApplyLineClamp(firstLayout, clampCount);
+            }
             // Bidirectional resolution for the whole run: the document
             // stays in logical order; the levels arrange each line's items
             // in visual order after line breaking (which UAX #9 requires
@@ -3589,7 +3745,6 @@ public static class DocumentLayout
             // also separate from it — see the ordering pass).
             var glyphOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
             double GlyphOffsetOf(string id) => glyphOffsets.TryGetValue(id, out var go) ? go : 0;
-            var bounds = new Rect(absX, absY, width, 0);
             var layout = floats is not null
                 ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats)
                 : InlineFormatting.Layout(bounds, inlineFragments);

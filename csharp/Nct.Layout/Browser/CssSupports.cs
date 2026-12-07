@@ -56,7 +56,7 @@ public static class CssSupports
         "max-height", "max-width", "min-height", "min-width", "opacity", "overflow", "padding",
         "padding-bottom", "padding-left", "padding-right", "padding-top", "position", "right",
         "table-layout", "text-align", "top", "transform", "transform-origin", "vertical-align",
-        "visibility", "white-space", "width", "word-break",
+        "visibility", "white-space", "width", "word-break", "-webkit-box-orient", "-webkit-line-clamp",
     };
 
     /// <summary>Properties whose value must be a length (or a sizing
@@ -79,6 +79,7 @@ public static class CssSupports
         "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "none",
         "table", "table-row", "table-cell", "table-row-group", "table-header-group", "table-footer-group",
         "table-column", "table-column-group", "table-caption", "list-item", "contents", "flow-root",
+        "-webkit-box", "-webkit-inline-box",
     };
 
     /// <summary>Normalizes a display value to the single-keyword

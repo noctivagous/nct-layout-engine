@@ -137,9 +137,9 @@ public static class BoxGeneration
         {
             switch (display)
             {
-                case "block": case "list-item": case "flow-root": return BoxKind.Block;
+                case "block": case "list-item": case "flow-root": case "-webkit-box": return BoxKind.Block;
                 case "inline": return BoxKind.Inline;
-                case "inline-block": return BoxKind.InlineBlock;
+                case "inline-block": case "-webkit-inline-box": return BoxKind.InlineBlock;
                 case "flex": case "inline-flex": return BoxKind.Flex;
                 case "grid": case "inline-grid": return BoxKind.Grid;
                 case "table": return BoxKind.Table;
