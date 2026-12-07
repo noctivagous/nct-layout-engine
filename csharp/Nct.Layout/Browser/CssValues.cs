@@ -62,24 +62,42 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
 /// coefficient per unit; lengths and percentages mix freely). The
 /// type rules are enforced while parsing: a number cannot be added
 /// to a length, two lengths cannot be multiplied, and the divisor
-/// must be a non-zero number — violations raise FormatException, so
+/// must be a non-zero number -- violations raise FormatException, so
 /// an invalid calc behaves exactly like an invalid length at every
 /// call site (the declaration is treated as unset). Nesting and
 /// parentheses are supported; a nested calc() is a parenthesised
-/// group. min()/max()/clamp() are not part of this type. Parse also
-/// accepts a plain length, percentage or number, so a call site can
+/// group. The math functions min(), max() and clamp() are part of
+/// the type: a linear sum cannot order mixed units before a
+/// resolution context exists, so a value carrying one keeps a small
+/// node tree (Node) whose leaves are plain sums and numbers, and
+/// the ordering happens in ResolveLength against the caller's
+/// context -- percentages inside a function resolve against the same
+/// base as the sum's own percentage terms, and an argument that
+/// cannot resolve (a percentage with no base) makes the whole value
+/// unresolvable, exactly like an unresolvable sum term. A function
+/// whose arguments are all numbers folds to a plain number at parse
+/// time (no context can change the ordering of numbers). Function
+/// arguments must agree in type -- all numbers or all lengths /
+/// percentages; a mix is a FormatException, as is a wrong argument
+/// count (min()/max() take one or more, clamp() exactly three).
+/// Parse also accepts a plain length, percentage or number, and a
+/// bare min()/max()/clamp() as the whole value, so a call site can
 /// route every value through it. Tokenisation follows CSS: a sign
 /// directly attached to digits is part of the number token, which
 /// is what makes "calc(100% -10px)" invalid (two operands, no
 /// operator) while "calc(100% - 10px)" parses.</summary>
 public readonly record struct CssCalc
 {
-    private readonly double[]? terms; // by (int)CssLengthUnit; null iff number-typed
+    private readonly double[]? terms; // by (int)CssLengthUnit; null iff number-typed or function-typed
+    private readonly Node? root; // non-null iff the value carries min()/max()/clamp() nodes
     public double Number { get; }
-    public bool IsNumber => terms is null;
+    public bool IsNumber => terms is null && root is null;
 
-    private CssCalc(double number) { terms = null; Number = number; }
-    private CssCalc(double[] terms) { this.terms = terms; Number = 0; }
+    private CssCalc(double number) { terms = null; root = null; Number = number; }
+    private CssCalc(double[] terms) { this.terms = terms; root = null; Number = 0; }
+    private CssCalc(Node root) { terms = null; this.root = root; Number = 0; }
+
+    private bool HasNodes => root is not null;
 
     private static CssCalc FromLength(CssLength length)
     {
@@ -92,7 +110,10 @@ public readonly record struct CssCalc
     {
         ArgumentNullException.ThrowIfNull(source);
         var trimmed = source.Trim();
-        if (!trimmed.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
+        if (!trimmed.StartsWith("calc(", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.StartsWith("min(", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.StartsWith("max(", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase))
         {
             if (CssLength.TryParse(trimmed, out var length)) return FromLength(length);
             if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)) return new(number);
@@ -118,6 +139,7 @@ public readonly record struct CssCalc
     /// length zero.</summary>
     public double? ResolveLength(CssLengthContext context)
     {
+        if (root is { } node) return node.EvalLength(context);
         if (IsNumber) return Number == 0 ? 0 : null;
         double total = 0;
         foreach (var unit in Enum.GetValues<CssLengthUnit>())
@@ -133,6 +155,11 @@ public readonly record struct CssCalc
 
     private static CssCalc Add(CssCalc a, CssCalc b, bool subtract)
     {
+        if (a.HasNodes || b.HasNodes)
+        {
+            if (a.IsNumber || b.IsNumber) throw new FormatException("calc(): a number cannot be added to a length or percentage.");
+            return new(new BinaryNode(subtract ? '-' : '+', NodeOf(a), NodeOf(b)));
+        }
         if (a.IsNumber && b.IsNumber) return new(a.Number + (subtract ? -b.Number : b.Number));
         if (a.IsNumber || b.IsNumber) throw new FormatException("calc(): a number cannot be added to a length or percentage.");
         var terms = new double[a.terms!.Length];
@@ -142,6 +169,12 @@ public readonly record struct CssCalc
 
     private static CssCalc Multiply(CssCalc a, CssCalc b)
     {
+        if (a.HasNodes || b.HasNodes)
+        {
+            if (a.IsNumber) return new(new BinaryNode('*', NodeOf(a), NodeOf(b)));
+            if (b.IsNumber) return new(new BinaryNode('*', NodeOf(a), NodeOf(b)));
+            throw new FormatException("calc(): two lengths cannot be multiplied.");
+        }
         if (a.IsNumber && b.IsNumber) return new(a.Number * b.Number);
         if (a.IsNumber) return Scale(b, a.Number);
         if (b.IsNumber) return Scale(a, b.Number);
@@ -152,7 +185,134 @@ public readonly record struct CssCalc
     {
         if (!b.IsNumber) throw new FormatException("calc(): the divisor must be a number.");
         if (b.Number == 0) throw new FormatException("calc(): division by zero.");
+        if (a.HasNodes) return new(new BinaryNode('/', NodeOf(a), NodeOf(b)));
         return a.IsNumber ? new(a.Number / b.Number) : Scale(a, 1 / b.Number);
+    }
+
+    /// <summary>The node form of a value: the tree itself for a
+    /// function-typed value, a number leaf for a plain number, a sum
+    /// leaf for a plain length sum.</summary>
+    private static Node NodeOf(CssCalc value) =>
+        value.root is { } node ? node : value.IsNumber ? new NumberNode(value.Number) : new SumNode(value);
+
+    /// <summary>Builds a min()/max() value from its parsed arguments:
+    /// all-number arguments fold to the plain number (no context can
+    /// change the ordering of numbers); all-length arguments keep a
+    /// node; a mix of the two types is invalid, as in CSS.</summary>
+    private static CssCalc BuildMinMax(bool isMin, List<CssCalc> args)
+    {
+        if (args.All(arg => arg.IsNumber))
+            return new(isMin ? args.Min(arg => arg.Number) : args.Max(arg => arg.Number));
+        if (args.Any(arg => arg.IsNumber))
+            throw new FormatException("min()/max(): the arguments must be all numbers or all lengths/percentages.");
+        return new(new MinMaxNode(isMin, args.Select(NodeOf).ToArray()));
+    }
+
+    /// <summary>Builds a clamp() value from its three parsed
+    /// arguments, with the same typing rule as min()/max(). The
+    /// result is max(MIN, min(VAL, MAX)), so a MIN above MAX yields
+    /// MIN, as CSS Values 4 defines.</summary>
+    private static CssCalc BuildClamp(CssCalc min, CssCalc value, CssCalc max)
+    {
+        if (min.IsNumber && value.IsNumber && max.IsNumber)
+            return new(Math.Max(min.Number, Math.Min(value.Number, max.Number)));
+        if (min.IsNumber || value.IsNumber || max.IsNumber)
+            throw new FormatException("clamp(): the arguments must be all numbers or all lengths/percentages.");
+        return new(new ClampNode(NodeOf(min), NodeOf(value), NodeOf(max)));
+    }
+
+    /// <summary>A node in a function-typed value's tree. Evaluation
+    /// happens against the resolution context at ResolveLength time:
+    /// a node that cannot resolve (a percentage with no base in any
+    /// leaf beneath it) makes the whole value unresolvable, the same
+    /// contract as an unresolvable term in a plain sum.</summary>
+    private abstract record Node
+    {
+        public abstract bool IsNumberTyped { get; }
+        public abstract double EvalNumber();
+        public abstract double? EvalLength(CssLengthContext context);
+    }
+
+    private sealed record NumberNode(double Value) : Node
+    {
+        public override bool IsNumberTyped => true;
+        public override double EvalNumber() => Value;
+        public override double? EvalLength(CssLengthContext context) => null;
+    }
+
+    private sealed record SumNode(CssCalc Sum) : Node
+    {
+        public override bool IsNumberTyped => false;
+        public override double EvalNumber() => throw new InvalidOperationException("A length sum has no number value.");
+        public override double? EvalLength(CssLengthContext context) => Sum.ResolveLength(context);
+    }
+
+    private sealed record MinMaxNode(bool IsMin, IReadOnlyList<Node> Args) : Node
+    {
+        public override bool IsNumberTyped => false;
+        public override double EvalNumber() => throw new InvalidOperationException("A min()/max() of lengths has no number value.");
+        public override double? EvalLength(CssLengthContext context)
+        {
+            double best = IsMin ? double.PositiveInfinity : double.NegativeInfinity;
+            foreach (var arg in Args)
+            {
+                if (arg.EvalLength(context) is not { } value) return null;
+                best = IsMin ? Math.Min(best, value) : Math.Max(best, value);
+            }
+            return double.IsFinite(best) ? best : null;
+        }
+    }
+
+    private sealed record ClampNode(Node Min, Node Value, Node Max) : Node
+    {
+        public override bool IsNumberTyped => false;
+        public override double EvalNumber() => throw new InvalidOperationException("A clamp() of lengths has no number value.");
+        public override double? EvalLength(CssLengthContext context)
+        {
+            if (Min.EvalLength(context) is not { } min) return null;
+            if (Value.EvalLength(context) is not { } value) return null;
+            if (Max.EvalLength(context) is not { } max) return null;
+            var result = Math.Max(min, Math.Min(value, max));
+            return double.IsFinite(result) ? result : null;
+        }
+    }
+
+    /// <summary>An arithmetic combination involving a function node.
+    /// Addition and subtraction combine two length-typed sides;
+    /// multiplication and division pair a number side (a NumberNode:
+    /// divisors and factors are plain numbers by the parser's type
+    /// rules, function-typed numbers having folded at parse time)
+    /// with a length-typed side.</summary>
+    private sealed record BinaryNode(char Op, Node Left, Node Right) : Node
+    {
+        public override bool IsNumberTyped => false;
+        public override double EvalNumber() => throw new InvalidOperationException("An arithmetic node over lengths has no number value.");
+        public override double? EvalLength(CssLengthContext context)
+        {
+            double? result;
+            switch (Op)
+            {
+                case '+':
+                case '-':
+                    if (Left.EvalLength(context) is not { } l || Right.EvalLength(context) is not { } r) return null;
+                    result = Op == '+' ? l + r : l - r;
+                    break;
+                case '*':
+                    var factor = Left.IsNumberTyped ? Left.EvalNumber() : Right.EvalNumber();
+                    var other = Left.IsNumberTyped ? Right : Left;
+                    if (factor == 0) return 0; // a zero factor settles the product even if the other side cannot resolve, as scaling a plain sum to zero terms does
+                    if (other.EvalLength(context) is not { } product) return null;
+                    result = factor * product;
+                    break;
+                case '/':
+                    if (Left.EvalLength(context) is not { } dividend) return null;
+                    result = dividend / Right.EvalNumber();
+                    break;
+                default:
+                    return null;
+            }
+            return result is { } value && double.IsFinite(value) ? value : null;
+        }
     }
 
     private static CssCalc Scale(CssCalc value, double factor)
@@ -162,7 +322,7 @@ public readonly record struct CssCalc
         return new(terms);
     }
 
-    private enum TokKind { Value, Plus, Minus, Star, Slash, LParen, RParen }
+    private enum TokKind { Value, Plus, Minus, Star, Slash, LParen, RParen, Comma, FuncMin, FuncMax, FuncClamp }
     private readonly record struct Tok(TokKind Kind, CssCalc Leaf);
 
     private static List<Tok> Tokenize(string source)
@@ -177,6 +337,7 @@ public readonly record struct CssCalc
             {
                 case '(': tokens.Add(new(TokKind.LParen, default)); i++; continue;
                 case ')': tokens.Add(new(TokKind.RParen, default)); i++; continue;
+                case ',': tokens.Add(new(TokKind.Comma, default)); i++; continue;
                 case '*': tokens.Add(new(TokKind.Star, default)); i++; continue;
                 case '/': tokens.Add(new(TokKind.Slash, default)); i++; continue;
                 case '+': case '-':
@@ -191,10 +352,18 @@ public readonly record struct CssCalc
                 int start = i;
                 while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] is '-' or '_')) i++;
                 var name = source[start..i];
-                if (name.Equals("calc", StringComparison.OrdinalIgnoreCase))
+                var funcKind = name.ToLowerInvariant() switch
+                {
+                    "calc" => (TokKind?)TokKind.LParen,
+                    "min" => TokKind.FuncMin,
+                    "max" => TokKind.FuncMax,
+                    "clamp" => TokKind.FuncClamp,
+                    _ => null
+                };
+                if (funcKind is { } kind)
                 {
                     while (i < source.Length && char.IsWhiteSpace(source[i])) i++;
-                    if (i < source.Length && source[i] == '(') { tokens.Add(new(TokKind.LParen, default)); i++; continue; }
+                    if (i < source.Length && source[i] == '(') { tokens.Add(new(kind, default)); i++; continue; }
                 }
                 throw new FormatException($"Unsupported identifier '{name}' in a calc value.");
             }
@@ -272,6 +441,9 @@ public readonly record struct CssCalc
             {
                 TokKind.Value => token.Leaf,
                 TokKind.LParen => ParseGroup(),
+                TokKind.FuncMin => ParseMinMax(isMin: true),
+                TokKind.FuncMax => ParseMinMax(isMin: false),
+                TokKind.FuncClamp => ParseClamp(),
                 _ => throw new FormatException("Expected a value or '(' in a calc value.")
             };
         }
@@ -282,6 +454,34 @@ public readonly record struct CssCalc
             if (Peek != TokKind.RParen) throw new FormatException("Unbalanced '(' in a calc value.");
             pos++;
             return inner;
+        }
+
+        /// <summary>Parses a min()/max() argument list (the opening
+        /// parenthesis is already consumed): one or more calc-sum
+        /// arguments separated by commas, closed by ')'.</summary>
+        private CssCalc ParseMinMax(bool isMin)
+        {
+            var args = new List<CssCalc> { ParseExpression() };
+            while (Peek == TokKind.Comma) { pos++; args.Add(ParseExpression()); }
+            if (Peek != TokKind.RParen) throw new FormatException("Unbalanced '(' in a min()/max() value.");
+            pos++;
+            return BuildMinMax(isMin, args);
+        }
+
+        /// <summary>Parses a clamp() argument list: exactly three
+        /// calc-sum arguments (minimum, preferred, maximum).</summary>
+        private CssCalc ParseClamp()
+        {
+            var min = ParseExpression();
+            if (Peek != TokKind.Comma) throw new FormatException("clamp() takes exactly three arguments.");
+            pos++;
+            var value = ParseExpression();
+            if (Peek != TokKind.Comma) throw new FormatException("clamp() takes exactly three arguments.");
+            pos++;
+            var max = ParseExpression();
+            if (Peek != TokKind.RParen) throw new FormatException("clamp() takes exactly three arguments.");
+            pos++;
+            return BuildClamp(min, value, max);
         }
     }
 }
@@ -518,7 +718,7 @@ public static class CssShorthand
     /// layer: the balanced function text of a gradient or url() in that
     /// layer, or null when the first layer carries no image (the
     /// shorthand then resets background-image to none). Only the first
-    /// layer is carried — the computed background-image is a single
+    /// layer is carried -- the computed background-image is a single
     /// layer in this slice, which is what the painter consumes.</summary>
     public static string? ExtractImage(string source)
     {
@@ -546,7 +746,7 @@ public static class CssShorthand
                 if (c == '(') d++;
                 else if (c == ')' && --d == 0) return layer[at..(i + 1)];
             }
-            return null; // unbalanced — an invalid value carries no image
+            return null; // unbalanced -- an invalid value carries no image
         }
         return null;
     }
