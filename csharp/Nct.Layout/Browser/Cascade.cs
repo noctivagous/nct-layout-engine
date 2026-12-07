@@ -637,8 +637,48 @@ public static class Cascade
             // natural size alone (cluster K1, section 175).
             if (tag is "td" or "th" or "table" or "col" or "img")
             {
-                if (Dimension(element.GetAttribute("width")) is { } hintW) Hint("width", hintW);
-                if (Dimension(element.GetAttribute("height")) is { } hintH) Hint("height", hintH);
+                var widthAttr = element.GetAttribute("width");
+                var heightAttr = element.GetAttribute("height");
+                if (tag is "img")
+                {
+                    // In a <picture>, the dimension attributes of the
+                    // SELECTED <source> are the img's hints, not the
+                    // img's own: fixture-pinned against Chrome -- a
+                    // selected source carrying either attribute
+                    // displaces the img's pair wholesale (a dimension
+                    // the source lacks stays auto, it does not fall
+                    // back to the img's attribute), and a selected
+                    // source carrying neither leaves the img's own
+                    // pair standing. Selection here mirrors the
+                    // host's image selection on the two inputs the
+                    // cascade can see -- the media condition against
+                    // this computation's media context, and srcset
+                    // presence; the host additionally weighs the
+                    // source's type and candidate validity when it
+                    // picks the file to load (cluster K1, section 179).
+                    if (element.Parent is { } picParent
+                        && string.Equals(picParent.Name, "picture", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (var sibling in picParent.Children)
+                        {
+                            if (sibling.Id == element.Id) break;
+                            if (sibling.Kind != BrowserNodeKind.Element
+                                || !string.Equals(sibling.Name, "source", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (sibling.GetAttribute("media") is { Length: > 0 } sourceMedia
+                                && !(CssStylesheetParser.TryParseMediaCondition(sourceMedia) is { } sourceCondition
+                                    && media.Matches(sourceCondition))) continue;
+                            if (sibling.GetAttribute("srcset") is not { Length: > 0 }) continue;
+                            if (sibling.GetAttribute("width") is not null || sibling.GetAttribute("height") is not null)
+                            {
+                                widthAttr = sibling.GetAttribute("width");
+                                heightAttr = sibling.GetAttribute("height");
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (Dimension(widthAttr) is { } hintW) Hint("width", hintW);
+                if (Dimension(heightAttr) is { } hintH) Hint("height", hintH);
             }
             if (tag is "table")
             {
