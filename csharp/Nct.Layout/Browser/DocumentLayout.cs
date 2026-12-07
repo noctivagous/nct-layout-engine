@@ -240,6 +240,37 @@ public static class DocumentLayout
 
         internal sealed record PendingPositioned(TreeDocument<BoxData>.Node Node, double StaticX, double StaticY, double ParentFontSize, bool Fixed);
 
+        // Section 196 (speculative-layout state isolation): a
+        // layout whose result is discarded -- a probe, a pure
+        // measure, a superseded first attempt -- must not leave
+        // its positioned registrations in the shared scope, or
+        // ResolvePositioned lays each registered element out once
+        // per attempt. RollbackScope drops everything a discarded
+        // attempt appended (used where the attempt is the scope's
+        // tail: the next attempt, or the kept one, registers
+        // afresh). ReplaceScopeRange does the same for a discarded
+        // layout whose registrations sit mid-list (a stretch
+        // re-layout after later items already registered): the
+        // range is removed, the replacement layout registers in
+        // its place, and the tail that followed is restored after
+        // it, so registration order is unchanged; it returns the
+        // shift every later range's start moves by.
+        private static void RollbackScope(PositionedScope scope, int mark)
+        {
+            if (scope.Items.Count > mark)
+                scope.Items.RemoveRange(mark, scope.Items.Count - mark);
+        }
+
+        private static int ReplaceScopeRange(PositionedScope scope, int start, int count, Action relayout)
+        {
+            var tail = scope.Items.GetRange(start + count, scope.Items.Count - (start + count));
+            scope.Items.RemoveRange(start, scope.Items.Count - start);
+            relayout();
+            int shift = scope.Items.Count - start - count;
+            scope.Items.AddRange(tail);
+            return shift;
+        }
+
         internal sealed record BoxLayout(Rect BorderBox, List<Fragment> Fragments, double OffsetX, double OffsetY)
         {
             public IReadOnlyList<LayoutLine> Lines { get; init; } = [];
@@ -2137,6 +2168,19 @@ public static class DocumentLayout
                         // auto-width case re-lays into the interval
                         // while the height the interval depends on
                         // keeps changing.
+                        // Section 196: every layout below but the
+                        // last is a probe whose fragments are
+                        // discarded, so the positioned scope rolls
+                        // back to its entry count before each
+                        // attempt; only the kept attempt's
+                        // positioned descendants stay registered.
+                        // (Before this, an abspos descendant
+                        // registered once per attempt, at each
+                        // attempt's static position, and was laid
+                        // out once per registration -- the gate's
+                        // Q4 fixtures read its box as the union of
+                        // all the attempts' positions.)
+                        int scopeMark = scope.Items.Count;
                         double childTop = finalY;
                         var cbRect = new Rect(contentX, contentY, contentWidth, 1_000_000);
                         var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
@@ -2147,10 +2191,11 @@ public static class DocumentLayout
                             for (int pass = 0; pass < 6; pass++)
                             {
                                 var interval = floats.AvailableIn(childTop, Math.Max(probe.BorderBox.Height, 1), cbRect);
-                                if (marginBoxWidth <= interval.Width + 0.01) { laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight); break; }
+                                if (marginBoxWidth <= interval.Width + 0.01) { RollbackScope(scope, scopeMark); laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight); break; }
                                 var bottoms = floats.Floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < childTop + Math.Max(probe.BorderBox.Height, 1) && f.Bounds.Y + f.Bounds.Height > childTop).Select(f => f.Bounds.Y + f.Bounds.Height).ToArray();
                                 if (bottoms.Length == 0) break;
                                 childTop = bottoms.Min();
+                                RollbackScope(scope, scopeMark);
                                 probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
                                 laid = probe;
                             }
@@ -2162,6 +2207,7 @@ public static class DocumentLayout
                             {
                                 var interval = floats.AvailableIn(childTop, Math.Max(guessHeight, 1), cbRect);
                                 if (interval.Left <= contentX + 0.01 && interval.Right >= contentX + contentWidth - 0.01) break;
+                                RollbackScope(scope, scopeMark);
                                 var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
                                 laid = attempt;
                                 if (Math.Abs(attempt.BorderBox.Height - guessHeight) < 0.01) break;
@@ -2332,7 +2378,12 @@ public static class DocumentLayout
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); continue; }
+                // Section 196: a column run entry is measured here
+                // for its height only and laid out again in the
+                // placement loop, so the measure runs against a
+                // throwaway scope (its positioned descendants
+                // register only in the kept layout).
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
@@ -2351,9 +2402,14 @@ public static class DocumentLayout
                 // flex base when the basis is auto (row: max-content;
                 // column: the laid-out height), and the automatic
                 // minimum size's measure when the minimum is auto.
+                // Section 196: the column measure's result is a
+                // number only -- the item is laid out again for
+                // real in the placement loop -- so it runs against
+                // a throwaway scope and its positioned descendants
+                // register only in the kept layout.
                 double? contentMain = null;
                 double ContentMain() => contentMain ??= column
-                    ? LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight).BorderBox.Height
+                    ? LayoutBox(node, 0, 0, contentWidth, fontSize, new PositionedScope(), null, suppressCollapse: true, cbHeight: definiteContentHeight).BorderBox.Height
                     : MaxContentOuter(node, fontSize) - m.Left - m.Right;
                 double hypothetical;
                 double? basisLength = null;
@@ -2426,13 +2482,14 @@ public static class DocumentLayout
             for (int line = 0; line < resolved.LineCount; line++)
             {
                 var linePlacements = resolved.Placements.Where(p => p.Line == line).ToList();
-                var laid = new List<(FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline)>();
+                var laid = new List<(FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline, int ScopeStart, int ScopeCount)>();
                 foreach (var placement in linePlacements)
                 {
                     var entry = entries.Single(e => e.Id == placement.Id);
                     var m = margins[placement.Id];
                     if (entry.Run is not null)
                     {
+                        int scopeStart = scope.Items.Count;
                         var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         // The raw lines include wordless ones (a line
@@ -2440,10 +2497,11 @@ public static class DocumentLayout
                         // the line records skip those, and a flex item
                         // that is a lone control still has a baseline.
                         double? runBaseline = rawLines.Count > 0 ? rawLines[0].Baseline : runLines.Count > 0 ? runLines[0].Baseline : null;
-                        laid.Add((placement, runBorder, runFragments, m, true, 0, 0, runBaseline));
+                        laid.Add((placement, runBorder, runFragments, m, true, 0, 0, runBaseline, scopeStart, scope.Items.Count - scopeStart));
                     }
                     else
                     {
+                        int scopeStart = scope.Items.Count;
                         var itemLayout = column
                             ? LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, suppressCollapse: true, cbHeight: definiteContentHeight)
                             : LayoutBox(entry.Node!, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, suppressCollapse: true, cbHeight: definiteContentHeight);
@@ -2455,7 +2513,7 @@ public static class DocumentLayout
                         // use the last); a control with no line boxes
                         // reports its host baseline through LayoutBox.
                         double? itemBaseline = itemLayout.FirstBaseline ?? itemLayout.Baseline;
-                        laid.Add((placement, itemLayout.BorderBox, itemLayout.Fragments, m, crossAuto, itemLayout.OffsetX, itemLayout.OffsetY, itemBaseline));
+                        laid.Add((placement, itemLayout.BorderBox, itemLayout.Fragments, m, crossAuto, itemLayout.OffsetX, itemLayout.OffsetY, itemBaseline, scopeStart, scope.Items.Count - scopeStart));
                     }
                 }
                 double lineCross = laid.Count == 0 ? 0 : laid.Max(l => (column ? l.Border.Width : l.Border.Height) + (column ? l.Margin.Left + l.Margin.Right : l.Margin.Top + l.Margin.Bottom));
@@ -2485,13 +2543,14 @@ public static class DocumentLayout
                 double lineBaseline = 0;
                 if (!column && align == "baseline" && laid.Count > 0)
                 {
-                    double BaselineFromMarginTop((FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline) l)
+                    double BaselineFromMarginTop((FlexPlacement Placement, Rect Border, List<Fragment> Fragments, CssEdges<double> Margin, bool CrossAuto, double OffsetX, double OffsetY, double? Baseline, int ScopeStart, int ScopeCount) l)
                         => l.Margin.Top + (l.Baseline ?? (l.Border.Height + l.Margin.Bottom));
                     lineBaseline = laid.Max(BaselineFromMarginTop);
                     double belowBaseline = Math.Max(0, laid.Max(l => l.Margin.Top + l.Border.Height + l.Margin.Bottom - BaselineFromMarginTop(l)));
                     lineCross = Math.Max(lineCross, lineBaseline + belowBaseline);
                 }
-                foreach (var (placement, border, itemFragments, m, crossAuto, offsetX, offsetY, itemBaseline) in laid)
+                int scopeShift = 0;
+                foreach (var (placement, border, itemFragments, m, crossAuto, offsetX, offsetY, itemBaseline, scopeStart, scopeCount) in laid)
                 {
                     double crossSize = column ? border.Width : border.Height;
                     double crossMarginStart = column ? m.Left : m.Top, crossMarginEnd = column ? m.Right : m.Bottom;
@@ -2534,9 +2593,16 @@ public static class DocumentLayout
                             // (kevlar's #guide-inner-content inside
                             // the stretched #guide-content: fragment
                             // 800, child 0, Chrome 744).
-                            var relaid = column
+                            // Section 196: the natural layout above
+                            // is discarded, so its positioned
+                            // registrations are replaced in place by
+                            // the stretched layout's (later items'
+                            // registrations keep their order after
+                            // it).
+                            BoxLayout relaid = null!;
+                            scopeShift += ReplaceScopeRange(scope, scopeStart + scopeShift, scopeCount, () => relaid = column
                                 ? LayoutBox(itemNode, 0, 0, contentWidth, fontSize, scope, null, forcedHeight: placement.MainSize, forcedWidth: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight)
-                                : LayoutBox(itemNode, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, forcedHeight: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight);
+                                : LayoutBox(itemNode, 0, 0, contentWidth, fontSize, scope, null, forcedWidth: placement.MainSize, forcedHeight: stretchedSize, suppressCollapse: true, cbHeight: definiteContentHeight));
                             effBorder = relaid.BorderBox;
                             effFragments = relaid.Fragments;
                             effOffsetX = relaid.OffsetX; effOffsetY = relaid.OffsetY;
@@ -2794,22 +2860,23 @@ public static class DocumentLayout
             }
 
             // ---- item measure at final widths (drives row sizing) ----
-            var natural = new (BoxLayout? Layout, double RunHeight, List<Fragment>? RunFragments, CssEdges<double> Margin)[entries.Count];
+            var natural = new (BoxLayout? Layout, double RunHeight, List<Fragment>? RunFragments, CssEdges<double> Margin, int ScopeStart, int ScopeCount)[entries.Count];
             for (int index = 0; index < entries.Count; index++)
             {
                 var e = entries[index];
                 double cellW = CellWidth(index);
+                int scopeStart = scope.Items.Count;
                 if (e.Run is not null)
                 {
                     var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
-                    natural[index] = (null, runHeight, runFragments, default);
+                    natural[index] = (null, runHeight, runFragments, default, scopeStart, scope.Items.Count - scopeStart);
                 }
                 else
                 {
                     var itemLayout = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight);
                     var itemStyle = StyleOf(e.Node!);
                     var m = Edges(itemStyle, "margin", Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), cellW, cellW, 0));
-                    natural[index] = (itemLayout, 0, null, m);
+                    natural[index] = (itemLayout, 0, null, m, scopeStart, scope.Items.Count - scopeStart);
                 }
             }
             double NaturalHeight(int index) => natural[index].Layout is { } l
@@ -2839,6 +2906,7 @@ public static class DocumentLayout
             // ---- final layout: stretch auto-sized items to their
             // area, translate everything into place ----
             var fragments = new List<Fragment>();
+            int scopeShift = 0;
             for (int index = 0; index < entries.Count; index++)
             {
                 var e = entries[index];
@@ -2858,7 +2926,14 @@ public static class DocumentLayout
                 // it and aligns to the area's start.
                 var heightContext = Ctx(FontSize(itemStyle, fontSize), FaceOf(itemStyle, FontFace.Default), definiteContentHeight, cellW, 0);
                 if (Length(itemStyle, "height", heightContext) is null && Math.Abs(cellH - m.Top - m.Bottom - laidItem.BorderBox.Height) > 0.01 && cellH - m.Top - m.Bottom > laidItem.BorderBox.Height)
-                    laidItem = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, forcedHeight: Math.Max(0, cellH - m.Top - m.Bottom), suppressCollapse: true, cbHeight: definiteContentHeight);
+                {
+                    // Section 196: the natural layout is discarded,
+                    // so its positioned registrations are replaced
+                    // in place by the stretched layout's.
+                    BoxLayout relaidItem = null!;
+                    scopeShift += ReplaceScopeRange(scope, natural[index].ScopeStart + scopeShift, natural[index].ScopeCount, () => relaidItem = LayoutBox(e.Node!, 0, 0, cellW, fontSize, scope, null, forcedHeight: Math.Max(0, cellH - m.Top - m.Bottom), suppressCollapse: true, cbHeight: definiteContentHeight));
+                    laidItem = relaidItem;
+                }
                 fragments.AddRange(Translate(laidItem.Fragments, cellX + m.Left - laidItem.BorderBox.X + laidItem.OffsetX, cellY + m.Top - laidItem.BorderBox.Y + laidItem.OffsetY));
             }
             double height = rowCount == 0 ? 0 : rowY[rowCount - 1] + rowHeights[rowCount - 1];
