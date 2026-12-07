@@ -853,6 +853,7 @@ public static class DocumentLayout
             foreach (var c in node.Children)
             {
                 if (c.Value.ForcedBreak) { widest = Math.Max(widest, segment); segment = 0; have = false; pend = 0; continue; }
+                if (c.Value.Text is null && IsPositionedOutOfFlow(StyleOf(c))) continue;
                 var info = InlineInfo(c, fontSize, face);
                 if (!leadSet) { segLead = info.Lead; if (info.Content || info.Lead > 0) leadSet = true; }
                 if (info.Content)
@@ -905,6 +906,14 @@ public static class DocumentLayout
                 foreach (var child in box.Children)
                 {
                     if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; inlineHave = false; inlinePend = 0; continue; }
+                    // Out-of-flow children contribute nothing to
+                    // intrinsic sizing: an absolutely positioned
+                    // child is sized by its containing block, not
+                    // by its parent, and must not widen the parent
+                    // (the Vector dropdown: the header flex item
+                    // measured its positioned panel's width
+                    // instead of the in-flow button's).
+                    if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
                         if (flexRow) inlineSum += MaxContentOuter(child, fontSize);
@@ -944,7 +953,7 @@ public static class DocumentLayout
                 return parts.Length == 0 ? 0 : parts.Max(p => measurer.Measure(p, fontSize, face).Size.Width);
             }
             if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize);
-            return node.Children.Count == 0 ? 0 : node.Children.Max(c => InlineMinWidth(c, fontSize, face));
+            return node.Children.Where(c => c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c))).Select(c => InlineMinWidth(c, fontSize, face)).DefaultIfEmpty(0).Max();
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
@@ -977,6 +986,7 @@ public static class DocumentLayout
                 double content = 0;
                 foreach (var child in box.Children)
                 {
+                    if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
                     if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default));
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                         content = Math.Max(content, MinContentOuter(child, fontSize));
