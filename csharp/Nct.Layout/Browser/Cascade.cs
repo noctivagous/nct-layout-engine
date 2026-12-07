@@ -297,6 +297,16 @@ public sealed class CssStylesheet
         sheet.Add("blockquote", "margin: 1em 40px");
         sheet.Add("figure", "margin: 1em 40px");
         sheet.Add("pre", "margin: 1em 0");
+        // The pre-formatted elements (HTML rendering): white-space:
+        // pre and the monospace family are UA rules like the margin
+        // -- without them a <pre>'s newlines collapsed in line
+        // construction even though an author's white-space: pre on a
+        // div worked, because the line builder only ever saw the
+        // collapsed default (section 205; the gate's D1). xmp and
+        // listing share Chrome's UA rule and its display.
+        sheet.Add("pre", "white-space: pre; font-family: monospace");
+        sheet.Add("xmp", "display: block; white-space: pre; font-family: monospace; margin: 1em 0");
+        sheet.Add("listing", "display: block; white-space: pre; font-family: monospace; margin: 1em 0");
         sheet.Add("b", "font-weight: bold");
         sheet.Add("strong", "font-weight: bold");
         sheet.Add("i", "font-style: italic");

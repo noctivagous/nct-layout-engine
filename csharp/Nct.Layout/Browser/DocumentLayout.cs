@@ -3275,6 +3275,108 @@ public static class DocumentLayout
                         }
                         return result;
                     }
+                    // The collapsing scan (normal / nowrap, and each
+                    // pre-line segment): whitespace collapses between
+                    // words; a word followed by more text in its node
+                    // carries its trailing space as hang, and a word
+                    // split across text nodes merges into one segment
+                    // (not under per-character breaking, where every
+                    // character must stay its own segment). segBase is
+                    // the segment's offset in the node's text (0 for a
+                    // whole node; a pre-line segment's start for
+                    // pre-line, whose forced breaks sit between
+                    // segments, never inside this scan).
+                    void ScanCollapsed(string segText, int segBase)
+                    {
+                        if (segText.Length > 0 && IsWs(segText[0]) && inlineFragments.Count > 0 && pendingSpace <= 0)
+                        {
+                            pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
+                            pendingOwners = openElements.ToArray();
+                        }
+                        int scan = 0;
+                        bool firstPieceOfNode = true;
+                        while (scan < segText.Length)
+                        {
+                            while (scan < segText.Length && IsWs(segText[scan])) scan++;
+                            if (scan >= segText.Length) break;
+                            int wordStart = scan;
+                            while (scan < segText.Length && !IsWs(segText[scan])) scan++;
+                            var wordText = segText[wordStart..scan];
+                            bool moreWords = false;
+                            for (int k = scan; k < segText.Length; k++) if (!IsWs(segText[k])) { moreWords = true; break; }
+                            var pieces = MeasurePieces(wordText, moreWords);
+                            int pieceOffset = wordStart;
+                            for (int j = 0; j < pieces.Count; j++)
+                            {
+                                var (piece, pieceSize, pieceBaseline, pieceHang) = pieces[j];
+                                bool partEnd = j == pieces.Count - 1 && moreWords;
+                                // Merging across a text-node boundary is
+                                // only valid within one shaping context: a
+                                // font change (size, family, weight, style)
+                                // breaks the run in browsers -- each part is
+                                // shaped with its own font and no kerning
+                                // crosses the seam. A color change or a
+                                // generated-content boundary (either side a
+                                // pseudo box's text) also breaks it: the
+                                // merged fragment paints with one color and
+                                // one identity.
+                                static string? PseudoKeyOf(TreeDocument<BoxData>.Node box) =>
+                                    box.Value.SourceNodeId is { } sid && sid.Contains("::", StringComparison.Ordinal) ? sid : null;
+                                bool sameShapingContext = lastSegmentId is not null
+                                    && words[lastSegmentId].FontSize == nodeFontSize
+                                    && words[lastSegmentId].Face == nodeFace
+                                    && words[lastSegmentId].Color == nodeColor
+                                    && PseudoKeyOf(words[lastSegmentId].Box) == PseudoKeyOf(node)
+                                    && lastSegmentLh == (nodeLh == "normal" ? null : nodeLh);
+                                if (!perChar && firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null && sameShapingContext)
+                                {
+                                    // The previous text node ended mid-word
+                                    // and this one continues it: shape them
+                                    // as ONE segment, or joining scripts
+                                    // (Arabic) break at the seam.
+                                    var prev = words[lastSegmentId];
+                                    // The continuation belongs to the elements
+                                    // open NOW (a different link/span than the
+                                    // segment's first piece): register this
+                                    // piece's character range under them, so
+                                    // their unions slice the merged segment
+                                    // instead of losing it entirely.
+                                    NoteFragment(lastSegmentId, prev.Text.Length, piece.Length);
+                                    var mergedText = prev.Text + piece;
+                                    var m = measurer.Measure(partEnd ? mergedText + " " : mergedText, prev.FontSize, prev.Face);
+                                    var (mergedH, mergedB) = ApplyLineHeight(m.Size, m.Baseline);
+                                    double mHang = partEnd ? measurer.Measure(" ", prev.FontSize, prev.Face).Size.Width : 0;
+                                    // A merged segment ending in an ideographic
+                                    // space hangs by that space's advance, the
+                                    // same rule MeasurePieces applies to its
+                                    // own pieces.
+                                    if (mergedText.EndsWith('\u3000') && nodeWs != "break-spaces")
+                                        mHang = measurer.Measure("\u3000", prev.FontSize, prev.Face).Size.Width;
+                                    inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang);
+                                    words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
+                                }
+                                else
+                                {
+                                    var id = $"{node.Id}#{segmentIndex++}";
+                                    AddItem(new(id, pieceSize, pieceBaseline, pieceHang));
+                                    words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + segBase + pieceOffset, segBase + pieceOffset);
+                                    NoteFragment(id, 0, piece.Length);
+                                    lastSegmentId = id;
+                                    lastSegmentLh = nodeLh == "normal" ? null : nodeLh;
+                                }
+                                firstPieceOfNode = false;
+                                pieceOffset += piece.Length;
+                                lastSegmentOpen = j == pieces.Count - 1 && !moreWords;
+                            }
+                        }
+                        if (segText.Length > 0 && IsWs(segText[^1]) && inlineFragments.Count > 0 && pendingSpace <= 0)
+                        {
+                            pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
+                            pendingOwners = openElements.ToArray();
+                        }
+                        if (segText.Length == 0 || IsWs(segText[^1])) lastSegmentOpen = false;
+                        return;
+                    }
                     if (nodeWs == "pre")
                     {
                         // Preserved text, no soft wrapping: each source
@@ -3349,99 +3451,35 @@ public static class DocumentLayout
                         }
                         return;
                     }
-                    // normal / nowrap: whitespace collapses between
-                    // words; a word followed by more text in its node
-                    // carries its trailing space as hang, and a word
-                    // split across text nodes merges into one segment
-                    // (not under per-character breaking, where every
-                    // character must stay its own segment).
-                    if (text.Length > 0 && IsWs(text[0]) && inlineFragments.Count > 0 && pendingSpace <= 0)
+                    if (nodeWs == "pre-line")
                     {
-                        pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
-                        pendingOwners = openElements.ToArray();
-                    }
-                    int scan = 0;
-                    bool firstPieceOfNode = true;
-                    while (scan < text.Length)
-                    {
-                        while (scan < text.Length && IsWs(text[scan])) scan++;
-                        if (scan >= text.Length) break;
-                        int wordStart = scan;
-                        while (scan < text.Length && !IsWs(text[scan])) scan++;
-                        var wordText = text[wordStart..scan];
-                        bool moreWords = false;
-                        for (int k = scan; k < text.Length; k++) if (!IsWs(text[k])) { moreWords = true; break; }
-                        var pieces = MeasurePieces(wordText, moreWords);
-                        int pieceOffset = wordStart;
-                        for (int j = 0; j < pieces.Count; j++)
+                        // pre-line (section 205; the gate's D2):
+                        // whitespace collapses as in normal flow, but
+                        // a newline is a forced break. Each source
+                        // segment goes through the collapsing scan and
+                        // a break item closes the line between
+                        // segments. (A trailing empty segment after a
+                        // final newline contributes only the break,
+                        // exactly as the pre path treats it.)
+                        lastSegmentOpen = false;
+                        int segStart = 0;
+                        for (int i = 0; i <= text.Length; i++)
                         {
-                            var (piece, pieceSize, pieceBaseline, pieceHang) = pieces[j];
-                            bool partEnd = j == pieces.Count - 1 && moreWords;
-                            // Merging across a text-node boundary is
-                            // only valid within one shaping context: a
-                            // font change (size, family, weight, style)
-                            // breaks the run in browsers — each part is
-                            // shaped with its own font and no kerning
-                            // crosses the seam. A color change or a
-                            // generated-content boundary (either side a
-                            // pseudo box's text) also breaks it: the
-                            // merged fragment paints with one color and
-                            // one identity.
-                            static string? PseudoKeyOf(TreeDocument<BoxData>.Node box) =>
-                                box.Value.SourceNodeId is { } sid && sid.Contains("::", StringComparison.Ordinal) ? sid : null;
-                            bool sameShapingContext = lastSegmentId is not null
-                                && words[lastSegmentId].FontSize == nodeFontSize
-                                && words[lastSegmentId].Face == nodeFace
-                                && words[lastSegmentId].Color == nodeColor
-                                && PseudoKeyOf(words[lastSegmentId].Box) == PseudoKeyOf(node)
-                                && lastSegmentLh == (nodeLh == "normal" ? null : nodeLh);
-                            if (!perChar && firstPieceOfNode && pieceOffset == 0 && lastSegmentOpen && lastSegmentId is not null && sameShapingContext)
+                            if (i == text.Length || text[i] is '\n' or '\r' or '\f')
                             {
-                                // The previous text node ended mid-word
-                                // and this one continues it: shape them
-                                // as ONE segment, or joining scripts
-                                // (Arabic) break at the seam.
-                                var prev = words[lastSegmentId];
-                                // The continuation belongs to the elements
-                                // open NOW (a different link/span than the
-                                // segment's first piece): register this
-                                // piece's character range under them, so
-                                // their unions slice the merged segment
-                                // instead of losing it entirely.
-                                NoteFragment(lastSegmentId, prev.Text.Length, piece.Length);
-                                var mergedText = prev.Text + piece;
-                                var m = measurer.Measure(partEnd ? mergedText + " " : mergedText, prev.FontSize, prev.Face);
-                                var (mergedH, mergedB) = ApplyLineHeight(m.Size, m.Baseline);
-                                double mHang = partEnd ? measurer.Measure(" ", prev.FontSize, prev.Face).Size.Width : 0;
-                                // A merged segment ending in an ideographic
-                                // space hangs by that space's advance, the
-                                // same rule MeasurePieces applies to its
-                                // own pieces.
-                                if (mergedText.EndsWith('　') && nodeWs != "break-spaces")
-                                    mHang = measurer.Measure("　", prev.FontSize, prev.Face).Size.Width;
-                                inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang);
-                                words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
+                                ScanCollapsed(text[segStart..i], segStart);
+                                if (i < text.Length)
+                                {
+                                    if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                                    EmitBreak();
+                                    lastSegmentOpen = false;
+                                }
+                                segStart = i + 1;
                             }
-                            else
-                            {
-                                var id = $"{node.Id}#{segmentIndex++}";
-                                AddItem(new(id, pieceSize, pieceBaseline, pieceHang));
-                                words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + pieceOffset, pieceOffset);
-                                NoteFragment(id, 0, piece.Length);
-                                lastSegmentId = id;
-                                lastSegmentLh = nodeLh == "normal" ? null : nodeLh;
-                            }
-                            firstPieceOfNode = false;
-                            pieceOffset += piece.Length;
-                            lastSegmentOpen = j == pieces.Count - 1 && !moreWords;
                         }
+                        return;
                     }
-                    if (text.Length > 0 && IsWs(text[^1]) && inlineFragments.Count > 0 && pendingSpace <= 0)
-                    {
-                        pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
-                        pendingOwners = openElements.ToArray();
-                    }
-                    if (text.Length == 0 || IsWs(text[^1])) lastSegmentOpen = false;
+                    ScanCollapsed(text, 0);
                     return;
                 }
 
