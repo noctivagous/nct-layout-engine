@@ -51,6 +51,11 @@ public sealed class BrowserDocument
     public long StructuralVersion=>tree.Version;
     public IReadOnlyList<BrowserMutation> Mutations=>mutations.AsReadOnly();
     public Node DocumentNode {get;}
+    /// <summary>The document's compatibility mode, recorded by
+    /// HtmlImport from the parser's doctype determination (a document
+    /// built by hand is no-quirks). Read by the cascade's quirks-mode
+    /// rules and surfaced to script as document.compatMode.</summary>
+    public HtmlCompatMode CompatMode {get;internal set;}=HtmlCompatMode.NoQuirks;
     public BrowserDocument():this(false){}
     internal BrowserDocument(bool initialImport){importing=initialImport;var n=tree.Add(NewId(),new(BrowserNodeKind.Document,null,null,""));DocumentNode=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);}
     internal void FinishInitialImport(){if(!importing)throw new InvalidOperationException("No initial import in progress.");JournalBaseVersion=Version;JournalBaseStructuralVersion=StructuralVersion;importing=false;}

@@ -1,9 +1,17 @@
 ﻿namespace Nct.Layout.Browser;
 
 public enum ImportedHtmlKind { Element, Text, Comment, Doctype, Template }
+
+/// <summary>The document compatibility mode the HTML standard derives
+/// from the doctype (no doctype at all is quirks mode). The parser
+/// computes it (lexbor's parser implements the standard's rules,
+/// tokenizer force-quirks included) and import records it on the
+/// document: the cascade's quirks rules and script's
+/// document.compatMode read it from there.</summary>
+public enum HtmlCompatMode { NoQuirks, Quirks, LimitedQuirks }
 public sealed record ImportedHtmlAttribute(string Name,string Value);
 public sealed record ImportedHtmlNode(ImportedHtmlKind Kind,string? Name=null,string? Namespace=null,string Text="",IReadOnlyList<ImportedHtmlAttribute>? Attributes=null,IReadOnlyList<ImportedHtmlNode>? Children=null);
-public sealed record ParsedHtml(IReadOnlyList<ImportedHtmlNode> Nodes,IReadOnlyList<string> Diagnostics);
+public sealed record ParsedHtml(IReadOnlyList<ImportedHtmlNode> Nodes,IReadOnlyList<string> Diagnostics,HtmlCompatMode CompatMode=HtmlCompatMode.NoQuirks);
 /// <summary>The parser owns decoding and returns managed values; no native pointers may escape.</summary>
 public interface IHtmlByteParser
 {
@@ -18,7 +26,7 @@ public static class HtmlImport
     {
         ArgumentNullException.ThrowIfNull(parser);
         var parsed=parser.Parse(bytes,encodingOverride)??throw new InvalidOperationException("Parser returned no document.");
-        var document=new BrowserDocument(initialImport:true);var diagnostics=new List<string>(parsed.Diagnostics);
+        var document=new BrowserDocument(initialImport:true);document.CompatMode=parsed.CompatMode;var diagnostics=new List<string>(parsed.Diagnostics);
         foreach(var node in parsed.Nodes){var created=ImportSubtree(document,node,diagnostics);if(created is not null)document.Insert(document.DocumentNode,created);}
         document.FinishInitialImport();
         return new(document,diagnostics.AsReadOnly());
@@ -27,7 +35,9 @@ public static class HtmlImport
     /// <summary>Creates a detached subtree in an existing document from one
     /// parsed node — the fragment-import path used by script-driven mutation
     /// (insertAdjacentHTML). Same mapping as a whole-document import: a
-    /// doctype is not represented (null, with a diagnostic); a template
+    /// doctype node is not kept as a node (null, with a diagnostic); the
+    /// document's compatibility mode is a whole-document property the
+    /// parser reports on ParsedHtml, never through a fragment. A template
     /// element's content imports into the element's inert contents
     /// fragment, never into its child list, so it neither renders nor
     /// executes until cloned or moved into the tree. The caller
@@ -35,7 +45,7 @@ public static class HtmlImport
     public static BrowserDocument.Node? ImportSubtree(BrowserDocument document,ImportedHtmlNode item,List<string> diagnostics)
     {
         ArgumentNullException.ThrowIfNull(document);ArgumentNullException.ThrowIfNull(item);ArgumentNullException.ThrowIfNull(diagnostics);
-        if(item.Kind==ImportedHtmlKind.Doctype){diagnostics.Add("Document type was omitted; compatibility mode is not represented.");return null;}
+        if(item.Kind==ImportedHtmlKind.Doctype){diagnostics.Add("Document type node was omitted; the document compatibility mode is recorded on the document.");return null;}
         if(item.Kind==ImportedHtmlKind.Template)
         {
             // Children of a template item are its contents; they

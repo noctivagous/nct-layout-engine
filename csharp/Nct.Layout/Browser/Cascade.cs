@@ -241,7 +241,7 @@ public sealed class CssStylesheet
         sheet.Add("col", "display: table-column");
         sheet.Add("colgroup", "display: table-column-group");
         sheet.Add("caption", "display: table-caption");
-        sheet.Add("center", "display: block; text-align: center");
+        sheet.Add("center", "display: block; text-align: -webkit-center");
         foreach (var tag in new[] { "head", "title", "meta", "link", "script", "style", "template", "base", "noscript" })
             sheet.Add(tag, "display: none");
         sheet.Add("tr", "display: table-row");
@@ -340,13 +340,16 @@ public static class Cascade
     /// inherited properties. ResolveStyle builds this eagerly as
     /// its working dictionary; the pending-shorthand failure path
     /// rebuilds it lazily (see there).</summary>
-    private static Dictionary<string, string> BuildPreWinnerValues(ComputedStyle? parentStyle, IReadOnlyDictionary<string, string>? initialValues)
+    private static Dictionary<string, string> BuildPreWinnerValues(ComputedStyle? parentStyle, IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
         if (parentStyle is not null)
             foreach (var property in InheritedProperties)
+            {
+                if (cutTextAlignInheritance && property == "text-align") continue;
                 if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
+            }
         return values;
     }
 
@@ -732,7 +735,29 @@ public static class Cascade
             { parentStyle = seedParentStyle; parentFontPx = seedFontPx; }
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
-            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues);
+            // The table text-align cut (simple-first geometry stage,
+            // cluster K4, Hacker News): text-align is not inherited
+            // INTO a table box when the document is in quirks mode
+            // (any value -- the quirks-mode rule) or when the
+            // inherited value is the <center> element's internal
+            // -webkit-center (any mode: that value centres the
+            // center element's own content and block children and
+            // stops at a table boundary -- Chrome's computed styles
+            // read start on the table and its cells in both modes).
+            // The table's own cascaded text-align is untouched and
+            // inherits into its cells normally. A table box is an
+            // element whose winning display is table / inline-table;
+            // with no display winner (a cascade run without the UA
+            // sheet) a <table> element stands in.
+            bool cutTextAlign = false;
+            if (parentStyle?.Get("text-align") is { } parentTextAlign
+                && (document.CompatMode == HtmlCompatMode.Quirks || parentTextAlign == "-webkit-center"))
+            {
+                cutTextAlign = winners.TryGetValue("display", out var displayWinner)
+                    ? displayWinner.Value is "table" or "inline-table"
+                    : string.Equals(element.Name, "table", StringComparison.OrdinalIgnoreCase);
+            }
+            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
@@ -777,13 +802,22 @@ public static class Cascade
     private static (ComputedStyle Style, double FontPx) ResolveStyle(
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
         ComputedStyle? parentStyle, double parentFontPx, double rootFontPx, CssMediaContext media,
-        IReadOnlyDictionary<string, string>? initialValues)
+        IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false)
     {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
             if (parentStyle is not null)
                 foreach (var property in InheritedProperties)
+                {
+                    // The table text-align cut (the caller decides):
+                    // the inherited value never enters the values a
+                    // table box starts from, so the table's subtree
+                    // inherits the table's own cascaded text-align or
+                    // the initial value, exactly as a browser's
+                    // computed styles read.
+                    if (cutTextAlignInheritance && property == "text-align") continue;
                     if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
+                }
             // Custom properties (--name) inherit by default and are resolved
             // against the element's own environment (inherited values
             // overlaid with its own declarations). A custom property whose
@@ -897,7 +931,7 @@ public static class Cascade
                 // values as they stood after inheritance/initials,
                 // before the winner loop — reconstructed here from
                 // the parent's inherited set when first needed.
-                preWinnerValues ??= BuildPreWinnerValues(parentStyle, initialValues);
+                preWinnerValues ??= BuildPreWinnerValues(parentStyle, initialValues, cutTextAlignInheritance);
                 (int, int, SelectorSpecificity, int, int) sKey = (sw.Tier, sw.LayerKey, sw.Specificity, sw.Order, sw.Sequence);
                 var substituted = SubstituteVars(sw.Value, name => customs.TryGetValue(name, out var cv) ? cv : null);
                 IReadOnlyList<(string Property, string Value)> expansion = substituted is null
@@ -970,6 +1004,11 @@ public static class Cascade
             {
                 bool takeParent = keyword == "inherit"
                     || (keyword != "initial" && InheritedProperties.Contains(property));
+                // Under the table text-align cut an explicit inherit
+                // or unset on the table resolves as the initial value
+                // too: the cut is on the inheritance step itself, not
+                // on how the value arrived there.
+                if (cutTextAlignInheritance && property == "text-align") takeParent = false;
                 string? resolved = null;
                 if (takeParent && parentStyle is not null) resolved = parentStyle.Get(property);
                 if (resolved is null && initialValues is not null

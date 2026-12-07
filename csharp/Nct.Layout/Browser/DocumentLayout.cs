@@ -2158,11 +2158,18 @@ public static class DocumentLayout
                     {
                         laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight);
                     }
-                    // A table narrower than its container centres under
-                    // text-align: center (the HTML centring quirk every
-                    // browser applies to tables); other block boxes do
-                    // not move for text-align.
-                    double centerDx = child.Value.Kind == BoxKind.Table && textAlign == "center"
+                    // A block-level child centres under a container
+                    // whose text-align is the <center> element's
+                    // internal value, -webkit-center: the HTML
+                    // centring behaviour, for tables and other block
+                    // boxes alike (a fixed-width div inside <center>
+                    // centres too). A plain author text-align: center
+                    // never moves block boxes -- it aligns inline
+                    // content only -- and -webkit-center does not
+                    // inherit into tables (see Cascade), so a table
+                    // inside a centred cell stays at the cell's edge.
+                    // (Simple-first geometry stage, cluster K4.)
+                    double centerDx = textAlign == "-webkit-center"
                         ? Math.Max(0, (contentWidth - laid.BorderBox.Width - childMargin.Left - childMargin.Right) / 2) : 0;
                     if (laid.OffsetX != 0 || laid.OffsetY != 0 || centerDx != 0)
                     {
@@ -3618,6 +3625,9 @@ public static class DocumentLayout
                 {
                     "start" or null => bidiResult?.IsRightToLeft == true ? "right" : "left",
                     "end" => bidiResult?.IsRightToLeft == true ? "left" : "right",
+                    // The <center> element's internal value aligns
+                    // inline content exactly like center.
+                    "-webkit-center" => "center",
                     _ => textAlign,
                 };
                 if (align is "center" or "right" && line.Fragments.Count > 0)
