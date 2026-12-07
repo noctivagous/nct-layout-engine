@@ -1869,7 +1869,19 @@ public static class DocumentLayout
             if (specifiedWidth is { } w)
             {
                 var used = ClampWidth(w);
-                if (forcedWidth is not null || borderBoxSizing) { borderWidth = Math.Max(0, used); contentWidth = Math.Max(0, borderWidth - padding.Left - padding.Right - border.Left - border.Right); }
+                if (forcedWidth is not null) { borderWidth = Math.Max(0, used); contentWidth = Math.Max(0, borderWidth - padding.Left - padding.Right - border.Left - border.Right); }
+                else if (borderBoxSizing)
+                {
+                    // Under border-box sizing the specified width is
+                    // the border-box width, but the content box floors
+                    // at zero: when padding and border alone exceed
+                    // the specified width the border box grows to
+                    // hold them (the used border-box size is at least
+                    // the padding and border sum). The vertical twin
+                    // is in the height selection below (section 222).
+                    borderWidth = Math.Max(Math.Max(0, used), padding.Left + padding.Right + border.Left + border.Right);
+                    contentWidth = borderWidth - padding.Left - padding.Right - border.Left - border.Right;
+                }
                 else { contentWidth = Math.Max(0, used); borderWidth = contentWidth + padding.Left + padding.Right + border.Left + border.Right; }
             }
             else
@@ -2033,7 +2045,26 @@ public static class DocumentLayout
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
             {
-                if (forcedHeight is not null || borderBoxSizing) { borderHeight = Math.Max(0, h); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom); }
+                if (forcedHeight is not null) { borderHeight = Math.Max(0, h); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom); }
+                else if (borderBoxSizing)
+                {
+                    // The padding floor (section 222): under
+                    // border-box sizing the content height floors at
+                    // zero and the border box grows to hold padding
+                    // and border when they alone exceed the specified
+                    // height. Without it the archives.gov logo block
+                    // (display:block; height:0; padding-top:13.1124%
+                    // -- the aspect-ratio image-replacement shape)
+                    // collapsed to zero height and generated no box,
+                    // and its header fell 62px short. The min/max
+                    // clamp below re-derives the content height from
+                    // the border height the same way, so the floor
+                    // survives clamping exactly as Chrome measures
+                    // (a max-height under the padding sum does not
+                    // pull the box below it).
+                    borderHeight = Math.Max(Math.Max(0, h), padding.Top + padding.Bottom + border.Top + border.Bottom);
+                    contentHeight = borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom;
+                }
                 else { contentHeight = Math.Max(0, h); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             }
             else if (replacedHeight is { } rph && borderBoxSizing && box.Value.Control is not null)
@@ -2071,6 +2102,13 @@ public static class DocumentLayout
                     if (minHeight is { } mnh) borderHeight = Math.Max(borderHeight, mnh);
                     borderHeight = Math.Max(0, borderHeight);
                     contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
+                    // The section-222 padding floor, applied after
+                    // clamping: the border box re-grows to the
+                    // padding and border sum when the clamped height
+                    // falls below it (Chrome: height:0 with
+                    // padding-top:40px and max-height:30px stands
+                    // 40 tall, not 30).
+                    borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom;
                 }
                 else
                 {
