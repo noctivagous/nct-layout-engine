@@ -1003,6 +1003,12 @@ public static class DocumentLayout
                 ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+            else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidths)
+            {
+                // A table's max-content is its columns' measure,
+                // not the generic child walk (section 212).
+                borderWidth = tableWidths.MaxContent + extras;
+            }
             else
             {
                 // A row flex container's max-content is the SUM of its
@@ -1096,6 +1102,11 @@ public static class DocumentLayout
                 ?? ReplacedTransferredWidth(box, style, context)
                 ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
             if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+            else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidthsMin)
+            {
+                // The min-content side of section 212's rule.
+                borderWidth = tableWidthsMin.MinContent + extras;
+            }
             else
             {
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
@@ -1123,6 +1134,66 @@ public static class DocumentLayout
         }
 
         // ----- table -----
+
+        /// <summary>A table's intrinsic content widths from the
+        /// table algorithm itself (section 212): the grid is
+        /// collected exactly as LayoutTableChildren collects it,
+        /// each cell contributes the same intrinsic widths it
+        /// contributes there, and TableFormatting distributes them
+        /// across spans. The result is in track space; the edge
+        /// border-spacing LayoutTableChildren adds to its used
+        /// width is added here too. Null when the table has no
+        /// grid, where the generic child walk stands. Before this,
+        /// a table's shrink-to-fit width came from that walk --
+        /// which reads rows and cells as inline content, summing
+        /// rows that should stack, dropping cell padding and the
+        /// spacing: the floated kernel #latest table measured
+        /// 305.9 against the algorithm's own 205.</summary>
+        private IntrinsicWidths? TableIntrinsicWidths(TreeDocument<BoxData>.Node box, double fontSize)
+        {
+            var style = StyleOf(box);
+            var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
+            double columnGap = 0, rowGap = 0;
+            var spacing = style?.Get("border-spacing");
+            if (spacing is not null)
+            {
+                var parts = CssShorthand.Tokenize(spacing);
+                try
+                {
+                    if (parts.Count >= 1) columnGap = CssCalc.Parse(parts[0]).ResolveLength(widthContext) ?? 0;
+                    rowGap = parts.Count >= 2 ? CssCalc.Parse(parts[1]).ResolveLength(widthContext) ?? 0 : columnGap;
+                }
+                catch (FormatException) { }
+            }
+            var rowEntries = new List<TreeDocument<BoxData>.Node>();
+            foreach (var child in box.Children)
+            {
+                if (child.Value.Kind == BoxKind.TableRow) rowEntries.Add(child);
+                else if (child.Value.Kind == BoxKind.TableRowGroup)
+                    foreach (var row in child.Children.Where(c => c.Value.Kind == BoxKind.TableRow)) rowEntries.Add(row);
+            }
+            int rows = rowEntries.Count;
+            var occupied = new HashSet<(int, int)>();
+            var cells = new List<TableCell>();
+            int columns = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                int c = 0;
+                foreach (var cell in rowEntries[r].Children.Where(ch => ch.Value.Kind == BoxKind.TableCell))
+                {
+                    while (occupied.Contains((r, c))) c++;
+                    int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
+                    for (int dr = 0; dr < rs; dr++) for (int dc = 0; dc < cs; dc++) occupied.Add((r + dr, c + dc));
+                    double max = MaxContentOuter(cell, fontSize);
+                    cells.Add(new(cell.Id, r, c, new IntrinsicWidths(Math.Min(MinContentOuter(cell, fontSize), max), max), 0, rs, cs));
+                    columns = Math.Max(columns, c + cs);
+                    c += cs;
+                }
+            }
+            if (rows == 0 || columns == 0 || cells.Count == 0) return null;
+            var intrinsic = TableFormatting.Layout(new Point(0, 0), rows, columns, cells, 0, columnGap, rowGap).IntrinsicWidth;
+            return new IntrinsicWidths(intrinsic.MinContent + 2 * columnGap, intrinsic.MaxContent + 2 * columnGap);
+        }
 
         private (double Height, double UsedContentWidth, List<Fragment> Fragments) LayoutTableChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
         {
