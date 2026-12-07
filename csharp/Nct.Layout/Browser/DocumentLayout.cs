@@ -848,6 +848,17 @@ public static class DocumentLayout
             };
         }
 
+        /// <summary>Whether a run of inline-level children is only
+        /// whitespace text: such a run between flex/grid items is
+        /// not an item at all (item construction in both formatting
+        /// contexts -- an anonymous item containing only whitespace
+        /// is not rendered), so it must not attract gaps or take a
+        /// track. Chrome drops it under white-space: pre and
+        /// pre-wrap too (measured, section 209), so the drop is
+        /// unconditional.</summary>
+        private static bool IsWhitespaceOnlyRun(List<TreeDocument<BoxData>.Node> run) =>
+            run.Count > 0 && run.All(n => n.Value.Text is { } t && string.IsNullOrWhiteSpace(t));
+
         private static ClearSide ClearOf(ComputedStyle? style) => style?.Get("clear") switch
         {
             "left" => ClearSide.Left,
@@ -1000,8 +1011,15 @@ public static class DocumentLayout
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
                 double content = 0, inlineSum = 0, inlinePend = 0;
                 bool inlineHave = false;
+                int intrinsicChildren = 0;
                 foreach (var child in box.Children)
                 {
+                    // A whitespace-only text child of a flex/grid
+                    // container is not an item (section 209): it
+                    // contributes nothing to the intrinsic size and
+                    // does not count for the gap term below.
+                    if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst && string.IsNullOrWhiteSpace(wst)) continue;
+                    intrinsicChildren++;
                     if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; inlineHave = false; inlinePend = 0; continue; }
                     // Out-of-flow children contribute nothing to
                     // intrinsic sizing: an absolutely positioned
@@ -1028,7 +1046,7 @@ public static class DocumentLayout
                         else if (inlinePend == 0) inlinePend = Math.Max(info.Lead, info.Trail);
                     }
                 }
-                if (flexRow && box.Children.Count > 1) inlineSum += Gaps(style, context).Column * (box.Children.Count - 1);
+                if (flexRow && intrinsicChildren > 1) inlineSum += Gaps(style, context).Column * (intrinsicChildren - 1);
                 borderWidth = Math.Max(content, inlineSum) + extras;
             }
             // min/max-width clamp the intrinsic result too: a box whose
@@ -1082,15 +1100,20 @@ public static class DocumentLayout
             {
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
                 double content = 0;
+                int intrinsicChildren = 0;
                 foreach (var child in box.Children)
                 {
+                    // Section 209's whitespace rule, as in
+                    // MaxContentOuterCore above.
+                    if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst2 && string.IsNullOrWhiteSpace(wst2)) continue;
+                    intrinsicChildren++;
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
                     if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default));
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                         content = Math.Max(content, MinContentOuter(child, fontSize));
                     else content = Math.Max(content, InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default)));
                 }
-                if (flexRow && box.Children.Count > 1) content += Gaps(style, context).Column * (box.Children.Count - 1);
+                if (flexRow && intrinsicChildren > 1) content += Gaps(style, context).Column * (intrinsicChildren - 1);
                 borderWidth = content + extras;
             }
             bool borderBox = style?.Get("box-sizing") == "border-box";
@@ -2417,7 +2440,7 @@ public static class DocumentLayout
                 {
                     var run = new List<TreeDocument<BoxData>.Node>();
                     while (i < children.Count && children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) { run.Add(children[i]); i++; }
-                    entries.Add(($"flexrun{entries.Count}:{box.Id}", null, run));
+                    if (!IsWhitespaceOnlyRun(run)) entries.Add(($"flexrun{entries.Count}:{box.Id}", null, run));
                 }
                 else { entries.Add((children[i].Id, children[i], null)); i++; }
             }
@@ -2797,7 +2820,7 @@ public static class DocumentLayout
                 {
                     var run = new List<TreeDocument<BoxData>.Node>();
                     while (i < children.Count && children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) { run.Add(children[i]); i++; }
-                    entries.Add((null, run, run.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default)))));
+                    if (!IsWhitespaceOnlyRun(run)) entries.Add((null, run, run.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default)))));
                 }
                 else { entries.Add((children[i], null, MaxContentOuter(children[i], fontSize))); i++; }
             }

@@ -511,6 +511,22 @@ public static class BoxGeneration
                 if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
                 { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
             }
+            // The replaced-leaf branches above re-assign InlineBlock
+            // for display:inline AFTER the flex/grid blockification
+            // at the top of this method has already run -- so a
+            // display:inline image inside a flex container kept an
+            // inline-level kind, joined the container's inline run
+            // as a run member instead of becoming an item, and
+            // stacked with the run's text (the OpenStreetMap title:
+            // an img + text in an inline-flex anchor at 63 tall
+            // against Chrome's 35; section 209). Blockify the
+            // replaced leaves again here, just before the box is
+            // added. Form controls are NOT re-blockified: their
+            // run-entry path in flex layout is established
+            // (section 188).
+            if (parentKind is BoxKind.Flex or BoxKind.Grid && kind == BoxKind.InlineBlock
+                && (replacedLeaf || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
+                kind = BoxKind.Block;
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null));
             all.Add(box);
             var children = EffectiveChildren(source);
