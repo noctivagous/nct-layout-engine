@@ -2427,9 +2427,21 @@ public static class DocumentLayout
                 while (i < children.Count)
                 {
                     var candidate = children[i];
-                    if (candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
                     var candidateStyle = StyleOf(candidate);
                     if (candidate.Value.Text is null && IsPositionedOutOfFlow(candidateStyle)) break;
+                    // A floated box of ANY kind joins the run:
+                    // Collect's float placement is kind-agnostic,
+                    // so a floated div after inline content anchors
+                    // to its line's position and the run's lines
+                    // shorten around it, instead of taking the
+                    // block path at the run's bottom, one line too
+                    // low (the cppreference title floats, section
+                    // 214). A float that FOLLOWS a block sibling
+                    // never reaches this loop -- the block float
+                    // branch above takes it at the cursor, as
+                    // before.
+                    bool candidateFloats = candidate.Value.Text is null && candidateStyle?.Get("float") is "left" or "right";
+                    if (!candidateFloats && candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);

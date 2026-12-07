@@ -684,13 +684,27 @@ public static class BoxGeneration
 
         void WrapInlineRuns(TreeDocument<BoxData>.Node box)
         {
+            // A floated box joins the inline run it sits in, even
+            // when its own kind is block-level: it is wrapped with
+            // the run so layout's run collection can place it at
+            // its line's position (section 214). An out-of-flow
+            // positioned box never joins -- it registers with the
+            // outer context, not the run's.
+            bool JoinsRun(TreeDocument<BoxData>.Node c)
+            {
+                if (!IsBlockLevel(c.Value.Kind)) return true;
+                return c.Value.SourceNodeId is { } sid
+                    && styles.TryGetValue(sid, out var st)
+                    && st.Get("float") is "left" or "right"
+                    && st.Get("position") is not ("absolute" or "fixed");
+            }
             var snapshot = box.Children.ToList();
             if (!snapshot.Any(c => IsBlockLevel(c.Value.Kind)) || !snapshot.Any(c => !IsBlockLevel(c.Value.Kind))) return;
             int i = 0;
             while (i < snapshot.Count)
             {
-                if (IsBlockLevel(snapshot[i].Value.Kind)) { i++; continue; }
-                int j = i; while (j < snapshot.Count && !IsBlockLevel(snapshot[j].Value.Kind)) j++;
+                if (!JoinsRun(snapshot[i])) { i++; continue; }
+                int j = i; while (j < snapshot.Count && JoinsRun(snapshot[j])) j++;
                 var anon = tree.Add(NewId(), new(null, BoxKind.Block, true), box, i);
                 all.Add(anon);
                 for (int k = i; k < j; k++) tree.Move(snapshot[k], anon);
