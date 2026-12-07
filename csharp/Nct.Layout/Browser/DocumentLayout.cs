@@ -4160,10 +4160,17 @@ public static class DocumentLayout
                 {
                     var (id, start, len) = parts[pi];
                     var rect = Placed(id);
-                    // An inline-block's placed rect is its margin box;
-                    // the element's own box is the border box inside it.
-                    if (len < 0 && inlineBlocks.TryGetValue(id, out var ibU))
-                        rect = new Rect(rect.X + ibU.Margin.Left, rect.Y + ibU.Margin.Top, ibU.BorderBox.Width, ibU.BorderBox.Height);
+                    // An atomic part's placed rect is its MARGIN box,
+                    // and the margin box is what the element's union
+                    // spans: the child's margins are space the
+                    // element's line participation occupies. (This
+                    // loop once converted the rect down to the
+                    // border box; the kernel #donors anchors each
+                    // read 16 narrow for it -- their logos carry
+                    // 8px side margins and Chrome spans the margin
+                    // box, 151 for a 135 logo; section 211.) The
+                    // element's vertical extent below remains its
+                    // own font box regardless.
                     double subX = rect.X, subW = rect.Width;
                     // An edge part (this element's own or an ancestor's
                     // margin/border/padding item): it bounds the union
