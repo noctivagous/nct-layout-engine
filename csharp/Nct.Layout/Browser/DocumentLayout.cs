@@ -1516,8 +1516,13 @@ public static class DocumentLayout
                 bool keyword = widthValue is "min-content" or "max-content" or "fit-content";
                 // An inline-block with width:auto shrink-wraps too (the
                 // fit-content formula), it does not fill its containing
-                // block like a block box does.
-                if (keyword || box.Value.Kind == BoxKind.InlineBlock || style?.Get("position") is "absolute" or "fixed" || style?.Get("float") is "left" or "right")
+                // block like a block box does. An inline-level flex or
+                // grid box (inline-flex / inline-grid) shrink-wraps the
+                // same way: it is inline-level, so its auto width is
+                // its fit-content width, not the containing block's
+                // (the Vector icon-only button: an inline-flex label
+                // filled its header's whole width).
+                if (keyword || box.Value.Kind == BoxKind.InlineBlock || IsInlineLevelAtomic(box) || style?.Get("position") is "absolute" or "fixed" || style?.Get("float") is "left" or "right")
                 {
                     double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize) - margin.Left - margin.Right);
                     double usedBorder = widthValue switch
