@@ -2748,9 +2748,30 @@ public static class DocumentLayout
                 }
                 if (children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock)
                 {
-                    var run = new List<TreeDocument<BoxData>.Node>();
-                    while (i < children.Count && children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) { run.Add(children[i]); i++; }
-                    if (!IsWhitespaceOnlyRun(run)) entries.Add(($"flexrun{entries.Count}:{box.Id}", null, run));
+                    // Every element child of a flex container is
+                    // a flex item in its own right (blockified):
+                    // its width, flex basis, grow, shrink and
+                    // margins all apply. Only bare text and
+                    // anonymous inline wrappers gather into an
+                    // anonymous run item. Treating the elements
+                    // as one run measured them by their inline
+                    // sizes alone -- the Gutenberg search form's
+                    // text input (width:100%) kept its control
+                    // metrics width, never shrank against its
+                    // button, and the button wrapped to a second
+                    // line (section 228).
+                    if (children[i].Value.Text is null && !children[i].Value.Anonymous)
+                    {
+                        entries.Add((children[i].Id, children[i], null));
+                        i++;
+                    }
+                    else
+                    {
+                        var run = new List<TreeDocument<BoxData>.Node>();
+                        while (i < children.Count && children[i].Value.Kind is BoxKind.Inline or BoxKind.InlineBlock
+                               && (children[i].Value.Text is not null || children[i].Value.Anonymous)) { run.Add(children[i]); i++; }
+                        if (!IsWhitespaceOnlyRun(run)) entries.Add(($"flexrun{entries.Count}:{box.Id}", null, run));
+                    }
                 }
                 else { entries.Add((children[i].Id, children[i], null)); i++; }
             }
@@ -2806,7 +2827,12 @@ public static class DocumentLayout
                 else hypothetical = ContentMain();
                 double maxMain = (column ? Length(itemStyle, "max-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
                 double? specifiedMin = column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext);
-                double minMain;
+                // MinMain now carries only a SPECIFIED minimum:
+                // the automatic minimum travels separately as
+                // AutoMinMain, which floors the resolved size
+                // without inflating the base (section 228).
+                double minMain = specifiedMin ?? 0;
+                double autoMinMain = 0;
                 if (specifiedMin is { } sm) minMain = sm;
                 else
                 {
@@ -2824,15 +2850,15 @@ public static class DocumentLayout
                     // its .container vanished and the footer
                     // stacked at the document top).
                     var overflow = (column ? itemStyle?.Get("overflow-y") : itemStyle?.Get("overflow-x")) ?? itemStyle?.Get("overflow");
-                    if (overflow is not null and not "visible") minMain = 0;
+                    if (overflow is not null and not "visible") autoMinMain = 0;
                     else
                     {
                         double content = column ? ContentMain() : Math.Max(0, MinContentOuter(node, fontSize) - m.Left - m.Right);
-                        minMain = Math.Min(Math.Max(0, content), maxMain);
+                        autoMinMain = Math.Min(Math.Max(0, content), maxMain);
                     }
                 }
                 flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right,
-                    column ? marginAutos[id].Top : marginAutos[id].Left, column ? marginAutos[id].Bottom : marginAutos[id].Right));
+                    column ? marginAutos[id].Top : marginAutos[id].Left, column ? marginAutos[id].Bottom : marginAutos[id].Right, autoMinMain));
             }
 
             // The column container's main size: its height property

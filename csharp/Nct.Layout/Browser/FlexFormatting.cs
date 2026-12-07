@@ -1,7 +1,7 @@
 namespace Nct.Layout.Browser;
 
 /// <summary>A flex item's main-axis inputs. HypotheticalMain is the clamped flex base size (border box).</summary>
-public sealed record FlexItem(string Id, double HypotheticalMain, double Grow = 0, double Shrink = 1, double MinMain = 0, double MaxMain = double.PositiveInfinity, double MarginMainStart = 0, double MarginMainEnd = 0, bool MarginMainStartAuto = false, bool MarginMainEndAuto = false);
+public sealed record FlexItem(string Id, double HypotheticalMain, double Grow = 0, double Shrink = 1, double MinMain = 0, double MaxMain = double.PositiveInfinity, double MarginMainStart = 0, double MarginMainEnd = 0, bool MarginMainStartAuto = false, bool MarginMainEndAuto = false, double AutoMinMain = 0);
 public sealed record FlexPlacement(string Id, int Line, double MainOffset, double MainSize);
 public sealed record FlexMainLayout(IReadOnlyList<FlexPlacement> Placements, int LineCount);
 
@@ -52,6 +52,16 @@ public static class FlexFormatting
         for (int lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
+            // Sizes start at the base clamped by the SPECIFIED
+            // min/max only: the automatic minimum (AutoMinMain)
+            // floors the resolved target in the loop below but
+            // does not inflate the starting size -- two flex:1
+            // items with basis 0 and different min-contents
+            // split the container equally in Chrome (561/561),
+            // where starting from the min-clamped size handed
+            // the larger-minimum item a head start the free
+            // space then preserved (586.79/535.21, the
+            // Gutenberg info boxes, section 228).
             var sizes = line.Select(i => ClampMain(i.HypotheticalMain, i.MinMain, i.MaxMain)).ToArray();
             var frozen = new bool[line.Count];
             // An indefinite container main size (an auto-height column
@@ -76,7 +86,7 @@ public static class FlexFormatting
                     {
                         if (frozen[i] || line[i].Grow <= 0) continue;
                         double target = sizes[i] + distributable * line[i].Grow / totalGrow;
-                        double clamped = ClampMain(target, line[i].MinMain, line[i].MaxMain);
+                        double clamped = ClampMain(target, Math.Max(line[i].MinMain, line[i].AutoMinMain), line[i].MaxMain);
                         if (clamped != target) frozen[i] = true;
                         if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
                     }
@@ -89,13 +99,18 @@ public static class FlexFormatting
                     {
                         if (frozen[i] || line[i].Shrink <= 0) continue;
                         double target = sizes[i] + free * (line[i].Shrink * line[i].HypotheticalMain) / totalScaled;
-                        double clamped = ClampMain(target, line[i].MinMain, line[i].MaxMain);
+                        double clamped = ClampMain(target, Math.Max(line[i].MinMain, line[i].AutoMinMain), line[i].MaxMain);
                         if (clamped != target) frozen[i] = true;
                         if (clamped != sizes[i]) { sizes[i] = clamped; changed = true; }
                     }
                 }
                 if (!changed) break;
             }
+            // The automatic minimum also floors the final size
+            // when nothing distributed (flex-grow: 0 items keep
+            // their content floor, overflowing if they must).
+            for (int i = 0; i < line.Count; i++)
+                sizes[i] = ClampMain(sizes[i], Math.Max(line[i].MinMain, line[i].AutoMinMain), line[i].MaxMain);
             double totalOuter = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
             double remaining = double.IsFinite(containerMain) ? Math.Max(0, containerMain - totalOuter) : 0;
             // Auto margins absorb the line's free space before
