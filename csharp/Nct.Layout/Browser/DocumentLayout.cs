@@ -2737,12 +2737,12 @@ public static class DocumentLayout
             bool colTemplateFailed = false;
             if (style?.Get("grid-template-columns") is { } colRaw && colRaw != "none")
             {
-                try { colTemplate = GridFormatting.ParseTemplate(colRaw); }
+                try { colTemplate = GridFormatting.ParseTemplate(colRaw, widthContext); }
                 catch (FormatException) { note($"grid-template-columns '{colRaw}' is not supported in this slice; a single column is used."); colTemplateFailed = true; }
             }
             if (style?.Get("grid-template-rows") is { } rowRaw && rowRaw != "none")
             {
-                try { rowTemplate = GridFormatting.ParseTemplate(rowRaw); }
+                try { rowTemplate = GridFormatting.ParseTemplate(rowRaw, widthContext); }
                 catch (FormatException) { note($"grid-template-rows '{rowRaw}' is not supported; rows size to content."); }
             }
             if (colTemplateFailed || (colTemplate is null && areas is null))

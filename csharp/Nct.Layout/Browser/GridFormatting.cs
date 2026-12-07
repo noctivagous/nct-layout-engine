@@ -40,17 +40,27 @@ public static class GridFormatting
     /// an allocation past it.</summary>
     internal const int MaxExpandedTracks = 1_000_000;
 
-    public static IReadOnlyList<GridTrack> ParseTemplate(string source)
+    public static IReadOnlyList<GridTrack> ParseTemplate(string source) =>
+        ParseTemplate(source, new CssLengthContext(16, 16, null, 0, 0));
+
+    /// <summary>Parses a template resolving font- and
+    /// viewport-relative lengths against the given context
+    /// (section 200): the context-free overload above resolves
+    /// them against a hard-coded 16px font and a zero viewport,
+    /// which read a 10em track at 160px whatever the grid's
+    /// font size; layout passes the grid container's own
+    /// context.</summary>
+    public static IReadOnlyList<GridTrack> ParseTemplate(string source, CssLengthContext context)
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = new List<GridTrack>();
         foreach (var token in CssShorthand.Tokenize(source))
-            ExpandToken(token, result, insideRepeat: false);
+            ExpandToken(token, result, insideRepeat: false, context);
         if (result.Count == 0) throw new FormatException("Empty grid template.");
         return result;
     }
 
-    private static void ExpandToken(string token, List<GridTrack> result, bool insideRepeat)
+    private static void ExpandToken(string token, List<GridTrack> result, bool insideRepeat, CssLengthContext context)
     {
         if (token.StartsWith('[')) return; // named lines: not modelled; the track list is unaffected
         if (token == "none") return;
@@ -63,7 +73,7 @@ public static class GridFormatting
             if (comma < 0 || !int.TryParse(inner[..comma].Trim(), out int count) || count < 1)
                 throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
             var body = new List<GridTrack>();
-            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true);
+            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true, context);
             if ((long)body.Count * count > MaxExpandedTracks - result.Count)
                 throw new FormatException($"repeat() would expand a grid template past {MaxExpandedTracks} tracks: '{token}'.");
             for (int i = 0; i < count; i++) result.AddRange(body);
@@ -71,7 +81,7 @@ public static class GridFormatting
         }
         if (result.Count >= MaxExpandedTracks)
             throw new FormatException($"A grid template may expand to at most {MaxExpandedTracks} tracks.");
-        result.Add(ParseSingle(token));
+        result.Add(ParseSingle(token, context));
     }
 
     private static int TopLevelComma(string value)
@@ -86,7 +96,7 @@ public static class GridFormatting
         return -1;
     }
 
-    private static GridTrack ParseSingle(string token)
+    private static GridTrack ParseSingle(string token, CssLengthContext context)
     {
         if (token == "auto") return new(GridTrackKind.Auto);
         if (token == "min-content") return new(GridTrackKind.MinContent);
@@ -96,8 +106,8 @@ public static class GridFormatting
             var inner = token[7..^1];
             int comma = TopLevelComma(inner);
             if (comma < 0) throw new FormatException($"minmax() needs two ends: '{token}'.");
-            var (minKind, minValue) = ParseEnd(inner[..comma].Trim(), isMin: true);
-            var (maxKind, maxValue) = ParseEnd(inner[(comma + 1)..].Trim(), isMin: false);
+            var (minKind, minValue) = ParseEnd(inner[..comma].Trim(), isMin: true, context);
+            var (maxKind, maxValue) = ParseEnd(inner[(comma + 1)..].Trim(), isMin: false, context);
             return new(GridTrackKind.MinMax, 0, minKind, minValue, maxKind, maxValue);
         }
         if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
@@ -105,25 +115,30 @@ public static class GridFormatting
         var length = CssLength.Parse(token);
         return length.Unit == CssLengthUnit.Percent
             ? new(GridTrackKind.Percent, length.Value)
-            : new(GridTrackKind.Fixed, length.Resolve(new(16, 16, null, 0, 0)) ?? 0);
+            : new(GridTrackKind.Fixed, length.Resolve(context) ?? 0);
     }
 
-    private static (GridTrackKind Kind, double Value) ParseEnd(string token, bool isMin)
+    private static (GridTrackKind Kind, double Value) ParseEnd(string token, bool isMin, CssLengthContext context)
     {
         if (token == "auto") return (GridTrackKind.Auto, 0);
         if (token == "min-content") return (GridTrackKind.MinContent, 0);
         if (token == "max-content") return (GridTrackKind.MaxContent, 0);
         if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
         {
-            // A fraction is only a valid max end; as a min it
-            // counts as zero (the spec makes minmax(fr, ...) treat
-            // the min as 0fr-equivalent -- the min is ignored).
-            return isMin ? (GridTrackKind.Fixed, 0) : (GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
+            // A fraction is a valid MAX end only: the min end's
+            // grammar (section 200) admits no <flex>, so
+            // minmax(1fr, ...) is invalid grammar and the whole
+            // template is rejected -- the caller falls back as
+            // for any unreadable template (Chrome drops the
+            // declaration; the items stack in one column). The
+            // earlier reading silently mapped the fr min to 0.
+            if (isMin) throw new FormatException($"A minmax() minimum cannot be a fraction: '{token}'.");
+            return (GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
         }
         var length = CssLength.Parse(token);
         return length.Unit == CssLengthUnit.Percent
             ? (GridTrackKind.Percent, length.Value)
-            : (GridTrackKind.Fixed, length.Resolve(new(16, 16, null, 0, 0)) ?? 0);
+            : (GridTrackKind.Fixed, length.Resolve(context) ?? 0);
     }
 
     /// <summary>The original single-measure resolver, kept for
@@ -159,17 +174,17 @@ public static class GridFormatting
             GridTrackKind.Auto => isMin ? measure(i).Min : measure(i).Max,
             _ => 0,
         };
-        double used = gap * Math.Max(0, n - 1), fractions = 0;
+        double used = gap * Math.Max(0, n - 1);
         for (int i = 0; i < n; i++)
         {
             var t = tracks[i];
-            if (t.Kind == GridTrackKind.Fraction) { fractions += t.Value; isFraction[i] = true; limits[i] = double.PositiveInfinity; continue; }
+            if (t.Kind == GridTrackKind.Fraction) { isFraction[i] = true; limits[i] = double.PositiveInfinity; continue; }
             if (t.Kind == GridTrackKind.MinMax)
             {
                 double minR = End(t.MinKind, t.MinValue, i, true);
                 if (t.MaxKind == GridTrackKind.Fraction)
                 {
-                    fractions += t.MaxValue; fractionBase[i] = minR; sizes[i] = minR; isFraction[i] = true; limits[i] = double.PositiveInfinity; used += minR; continue;
+                    fractionBase[i] = minR; sizes[i] = minR; isFraction[i] = true; limits[i] = double.PositiveInfinity; used += minR; continue;
                 }
                 double maxR = End(t.MaxKind, t.MaxValue, i, false);
                 double limit = Math.Max(minR, maxR);
@@ -206,13 +221,50 @@ public static class GridFormatting
                 }
                 if (!progressed) break;
             }
-            double remaining = Math.Max(0, available - (sizes.Sum() + gap * Math.Max(0, n - 1)));
-            for (int i = 0; i < n; i++)
+            // Find the size of an fr (section 200): the space
+            // the flexible tracks share is what remains after
+            // the NON-flexible tracks and the gaps -- a flexible
+            // track's own base does not subtract from it (the
+            // earlier step subtracted the bases, reading
+            // minmax(100px,1fr) 1fr in 300px as 100/100 where
+            // Chrome reads 150/150). Each flexible track takes
+            // the larger of its base and factor x the fr size;
+            // a track whose base exceeds its share freezes at
+            // its base, leaves the pool, and the fr size is
+            // recomputed over what remains (freezing:
+            // minmax(200px,1fr) 1fr in 300px is 200/100).
+            double Factor(int i) => tracks[i].Kind == GridTrackKind.Fraction ? tracks[i].Value : tracks[i].MaxValue;
+            double leftover = available - gap * Math.Max(0, n - 1);
+            for (int i = 0; i < n; i++) if (!isFraction[i]) leftover -= sizes[i];
+            var frozen = new bool[n];
+            while (true)
             {
-                if (tracks[i].Kind == GridTrackKind.Fraction)
-                    sizes[i] = fractions > 0 ? remaining * tracks[i].Value / fractions : 0;
-                else if (tracks[i].Kind == GridTrackKind.MinMax && tracks[i].MaxKind == GridTrackKind.Fraction)
-                    sizes[i] = Math.Max(fractionBase[i], fractions > 0 ? remaining * tracks[i].MaxValue / fractions : fractionBase[i]);
+                double totalFr = 0;
+                for (int i = 0; i < n; i++) if (isFraction[i] && !frozen[i]) totalFr += Factor(i);
+                if (totalFr <= 0) break;
+                if (leftover <= 0)
+                {
+                    for (int i = 0; i < n; i++) if (isFraction[i] && !frozen[i]) { sizes[i] = fractionBase[i]; frozen[i] = true; }
+                    break;
+                }
+                double frSize = leftover / totalFr;
+                bool frozeAny = false;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!isFraction[i] || frozen[i]) continue;
+                    if (fractionBase[i] > frSize * Factor(i) + 1e-9)
+                    {
+                        sizes[i] = fractionBase[i];
+                        leftover -= fractionBase[i];
+                        frozen[i] = true;
+                        frozeAny = true;
+                    }
+                }
+                if (!frozeAny)
+                {
+                    for (int i = 0; i < n; i++) if (isFraction[i] && !frozen[i]) sizes[i] = Math.Max(fractionBase[i], frSize * Factor(i));
+                    break;
+                }
             }
         }
         else
