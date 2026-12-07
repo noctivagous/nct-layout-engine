@@ -1130,6 +1130,22 @@ public static class DocumentLayout
                     return (null, pct / 100);
                 try { return (CssCalc.Parse(w).ResolveLength(widthContext), null); } catch (FormatException) { return (null, null); }
             }
+            // A row's own specified height is a minimum height for
+            // the row (CSS 2.1 17.5.3): a cell-less spacer row --
+            // Hacker News runs thirty at 5px plus two at 10px --
+            // still takes its height in the table, and a row whose
+            // cells are all empty keeps the height the row element
+            // carries. Percentage row heights resolve against the
+            // table's height, which is indefinite at this point, so
+            // they behave as auto, as in a browser. (Simple-first
+            // geometry stage, cluster K4.)
+            var rowMinHeights = new double?[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                var rowHeight = StyleOf(rowEntries[r].Row)?.Get("height");
+                if (rowHeight is null || rowHeight == "auto" || rowHeight.EndsWith('%')) continue;
+                try { rowMinHeights[r] = CssCalc.Parse(rowHeight).ResolveLength(widthContext); } catch (FormatException) { }
+            }
             var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, s.Px, s.Pct); }).ToList();
             // The table's own specified width (style or width-attribute
             // hint) makes its columns fill the resolved content width.
@@ -1169,7 +1185,7 @@ public static class DocumentLayout
             var trackOrigin = new Point(contentX + columnGap, contentY + captionTopHeight + rowGap);
             double trackAvailable = Math.Max(0, contentWidth - 2 * columnGap);
             double? trackExact = exactWidth is { } ew ? Math.Max(0, ew - 2 * columnGap) : null;
-            var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns).ColumnWidths;
+            var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights).ColumnWidths;
             var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid)>();
             var finalCells = new List<TableCell>();
             foreach (var x in cells)
@@ -1180,7 +1196,7 @@ public static class DocumentLayout
                 finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, fs.Px, fs.Pct));
                 laidCells.Add((x, laid));
             }
-            var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns);
+            var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights);
             var cellsByRow = new Dictionary<int, List<Fragment>>();
             foreach (var (x, laid) in laidCells)
             {

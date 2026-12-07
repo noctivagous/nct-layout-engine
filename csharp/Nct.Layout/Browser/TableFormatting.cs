@@ -9,12 +9,19 @@ public sealed record TableLayout(IReadOnlyDictionary<string, Rect> Cells, IReadO
 /// <summary>A measured, separated-border table grid with auto-sized columns.</summary>
 public static class TableFormatting
 {
-    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null, bool fixedLayout = false, IReadOnlyList<double?>? fixedColumns = null)
+    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null, bool fixedLayout = false, IReadOnlyList<double?>? fixedColumns = null, IReadOnlyList<double?>? rowMinHeights = null)
     {
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || rows < 1 || columns < 1 || !double.IsFinite(availableWidth) || availableWidth < 0 || !double.IsFinite(columnGap) || columnGap < 0 || !double.IsFinite(rowGap) || rowGap < 0)
             throw new ArgumentException("Invalid table dimensions or spacing.");
         var occupied = new HashSet<(int, int)>(); var ids = new HashSet<string>(StringComparer.Ordinal);
         var min = new double[columns]; var max = new double[columns]; var heights = new double[rows];
+        // A row's own specified height is its minimum height
+        // (CSS 2.1 17.5.3): the tracks start there and cell
+        // content grows them, never shrinks them. A cell-less
+        // row keeps its specified height in the table.
+        if (rowMinHeights is not null)
+            for (int r = 0; r < rows && r < rowMinHeights.Count; r++)
+                if (rowMinHeights[r] is { } minHeight && minHeight > 0) heights[r] = minHeight;
         foreach (var cell in cells)
         {
             if (string.IsNullOrWhiteSpace(cell.Id) || !ids.Add(cell.Id) || cell.Row < 0 || cell.Column < 0 || cell.RowSpan < 1 || cell.ColumnSpan < 1 || cell.RowSpan > rows - cell.Row || cell.ColumnSpan > columns - cell.Column || !double.IsFinite(cell.Height) || cell.Height < 0)
