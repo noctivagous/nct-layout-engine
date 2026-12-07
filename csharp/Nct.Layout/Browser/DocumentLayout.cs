@@ -613,6 +613,42 @@ public static class DocumentLayout
             try { return CssCalc.Parse(raw).ResolveLength(context); } catch (FormatException) { return null; }
         }
 
+        /// <summary>The aspect ratio a box sizes by, and whether the
+        /// style imposed it. The style's aspect-ratio wins when it
+        /// states a ratio, except that 'auto && <ratio>' defers to
+        /// the box's natural (intrinsic) ratio when it has one --
+        /// the specified ratio is then only the fallback for a box
+        /// with no natural ratio. A bare 'auto' states no ratio, so
+        /// the natural ratio (if any) stands. The ratio is width
+        /// over height. (CSS Sizing 4's preferred aspect ratio;
+        /// cluster K1, section 176.)</summary>
+        private static (double Ratio, bool FromStyle)? EffectiveAspectRatio(ComputedStyle? style, double? naturalRatio)
+        {
+            var raw = style?.Get("aspect-ratio");
+            if (raw is not null)
+            {
+                bool hasAuto = false;
+                var numbers = new List<double>();
+                foreach (var token in raw.Replace('/', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (token.Equals("auto", StringComparison.OrdinalIgnoreCase)) { hasAuto = true; continue; }
+                    if (double.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number)) numbers.Add(number);
+                }
+                double? specified = numbers.Count switch
+                {
+                    2 when numbers[0] > 0 && numbers[1] > 0 => numbers[0] / numbers[1],
+                    1 when numbers[0] > 0 => numbers[0],
+                    _ => null,
+                };
+                if (specified is { } sr)
+                {
+                    if (hasAuto && naturalRatio is { } autoNatural) return (autoNatural, false);
+                    return (sr, true);
+                }
+            }
+            return naturalRatio is { } nr ? (nr, false) : null;
+        }
+
         private readonly Dictionary<(double FontSize, FontFace Face), double> chCache = new();
 
         /// <summary>A length context whose ch unit is measured: the
@@ -1355,6 +1391,51 @@ public static class DocumentLayout
             var border = Edges(style, "border-width", widthContext);
             bool borderBoxSizing = style?.Get("box-sizing") == "border-box";
 
+            // Computed before the width resolution below: the
+            // replaced-element ratio transfer (section 176)
+            // reads the definite height there. Percentage heights resolve against the containing
+            // block's height: this box's own height / min-height /
+            // max-height against cbHeight (threaded from the
+            // parent; the viewport height at the root, the
+            // containing block's height for positioned boxes), and
+            // CHILDREN's percentages against this box's content
+            // height when that height is definite. A definite
+            // content height is knowable before the children are
+            // laid out exactly when it comes from the height
+            // property (resolved against cbHeight) or a forced
+            // height (positioned / flex / grid resolution); an
+            // auto height leaves children's percentages
+            // indefinite, so they fall back to auto (CSS 2.1
+            // 10.5). Until this threading existed every percentage
+            // height in block layout resolved against a null base
+            // and was treated as auto.
+            var heightContext = Ctx(fontSize, effectiveFace, cbHeight, viewportWidth, viewportHeight);
+            var specifiedHeightEarly = forcedHeight ?? Length(style, "height", heightContext);
+            double? definiteContentHeight = null;
+            if (specifiedHeightEarly is { } earlyH)
+            {
+                double earlyContent, earlyBorder;
+                if (forcedHeight is not null || borderBoxSizing) { earlyBorder = Math.Max(0, earlyH); earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom); }
+                else { earlyContent = Math.Max(0, earlyH); earlyBorder = earlyContent + padding.Top + padding.Bottom + border.Top + border.Bottom; }
+                var earlyMin = Length(style, "min-height", heightContext);
+                var earlyMax = Length(style, "max-height", heightContext);
+                if (borderBoxSizing)
+                {
+                    if (earlyMax is { } emx) earlyBorder = Math.Min(earlyBorder, emx);
+                    if (earlyMin is { } emn) earlyBorder = Math.Max(earlyBorder, emn);
+                    earlyBorder = Math.Max(0, earlyBorder);
+                    earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom);
+                }
+                else
+                {
+                    if (earlyMax is { } emx) earlyContent = Math.Min(earlyContent, emx);
+                    if (earlyMin is { } emn) earlyContent = Math.Max(earlyContent, emn);
+                    earlyContent = Math.Max(0, earlyContent);
+                }
+                definiteContentHeight = earlyContent;
+            }
+
+
             double borderWidth, contentWidth;
             var specifiedWidth = forcedWidth ?? Length(style, "width", widthContext);
             // A dimensionless SVG with a viewBox has an intrinsic aspect ratio,
@@ -1382,9 +1463,27 @@ public static class DocumentLayout
             }
             // Replaced elements size from their intrinsic dimensions when CSS
             // gives no width; with only an intrinsic height, the default object
-            // width (300) applies, per CSS sizing rules.
-            if (specifiedWidth is null && box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
-            else if (specifiedWidth is null && box.Value.ReplacedHeight is not null) specifiedWidth = 300;
+            // width (300) applies, per CSS sizing rules. A definite
+            // height transfers through the aspect ratio first (the
+            // style's aspect-ratio, else the intrinsic ratio): the
+            // used width of a height-constrained replaced element
+            // is its height times its ratio, not its natural width
+            // (cluster K1, section 176; fixture-pinned against
+            // Chrome: a 576x360 image at height:120px is 192 wide;
+            // a viewBox-only SVG logo at height:39px is 87 wide).
+            if (specifiedWidth is null && (box.Value.ReplacedWidth is not null || box.Value.ReplacedHeight is not null))
+            {
+                double? naturalRatio = box.Value.ReplacedWidth is { } nrw && box.Value.ReplacedHeight is { } nrh && nrw > 0 && nrh > 0 ? nrw / nrh : null;
+                bool ratioEligible = box.Value.Control is null || box.Value.Control == ControlKind.ImageButton;
+                if (ratioEligible && definiteContentHeight is { } definiteH && EffectiveAspectRatio(style, naturalRatio) is { } effW)
+                    specifiedWidth = borderBoxSizing
+                        ? (effW.FromStyle
+                            ? (definiteH + padding.Top + padding.Bottom + border.Top + border.Bottom) * effW.Ratio
+                            : definiteH * effW.Ratio + padding.Left + padding.Right + border.Left + border.Right)
+                        : definiteH * effW.Ratio;
+                else if (box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
+                else specifiedWidth = 300;
+            }
             // Intrinsic sizing: width: min-content / max-content /
             // fit-content resolve from the measured content contributions
             // (the same Max/MinContentOuter the table, flex and grid paths
@@ -1467,48 +1566,6 @@ public static class DocumentLayout
             bool positioned = position is not null and not "static";
             var childScope = positioned ? new PositionedScope() : scope;
 
-            // Percentage heights resolve against the containing
-            // block's height: this box's own height / min-height /
-            // max-height against cbHeight (threaded from the
-            // parent; the viewport height at the root, the
-            // containing block's height for positioned boxes), and
-            // CHILDREN's percentages against this box's content
-            // height when that height is definite. A definite
-            // content height is knowable before the children are
-            // laid out exactly when it comes from the height
-            // property (resolved against cbHeight) or a forced
-            // height (positioned / flex / grid resolution); an
-            // auto height leaves children's percentages
-            // indefinite, so they fall back to auto (CSS 2.1
-            // 10.5). Until this threading existed every percentage
-            // height in block layout resolved against a null base
-            // and was treated as auto.
-            var heightContext = Ctx(fontSize, effectiveFace, cbHeight, viewportWidth, viewportHeight);
-            var specifiedHeightEarly = forcedHeight ?? Length(style, "height", heightContext);
-            double? definiteContentHeight = null;
-            if (specifiedHeightEarly is { } earlyH)
-            {
-                double earlyContent, earlyBorder;
-                if (forcedHeight is not null || borderBoxSizing) { earlyBorder = Math.Max(0, earlyH); earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom); }
-                else { earlyContent = Math.Max(0, earlyH); earlyBorder = earlyContent + padding.Top + padding.Bottom + border.Top + border.Bottom; }
-                var earlyMin = Length(style, "min-height", heightContext);
-                var earlyMax = Length(style, "max-height", heightContext);
-                if (borderBoxSizing)
-                {
-                    if (earlyMax is { } emx) earlyBorder = Math.Min(earlyBorder, emx);
-                    if (earlyMin is { } emn) earlyBorder = Math.Max(earlyBorder, emn);
-                    earlyBorder = Math.Max(0, earlyBorder);
-                    earlyContent = Math.Max(0, earlyBorder - padding.Top - padding.Bottom - border.Top - border.Bottom);
-                }
-                else
-                {
-                    if (earlyMax is { } emx) earlyContent = Math.Min(earlyContent, emx);
-                    if (earlyMin is { } emn) earlyContent = Math.Max(earlyContent, emn);
-                    earlyContent = Math.Max(0, earlyContent);
-                }
-                definiteContentHeight = earlyContent;
-            }
-
             double naturalHeight; List<Fragment> childFragments;
             IReadOnlyList<LayoutLine> childLines = [];
             double? childBaseline = null;
@@ -1581,16 +1638,25 @@ public static class DocumentLayout
             // row, not an exact box height.
             double? cellHeightFloor = null;
             if (box.Value.Kind == BoxKind.TableCell && forcedHeight is null && specifiedHeight is { } cellH) { cellHeightFloor = cellH; specifiedHeight = null; }
-            // Replaced height: intrinsic, scaled by the used width when both
-            // intrinsic dimensions are known; default object height 150 when
-            // only a width is known. The scaling is the intrinsic-ratio
-            // rule for images and SVG; form controls have an intrinsic
-            // size but no intrinsic ratio — a CSS width leaves a
-            // control's height at its intrinsic height. (An image button
-            // is the exception: its size comes from a real image.)
+            // Replaced height: the aspect ratio transfers the used
+            // width to a height -- the style's aspect-ratio when it
+            // imposes one, else the intrinsic ratio (equivalently
+            // the intrinsic height scaled by used width over
+            // intrinsic width); default object height 150 when
+            // only a width is known. Form controls have an
+            // intrinsic size but no intrinsic ratio -- a CSS width
+            // leaves a control's height at its intrinsic height.
+            // (An image button is the exception: its size comes
+            // from a real image.) Section 176.
             double? replacedHeight = null;
-            if (box.Value.ReplacedHeight is { } rh)
-                replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 && (box.Value.Control is null || box.Value.Control == ControlKind.ImageButton) ? rh * (contentWidth / rw) : rh;
+            double? naturalRatioH = box.Value.ReplacedWidth is { } nrwH && box.Value.ReplacedHeight is { } nrhH && nrwH > 0 && nrhH > 0 ? nrwH / nrhH : null;
+            bool ratioEligibleH = box.Value.Control is null || box.Value.Control == ControlKind.ImageButton;
+            if (ratioEligibleH && EffectiveAspectRatio(style, naturalRatioH) is { } effH)
+                replacedHeight = effH.FromStyle && borderBoxSizing
+                    ? Math.Max(0, borderWidth / effH.Ratio - (padding.Top + padding.Bottom + border.Top + border.Bottom))
+                    : contentWidth / effH.Ratio;
+            else if (box.Value.ReplacedHeight is { } rh)
+                replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 && ratioEligibleH ? rh * (contentWidth / rw) : rh;
             else if (box.Value.ReplacedWidth is not null) replacedHeight = 150;
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
