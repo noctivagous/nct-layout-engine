@@ -2,14 +2,15 @@ using System.Globalization;
 
 namespace Nct.Layout.Browser;
 
-public enum CssLengthUnit { Px, Em, Rem, Percent, Vw, Vh, Ch, Pt, Pc }
+public enum CssLengthUnit { Px, Em, Rem, Percent, Vw, Vh, Ch, Pt, Pc, Ex }
 
 /// <summary>Font and viewport context a CSS length resolves against. PercentBase is null when percentages are unresolvable.</summary>
 /// <summary>The bases a length resolves against. ChSize is the advance
-/// of "0" in the element's font (the ch unit); contexts built without
-/// font measurement carry 0, and a ch length then resolves to null —
+/// of "0" in the element's font (the ch unit); ExSize is the font's
+/// x-height (the ex unit). Contexts built without font measurement
+/// carry 0, and a ch or ex length then resolves to null --
 /// the property is treated as unset rather than mis-sized.</summary>
-public readonly record struct CssLengthContext(double FontSize, double RootFontSize, double? PercentBase, double ViewportWidth, double ViewportHeight, double ChSize = 0);
+public readonly record struct CssLengthContext(double FontSize, double RootFontSize, double? PercentBase, double ViewportWidth, double ViewportHeight, double ChSize = 0, double ExSize = 0);
 
 /// <summary>A CSS length in one of the prototype units. Unitless zero is accepted; other unitless values are rejected.</summary>
 public readonly record struct CssLength(double Value, CssLengthUnit Unit)
@@ -18,7 +19,7 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
     public static CssLength Parse(string source)
     {
         ArgumentNullException.ThrowIfNull(source); source = source.Trim();
-        (string suffix, CssLengthUnit unit)[] units = [("%", CssLengthUnit.Percent), ("px", CssLengthUnit.Px), ("rem", CssLengthUnit.Rem), ("em", CssLengthUnit.Em), ("vw", CssLengthUnit.Vw), ("vh", CssLengthUnit.Vh), ("ch", CssLengthUnit.Ch), ("pt", CssLengthUnit.Pt), ("pc", CssLengthUnit.Pc)];
+        (string suffix, CssLengthUnit unit)[] units = [("%", CssLengthUnit.Percent), ("px", CssLengthUnit.Px), ("rem", CssLengthUnit.Rem), ("em", CssLengthUnit.Em), ("vw", CssLengthUnit.Vw), ("vh", CssLengthUnit.Vh), ("ch", CssLengthUnit.Ch), ("pt", CssLengthUnit.Pt), ("pc", CssLengthUnit.Pc), ("ex", CssLengthUnit.Ex)];
         foreach (var (suffix, unit) in units)
             if (source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
@@ -44,6 +45,7 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
             CssLengthUnit.Vw => Value / 100 * context.ViewportWidth,
             CssLengthUnit.Vh => Value / 100 * context.ViewportHeight,
             CssLengthUnit.Ch => context.ChSize > 0 ? Value * context.ChSize : null,
+            CssLengthUnit.Ex => context.ExSize > 0 ? Value * context.ExSize : null,
             CssLengthUnit.Pt => Value * 96.0 / 72.0,
             CssLengthUnit.Pc => Value * 16.0,
             _ => null
@@ -226,7 +228,7 @@ public readonly record struct CssCalc
             {
                 "px" => CssLengthUnit.Px, "em" => CssLengthUnit.Em, "rem" => CssLengthUnit.Rem,
                 "vw" => CssLengthUnit.Vw, "vh" => CssLengthUnit.Vh, "ch" => CssLengthUnit.Ch,
-                "pt" => CssLengthUnit.Pt, "pc" => CssLengthUnit.Pc,
+                "pt" => CssLengthUnit.Pt, "pc" => CssLengthUnit.Pc, "ex" => CssLengthUnit.Ex,
                 var other => throw new FormatException($"Unsupported unit '{other}' in a calc value.")
             };
             return FromLength(new(value, unit));

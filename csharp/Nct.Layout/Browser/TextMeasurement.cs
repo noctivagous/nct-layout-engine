@@ -37,6 +37,13 @@ public interface ITextMeasurer
     /// resolve families override it — layout always calls this overload.</summary>
     TextMeasure Measure(string text, double fontSize, FontFace face) => Measure(text, fontSize);
 
+    /// <summary>The x-height of the face at the given size -- the
+    /// basis of the CSS ex unit -- or null when the measurer cannot
+    /// supply one (an ex length then resolves to unset, the same
+    /// treatment ch gets without a measured context). Hosts with
+    /// real font metrics override it.</summary>
+    double? XHeight(double fontSize, FontFace face) => null;
+
     /// <summary>Per-character advances of the text shaped as a whole, one
     /// entry per UTF-16 code unit in logical order, or null when the host
     /// cannot provide them. Layout uses these to slice a word that is

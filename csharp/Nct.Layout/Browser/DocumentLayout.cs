@@ -650,13 +650,16 @@ public static class DocumentLayout
         }
 
         private readonly Dictionary<(double FontSize, FontFace Face), double> chCache = new();
+        private readonly Dictionary<(double FontSize, FontFace Face), double> exCache = new();
 
-        /// <summary>A length context whose ch unit is measured: the
-        /// advance of "0" at the given font size and face, through the
-        /// same measurer that lays the text out. Cached per font — a
-        /// layout resolves many lengths against few fonts. Contexts
-        /// built without this helper carry no ch size, and a ch length
-        /// there resolves to null (unset) rather than a wrong size.</summary>
+        /// <summary>A length context whose ch and ex units are
+        /// measured: the advance of "0" and the x-height at the
+        /// given font size and face, through the same measurer that
+        /// lays the text out. Cached per font -- a layout resolves
+        /// many lengths against few fonts. Contexts built without
+        /// this helper carry no ch or ex size, and a ch or ex
+        /// length there resolves to null (unset) rather than a
+        /// wrong size.</summary>
         private CssLengthContext Ctx(double fontSize, FontFace face, double? percentBase, double vw, double vh)
         {
             if (!chCache.TryGetValue((fontSize, face), out var ch))
@@ -664,7 +667,12 @@ public static class DocumentLayout
                 ch = measurer.Measure("0", fontSize, face).Size.Width;
                 chCache[(fontSize, face)] = ch;
             }
-            return new(fontSize, RootFontSize, percentBase, vw, vh, ch);
+            if (!exCache.TryGetValue((fontSize, face), out var ex))
+            {
+                ex = measurer.XHeight(fontSize, face) ?? 0;
+                exCache[(fontSize, face)] = ex;
+            }
+            return new(fontSize, RootFontSize, percentBase, vw, vh, ch, ex);
         }
 
         private CssEdges<double> Edges(ComputedStyle? style, string name, CssLengthContext context)
