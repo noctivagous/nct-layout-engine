@@ -2136,7 +2136,16 @@ public static class DocumentLayout
                     scope.Items.Add(new(child, contentX + childMargin.Left, cursor + Gap(childMargin.Top), fontSize, childStyle?.Get("position") == "fixed"));
                     i++; continue;
                 }
-                if (element && childStyle?.Get("float") is "left" or "right")
+                // A floated BLOCK-level child is placed here, at the
+                // block cursor. A floated INLINE-level child (a span,
+                // an image) is not: it belongs to the inline run it
+                // sits in, which places it at its line's position
+                // (section 204) -- routing it here used to put it at
+                // the preceding run's bottom, one line too low
+                // whenever the run's last line still had room, and it
+                // split the run's text into two runs around it.
+                if (element && childStyle?.Get("float") is "left" or "right"
+                    && child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
                     var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
@@ -2299,14 +2308,14 @@ public static class DocumentLayout
                     placedAny = true;
                     i++; continue;
                 }
-                // Inline run: consecutive inline-level children that are not floated or positioned.
+                // Inline run: consecutive inline-level children that are not positioned out of flow. A floated inline-level child joins the run too -- Collect places it at its line's position (section 204); only a positioned candidate breaks the run.
                 var run = new List<TreeDocument<BoxData>.Node>();
                 while (i < children.Count)
                 {
                     var candidate = children[i];
                     if (candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
                     var candidateStyle = StyleOf(candidate);
-                    if (candidate.Value.Text is null && (IsPositionedOutOfFlow(candidateStyle) || candidateStyle?.Get("float") is "left" or "right")) break;
+                    if (candidate.Value.Text is null && IsPositionedOutOfFlow(candidateStyle)) break;
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
@@ -3460,18 +3469,59 @@ public static class DocumentLayout
                     // so it reports no fragment of its own. (The
                     // SQLite header: an <a> wrapping only the floated
                     // logo image grew a phantom in-flow box that
-                    // pushed the whole header down the page.) The
-                    // placement top is the run's top: exact when the
-                    // float leads its run, as floats in inline
-                    // content in practice do; a float surfacing
-                    // mid-run after wrapped lines is placed at the
-                    // run top rather than its line's top.
+                    // pushed the whole header down the page.)
+                    // The placement top is the top of the line the
+                    // float is encountered on (section 204): the items
+                    // collected so far are laid out provisionally --
+                    // the same layout the run will use, this float not
+                    // yet in the context -- and the float anchors to
+                    // the last line's top; if it does not fit in that
+                    // line's remaining width it anchors to the line's
+                    // bottom instead, behaving as an item that wraps
+                    // (Chrome's pinned behaviour: after a full line
+                    // the float sits on the next line; after a part
+                    // line with room, on that line). A float leading
+                    // its run anchors at the run's top, as before.
                     lastSegmentOpen = false;
                     var fMargin = Edges(nodeStyle, "margin", Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight));
                     var fLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null, cbHeight: cbHeight);
                     var fSize = new Size(Math.Max(0, fLayout.BorderBox.Width + fMargin.Left + fMargin.Right), Math.Max(0, fLayout.BorderBox.Height + fMargin.Top + fMargin.Bottom));
+                    double fTop = absY;
+                    if (inlineFragments.Count > 0)
+                    {
+                        var probeBounds = new Rect(absX, absY, width, 0);
+                        var probe = floats is not null
+                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats)
+                            : InlineFormatting.Layout(probeBounds, inlineFragments);
+                        if (probe.Lines.Count > 0)
+                        {
+                            var probeLastLine = probe.Lines[^1];
+                            fTop = probeLastLine.Bounds.Y;
+                            if (inlineFragments[^1].BreakAfter)
+                            {
+                                fTop = probeLastLine.Bounds.Y + probeLastLine.Bounds.Height;
+                            }
+                            else
+                            {
+                                var fragById = new Dictionary<string, InlineFragment>(StringComparer.Ordinal);
+                                foreach (var f in inlineFragments) fragById[f.Id] = f;
+                                double contentRight = absX;
+                                foreach (var id in probeLastLine.Fragments)
+                                    if (probe.Fragments.TryGetValue(id, out var pRect))
+                                        contentRight = Math.Max(contentRight, pRect.X + pRect.Width - (fragById.TryGetValue(id, out var pFrag) ? pFrag.TrailingHang : 0));
+                                double segRight = absX + width;
+                                if (floats is not null)
+                                {
+                                    var interval = floats.LineIntervalAt(probeLastLine.Bounds.Y, probeLastLine.Bounds.Height);
+                                    segRight = Math.Min(absX + width, interval.Right);
+                                }
+                                if (contentRight + fSize.Width > segRight + 0.01)
+                                    fTop = probeLastLine.Bounds.Y + probeLastLine.Bounds.Height;
+                            }
+                        }
+                    }
                     var fContext = floats ??= new FloatFormatting(new Rect(absX, absY, width, 1_000_000));
-                    var fPlaced = fContext.Place(node.Id, nodeStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right, fSize, absY, new Rect(absX, absY, width, 1_000_000), ClearOf(nodeStyle));
+                    var fPlaced = fContext.Place(node.Id, nodeStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right, fSize, fTop, new Rect(absX, absY, width, 1_000_000), ClearOf(nodeStyle));
                     double fdx = fPlaced.Bounds.X + fMargin.Left - fLayout.BorderBox.X + fLayout.OffsetX;
                     double fdy = fPlaced.Bounds.Y + fMargin.Top - fLayout.BorderBox.Y + fLayout.OffsetY;
                     runFloatFragments.AddRange(Translate(fLayout.Fragments, fdx, fdy));
