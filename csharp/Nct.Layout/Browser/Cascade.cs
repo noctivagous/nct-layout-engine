@@ -89,6 +89,15 @@ public sealed class CssStylesheet
     private int nextOrder;
     private int anonymousLayers;
     public CssOrigin Origin { get; init; } = CssOrigin.Author;
+    /// <summary>The URL this sheet was fetched from: the base
+    /// against which relative URLs inside the sheet resolve. A
+    /// stylesheet's relative URLs resolve against the stylesheet
+    /// itself, not against the document that linked it (CSS
+    /// Values 4, relative URL resolution). Null for inline
+    /// &lt;style&gt; sheets and built sheets, whose base is the
+    /// document's own URL; the host stamps it at parse time for
+    /// fetched sheets (see CssStylesheetParser.Parse).</summary>
+    public Uri? BaseUri { get; internal set; }
     public IReadOnlyList<CssRule> Rules => rules.AsReadOnly();
     /// <summary>Cascade layer names in first-mention order within
     /// this sheet (an @layer statement or the first block using the

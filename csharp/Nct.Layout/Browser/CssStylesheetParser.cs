@@ -30,6 +30,16 @@ public static class CssStylesheetParser
         return sheet;
     }
 
+    /// <summary>Parses a fetched stylesheet and stamps the URL
+    /// it was fetched from as the sheet's base for relative-URL
+    /// resolution (see CssStylesheet.BaseUri).</summary>
+    public static CssStylesheet Parse(string css, Uri? baseUri)
+    {
+        var sheet = Parse(css);
+        sheet.BaseUri = baseUri;
+        return sheet;
+    }
+
     private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media, string? layer, CssSupportsCondition? supports)
     {
         int i = 0;
