@@ -749,32 +749,21 @@ public static class Cascade
                     // the source lacks stays auto, it does not fall
                     // back to the img's attribute), and a selected
                     // source carrying neither leaves the img's own
-                    // pair standing. Selection here mirrors the
-                    // host's image selection on the two inputs the
-                    // cascade can see -- the media condition against
-                    // this computation's media context, and srcset
-                    // presence; the host additionally weighs the
-                    // source's type and candidate validity when it
-                    // picks the file to load (cluster K1, section 179).
-                    if (element.Parent is { } picParent
-                        && string.Equals(picParent.Name, "picture", StringComparison.OrdinalIgnoreCase))
+                    // pair standing. Selection is the engine's single
+                    // authority (ImageSelection): the same selection
+                    // the host fetches by, weighing the media
+                    // condition against this computation's media
+                    // context, the source's type and its srcset's
+                    // candidate validity. Section 179's cascade-side
+                    // mirror (media + srcset presence only) sized the
+                    // box by a passed-over source's attributes for an
+                    // image that never loads; section 217 consolidated
+                    // the two selectors into this one.
+                    if (ImageSelection.SelectSource(element, media) is { } selectedSource
+                        && (selectedSource.GetAttribute("width") is not null || selectedSource.GetAttribute("height") is not null))
                     {
-                        foreach (var sibling in picParent.Children)
-                        {
-                            if (sibling.Id == element.Id) break;
-                            if (sibling.Kind != BrowserNodeKind.Element
-                                || !string.Equals(sibling.Name, "source", StringComparison.OrdinalIgnoreCase)) continue;
-                            if (sibling.GetAttribute("media") is { Length: > 0 } sourceMedia
-                                && !(CssStylesheetParser.TryParseMediaCondition(sourceMedia) is { } sourceCondition
-                                    && media.Matches(sourceCondition))) continue;
-                            if (sibling.GetAttribute("srcset") is not { Length: > 0 }) continue;
-                            if (sibling.GetAttribute("width") is not null || sibling.GetAttribute("height") is not null)
-                            {
-                                widthAttr = sibling.GetAttribute("width");
-                                heightAttr = sibling.GetAttribute("height");
-                            }
-                            break;
-                        }
+                        widthAttr = selectedSource.GetAttribute("width");
+                        heightAttr = selectedSource.GetAttribute("height");
                     }
                 }
                 if (Dimension(widthAttr) is { } hintW) Hint("width", hintW);
