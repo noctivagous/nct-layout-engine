@@ -2212,6 +2212,76 @@ public static class DocumentLayout
             return true;
         }
 
+        // CollapsesThrough for the bottom side, except that a
+        // specified height of exactly zero does not by itself
+        // keep the box's own margins apart: the box is empty of
+        // extent, and its margins still adjoin when nothing else
+        // separates them (the empty clearfix ::after collapses
+        // through in Chrome; the same ::after carrying text does
+        // not, which the content test in ContentCollapsesThrough
+        // catches through the text). A percentage height is never
+        // read as zero here.
+        private bool CollapsesThroughZeroHeight(TreeDocument<BoxData>.Node node, ComputedStyle? style, double fontSize)
+        {
+            if (CollapsesThrough(node, style, false, fontSize)) return true;
+            if (style?.Get("height") is not { } h || h == "auto" || h.Contains('%')) return false;
+            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), 0, viewportWidth, viewportHeight);
+            if (Length(style, "height", context) is not 0) return false;
+            var padding = Edges(style, "padding", context);
+            var border = Edges(style, "border-width", context);
+            if (padding.Bottom + border.Bottom > 0) return false;
+            if (style?.Get("overflow") is { } ov && ov != "visible") return false;
+            return true;
+        }
+
+        // Whether the box's in-flow content lets the box's own top
+        // and bottom margins adjoin (the box collapses through
+        // itself): every in-flow block child must itself collapse
+        // through on both sides with collapsing content, and no
+        // in-flow content may generate a line box -- non-whitespace
+        // text, a replaced box, a control, a forced break or an
+        // atomic inline box all separate the margins. Anonymous
+        // wrappers and plain inline wrappers are looked through,
+        // as in ChainMargin; floated and out-of-flow children do
+        // not participate. The fixture case is the clearfix
+        // ::after (section 225): generated content with text in a
+        // height:0 block is a real in-flow child, so a footer
+        // whose only child it is does NOT collapse through itself
+        // in Chrome, though an identical footer with an empty
+        // in-flow div still does -- the div collapses through,
+        // the ::after (a specified height, and a line box) does
+        // not.
+        private bool ContentCollapsesThrough(TreeDocument<BoxData>.Node node, double fontSize)
+        {
+            foreach (var child in node.Children)
+            {
+                if (child.Value.Text is { } text)
+                {
+                    if (!string.IsNullOrWhiteSpace(text)) return false;
+                    continue;
+                }
+                var childStyle = StyleOf(child);
+                if (IsPositionedOutOfFlow(childStyle)) continue;
+                if (childStyle?.Get("float") is "left" or "right") continue;
+                if (child.Value.ForcedBreak) return false;
+                if (child.Value.Control is not null) return false;
+                if (child.Value.ReplacedWidth is not null) return false;
+                if (child.Value.Kind == BoxKind.Block)
+                {
+                    var childFont = FontSize(childStyle, fontSize);
+                    if (!CollapsesThrough(child, childStyle, true, childFont)) return false;
+                    if (!CollapsesThroughZeroHeight(child, childStyle, childFont)) return false;
+                    if (!ContentCollapsesThrough(child, childFont)) return false;
+                }
+                else if (child.Value.Anonymous || child.Value.Kind == BoxKind.Inline)
+                {
+                    if (!ContentCollapsesThrough(child, fontSize)) return false;
+                }
+                else return false;
+            }
+            return true;
+        }
+
         private double EffectiveTopMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize)
         {
             var style = StyleOf(node);
@@ -2531,7 +2601,8 @@ public static class DocumentLayout
                     bool selfCollapses = clear == ClearSide.None
                         && laid.BorderBox.Height == 0
                         && CollapsesThrough(child, childStyle, true, childFont)
-                        && CollapsesThrough(child, childStyle, false, childFont);
+                        && CollapsesThrough(child, childStyle, false, childFont)
+                        && ContentCollapsesThrough(child, childFont);
                     if (selfCollapses)
                     {
                         if (topChainSpent)
