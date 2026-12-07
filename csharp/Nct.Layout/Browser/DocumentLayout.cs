@@ -1043,7 +1043,7 @@ public static class DocumentLayout
                 // items along the main axis (plus gaps); other containers
                 // take their widest block child or their inline sum.
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
-                double content = 0, inlineSum = 0, inlinePend = 0;
+                double content = 0, inlineSum = 0, inlinePend = 0, floatRun = 0;
                 bool inlineHave = false;
                 int intrinsicChildren = 0;
                 foreach (var child in box.Children)
@@ -1054,7 +1054,7 @@ public static class DocumentLayout
                     // does not count for the gap term below.
                     if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst && string.IsNullOrWhiteSpace(wst)) continue;
                     intrinsicChildren++;
-                    if (child.Value.ForcedBreak) { content = Math.Max(content, inlineSum); inlineSum = 0; inlineHave = false; inlinePend = 0; continue; }
+                    if (child.Value.ForcedBreak) { content = Math.Max(content, Math.Max(inlineSum, floatRun)); inlineSum = 0; floatRun = 0; inlineHave = false; inlinePend = 0; continue; }
                     // Out-of-flow children contribute nothing to
                     // intrinsic sizing: an absolutely positioned
                     // child is sized by its containing block, not
@@ -1063,8 +1063,26 @@ public static class DocumentLayout
                     // measured its positioned panel's width
                     // instead of the in-flow button's).
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
+                    // Floated children line up side by side at the
+                    // max-content width: a run of consecutive
+                    // floats contributes its SUM, not its widest
+                    // member (the Vector footer icons, section
+                    // 227: a floated list of floated items
+                    // measured 114 against Chrome's 224, and the
+                    // items then wrapped inside the narrow list).
+                    // Any in-flow non-float content ends the run.
+                    // Flex and grid items do not float, so their
+                    // containers skip the rule.
+                    if (box.Value.Kind is not (BoxKind.Flex or BoxKind.Grid)
+                        && child.Value.Text is null
+                        && StyleOf(child)?.Get("float") is "left" or "right")
+                    {
+                        floatRun += MaxContentOuter(child, fontSize);
+                        continue;
+                    }
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
+                        content = Math.Max(content, floatRun); floatRun = 0;
                         if (flexRow) inlineSum += MaxContentOuter(child, fontSize);
                         else content = Math.Max(content, MaxContentOuter(child, fontSize));
                     }
@@ -1074,6 +1092,7 @@ public static class DocumentLayout
                         var info = InlineInfo(child, fontSize, FaceOf(style, FontFace.Default));
                         if (info.Content)
                         {
+                            content = Math.Max(content, floatRun); floatRun = 0;
                             if (inlineHave) inlineSum += inlinePend > 0 ? inlinePend : info.Lead;
                             inlineSum += info.Width; inlineHave = true; inlinePend = info.Trail;
                         }
@@ -1081,6 +1100,7 @@ public static class DocumentLayout
                     }
                 }
                 if (flexRow && intrinsicChildren > 1) inlineSum += Gaps(style, context).Column * (intrinsicChildren - 1);
+                content = Math.Max(content, floatRun);
                 borderWidth = Math.Max(content, inlineSum) + extras;
             }
             // min/max-width clamp the intrinsic result too: a box whose
@@ -2899,6 +2919,21 @@ public static class DocumentLayout
                     double minContent = style?.Get("box-sizing") == "border-box" ? Math.Max(0, minH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : minH;
                     lineCross = Math.Max(lineCross, minContent);
                 }
+                // A single-line COLUMN container's line takes the
+                // container's content width: the cross size is
+                // resolved before the items are laid out (a
+                // block-filled container is definite, a
+                // shrink-to-fit one already equals its widest
+                // item), so stretch and alignment work against
+                // the full width rather than the widest item's
+                // natural width -- the mirror of the two rules
+                // above. Without it, a shrink-to-fit item (an
+                // inline-flex label in a Codex radio row,
+                // section 226) kept its natural width inside a
+                // full-width column container: the line measured
+                // the item, so there was nothing to stretch to.
+                if (column && resolved.LineCount == 1)
+                    lineCross = contentWidth;
                 // Baseline alignment (row direction): every item's
                 // first baseline lands on one shared line baseline,
                 // placed at the deepest item baseline measured from the
@@ -2939,7 +2974,20 @@ public static class DocumentLayout
                             if (crossEndAuto) crossMarginEnd = crossStartAuto ? freeCross / 2 : freeCross;
                         }
                     }
-                    double alignOffset = crossAutoMargins ? 0 : align switch
+                    // The item's own align-self overrides the
+                    // container's align-items for its alignment
+                    // and stretching: an align-self:flex-start
+                    // item in a stretch container keeps its
+                    // natural cross size (the Codex label beside
+                    // its stretching siblings, section 226).
+                    // 'normal', the initial value, behaves as
+                    // stretch for a flex item, as in a browser.
+                    var alignEntry = entries.Single(e => e.Id == placement.Id);
+                    var alignNode = alignEntry.Node ?? (alignEntry.Run is { Count: 1 } onlyRun && onlyRun[0].Value.Text is null ? onlyRun[0] : null);
+                    string itemAlign = alignNode is not null && StyleOf(alignNode)?.Get("align-self") is { } selfRaw && selfRaw != "auto"
+                        ? selfRaw switch { "normal" => "stretch", "self-start" => "flex-start", "self-end" => "flex-end", _ => selfRaw }
+                        : align;
+                    double alignOffset = crossAutoMargins ? 0 : itemAlign switch
                     {
                         "center" => (lineCross - crossMarginStart - crossMarginEnd - crossSize) / 2,
                         "flex-end" or "end" => lineCross - crossMarginStart - crossMarginEnd - crossSize,
@@ -2952,7 +3000,7 @@ public static class DocumentLayout
                     var effFragments = itemFragments;
                     double effOffsetX = offsetX, effOffsetY = offsetY;
                     bool relaidStretch = false;
-                    if (align == "stretch" && crossAuto && !crossAutoMargins)
+                    if (itemAlign == "stretch" && crossAuto && !crossAutoMargins)
                     {
                         double stretchedSize = Math.Max(0, lineCross - crossMarginStart - crossMarginEnd);
                         var stretchEntry = entries.Single(e => e.Id == placement.Id);
@@ -2997,7 +3045,7 @@ public static class DocumentLayout
                     double dx = (column ? finalCross : finalMain) - effBorder.X + effOffsetX;
                     double dy = (column ? finalMain : finalCross) - effBorder.Y + effOffsetY;
                     var translated = Translate(effFragments, dx, dy);
-                    if (align == "stretch" && crossAuto && !relaidStretch && !crossAutoMargins)
+                    if (itemAlign == "stretch" && crossAuto && !relaidStretch && !crossAutoMargins)
                     {
                         int own = translated.FindIndex(f => f.BoxId == placement.Id);
                         if (own >= 0)
