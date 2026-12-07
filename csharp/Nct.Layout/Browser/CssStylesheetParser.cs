@@ -15,33 +15,65 @@ namespace Nct.Layout.Browser;
 /// anonymous layer). @supports blocks are parsed into
 /// supports-conditioned rules: the condition is evaluated once at
 /// parse time against the engine's implementation registry
-/// (CssSupports) and recorded on each rule. Other at-rules
-/// (@import, @container, …) are skipped with a diagnostic. Unsupported selectors are dropped
+/// (CssSupports) and recorded on each rule. @import rules in
+/// their valid position -- ahead of every other rule except
+/// @charset rules and @layer statements -- are recorded on the
+/// sheet, and when the parse is given an import resolver the
+/// imported sheet is spliced in at the import's position under
+/// the import's own layer / supports / media conditions (see
+/// ParseImported); an @import anywhere else is ignored, per CSS
+/// Cascading. Other at-rules
+/// (@container, ...) are skipped with a diagnostic. Unsupported selectors are dropped
 /// per-selector with a diagnostic; the rest of the rule still applies.
 /// </summary>
 public static class CssStylesheetParser
 {
-    public static CssStylesheet Parse(string css)
-    {
-        ArgumentNullException.ThrowIfNull(css);
-        var sheet = new CssStylesheet();
-        var text = StripComments(css, sheet);
-        ParseRuleList(text, sheet, null, null, null);
-        return sheet;
-    }
+    public static CssStylesheet Parse(string css) => ParseCore(css, null, null, null, null, null);
 
     /// <summary>Parses a fetched stylesheet and stamps the URL
     /// it was fetched from as the sheet's base for relative-URL
     /// resolution (see CssStylesheet.BaseUri).</summary>
-    public static CssStylesheet Parse(string css, Uri? baseUri)
+    public static CssStylesheet Parse(string css, Uri? baseUri) => ParseCore(css, baseUri, null, null, null, null);
+
+    /// <summary>Parses a stylesheet, resolving its @import rules
+    /// through <paramref name="importResolver"/>: for each valid
+    /// import the resolver returns the imported sheet, already
+    /// parsed with ParseImported under the import's conditions,
+    /// and its rules, font faces, layer order and diagnostics
+    /// splice into this sheet at the import's position. A null
+    /// return (unfetchable, cyclic, refused) splices nothing
+    /// and leaves a diagnostic on this sheet.</summary>
+    public static CssStylesheet Parse(string css, Uri? baseUri, Func<CssImportRule, CssStylesheet?>? importResolver) =>
+        ParseCore(css, baseUri, null, null, null, importResolver);
+
+    /// <summary>Parses the text of a sheet pulled in by an
+    /// @import: the import's layer / supports / media conditions
+    /// become the sheet's initial context, so every rule the
+    /// sheet produces carries them (its own nested blocks
+    /// AND-combine on top), and the layer the import names is
+    /// registered first in the sheet's layer order.</summary>
+    public static CssStylesheet ParseImported(string css, Uri? baseUri, CssImportRule import, Func<CssImportRule, CssStylesheet?>? importResolver) =>
+        ParseCore(css, baseUri, import.Media, import.Layer, import.Supports, importResolver);
+
+    private static CssStylesheet ParseCore(string css, Uri? baseUri, CssMediaCondition? media, string? layer, CssSupportsCondition? supports, Func<CssImportRule, CssStylesheet?>? importResolver)
     {
-        var sheet = Parse(css);
-        sheet.BaseUri = baseUri;
+        ArgumentNullException.ThrowIfNull(css);
+        var sheet = new CssStylesheet { BaseUri = baseUri };
+        if (layer is not null) sheet.RegisterLayer(layer);
+        var text = StripComments(css, sheet);
+        ParseRuleList(text, sheet, media, layer, supports, topLevel: true, importResolver);
         return sheet;
     }
 
-    private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media, string? layer, CssSupportsCondition? supports)
+    private static void ParseRuleList(string text, CssStylesheet sheet, CssMediaCondition? media, string? layer, CssSupportsCondition? supports, bool topLevel, Func<CssImportRule, CssStylesheet?>? importResolver)
     {
+        // The @import window (CSS Cascading 5): at a sheet's top
+        // level an import stays valid only while nothing but
+        // @charset rules, @layer statements and other imports
+        // has been seen; the first style rule, block at-rule or
+        // other statement closes it, and a later @import is
+        // ignored. Inside a block an @import is never valid.
+        var importWindowOpen = topLevel;
         int i = 0;
         while (true)
         {
@@ -54,6 +86,13 @@ public static class CssStylesheetParser
             if (text[i] == ';')
             {
                 i++;
+                if (IsAtRule(prelude, "@charset"))
+                {
+                    // The text is already decoded, so a charset
+                    // rule has nothing left to declare; it may
+                    // precede imports and never closes the window.
+                    continue;
+                }
                 if (prelude.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6])))
                 {
                     // An @layer statement: establishes layer order
@@ -65,10 +104,19 @@ public static class CssStylesheetParser
                     }
                     continue;
                 }
+                if (IsAtRule(prelude, "@import"))
+                {
+                    if (!topLevel) sheet.AddDiagnostic("@import ignored: imports are only valid at the top level of a stylesheet");
+                    else if (!importWindowOpen) sheet.AddDiagnostic("@import ignored: an @import rule must precede all other rules in its stylesheet");
+                    else ProcessImport(prelude, sheet, importResolver);
+                    continue;
+                }
                 if (prelude.StartsWith('@')) sheet.AddDiagnostic($"at-rule without a block skipped: {FirstLine(prelude)}");
+                if (prelude.Length > 0) importWindowOpen = false;
                 continue;
             }
             i++; // consume '{'
+            importWindowOpen = false;
             int blockStart = i;
             int depth = 1;
             while (i < text.Length && depth > 0)
@@ -83,7 +131,7 @@ public static class CssStylesheetParser
             if (prelude.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6]) || prelude[6] == '('))
             {
                 var condition = ParseMediaCondition(prelude[6..].Trim(), sheet);
-                if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition), layer, supports);
+                if (condition is not null) ParseRuleList(block, sheet, media is null ? condition : media.And(condition), layer, supports, topLevel: false, importResolver);
                 continue;
             }
             if (prelude.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 6 || char.IsWhiteSpace(prelude[6])))
@@ -98,7 +146,7 @@ public static class CssStylesheetParser
                 if (name.Length == 0) blockLayer = (layer is null ? "" : layer + ".") + sheet.NextAnonymousLayerName();
                 else blockLayer = layer is null ? name : layer + "." + name;
                 sheet.RegisterLayer(blockLayer);
-                ParseRuleList(block, sheet, media, blockLayer, supports);
+                ParseRuleList(block, sheet, media, blockLayer, supports, topLevel: false, importResolver);
                 continue;
             }
             if (prelude.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 9 || char.IsWhiteSpace(prelude[9]) || prelude[9] == '('))
@@ -113,7 +161,7 @@ public static class CssStylesheetParser
                 // inspectable from the sheet.
                 var condition = CssSupports.Evaluate(prelude[9..].Trim(), sheet.AddDiagnostic);
                 if (!condition.Satisfied) sheet.AddDiagnostic($"@supports condition not satisfied: {FirstLine(condition.Text)}");
-                ParseRuleList(block, sheet, media, layer, supports is null ? condition : supports.And(condition));
+                ParseRuleList(block, sheet, media, layer, supports is null ? condition : supports.And(condition), topLevel: false, importResolver);
                 continue;
             }
             if (prelude.StartsWith("@font-face", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 10 || char.IsWhiteSpace(prelude[10])))
@@ -137,6 +185,220 @@ public static class CssStylesheetParser
                 catch (FormatException ex) { sheet.AddDiagnostic($"selector skipped: '{selector}' ({ex.Message})"); }
             }
         }
+    }
+
+    /// <summary>True when a prelude is the named at-rule: the
+    /// name followed by the end of the prelude, whitespace, a
+    /// string or a parenthesis.</summary>
+    private static bool IsAtRule(string prelude, string name) =>
+        prelude.StartsWith(name, StringComparison.OrdinalIgnoreCase) &&
+        (prelude.Length == name.Length || char.IsWhiteSpace(prelude[name.Length]) || prelude[name.Length] is '"' or '\'' or '(');
+
+    /// <summary>Handles one @import in its valid position: the
+    /// rule is recorded on the sheet, and when this parse has an
+    /// import resolver the imported sheet is spliced in at this
+    /// point -- its layer order registered, its font faces and
+    /// rules appended in order (they already carry the import's
+    /// conditions: the resolver parses the imported text with
+    /// ParseImported), its diagnostics carried over. Without a
+    /// resolver the import is recorded and diagnosed, not
+    /// resolved.</summary>
+    private static void ProcessImport(string prelude, CssStylesheet sheet, Func<CssImportRule, CssStylesheet?>? importResolver)
+    {
+        var import = ParseImportPrelude(prelude, sheet);
+        if (import is null) return;
+        sheet.AddImport(import);
+        if (importResolver is null)
+        {
+            sheet.AddDiagnostic($"@import not resolved (this parse has no import resolver): '{import.Url}'");
+            return;
+        }
+        var imported = importResolver(import);
+        if (imported is null)
+        {
+            sheet.AddDiagnostic($"@import not loaded: '{import.Url}'");
+            return;
+        }
+        foreach (var name in imported.LayerOrder) sheet.RegisterLayer(name);
+        foreach (var face in imported.FontFaces) sheet.AddFontFace(face);
+        foreach (var rule in imported.Rules) sheet.AddRule(rule);
+        foreach (var diagnostic in imported.Diagnostics) sheet.AddDiagnostic(diagnostic);
+    }
+
+    /// <summary>Parses an @import prelude: a url() or a string,
+    /// then the optional layer (a bare "layer" keyword mints an
+    /// anonymous layer of its own; layer(name) names one), the
+    /// optional supports(...) condition, and the media query
+    /// list that remains. The grammar fixes that order; the
+    /// scan tolerates the layer and supports parts in either.
+    /// Null, with a diagnostic, when the prelude carries no
+    /// usable URL or an unparseable media list.</summary>
+    private static CssImportRule? ParseImportPrelude(string prelude, CssStylesheet sheet)
+    {
+        var rest = prelude["@import".Length..].Trim();
+        string? url;
+        if (rest.StartsWith("url(", StringComparison.OrdinalIgnoreCase))
+        {
+            url = ExtractCssUrl(rest);
+            var close = rest.IndexOf(')');
+            rest = close >= 0 ? rest[(close + 1)..].Trim() : "";
+        }
+        else if (rest.Length > 0 && (rest[0] == '"' || rest[0] == '\''))
+        {
+            int end = 1;
+            while (end < rest.Length)
+            {
+                if (rest[end] == '\\') { end += 2; continue; }
+                if (rest[end] == rest[0]) break;
+                end++;
+            }
+            if (end >= rest.Length) { sheet.AddDiagnostic($"@import dropped: unterminated string in '{FirstLine(prelude)}'"); return null; }
+            url = Unquote(rest[..(end + 1)]);
+            rest = rest[(end + 1)..].Trim();
+        }
+        else
+        {
+            sheet.AddDiagnostic($"@import dropped: no URL in '{FirstLine(prelude)}'");
+            return null;
+        }
+        if (string.IsNullOrEmpty(url)) { sheet.AddDiagnostic($"@import dropped: empty URL in '{FirstLine(prelude)}'"); return null; }
+
+        CssSupportsCondition? supports = null;
+        var supportsAt = FindTopLevelCall(rest, "supports");
+        if (supportsAt >= 0)
+        {
+            var (content, after) = ExtractCall(rest, supportsAt);
+            supports = EvaluateImportSupports(content, sheet);
+            rest = (rest[..supportsAt] + " " + rest[after..]).Trim();
+        }
+
+        string? layer = null;
+        var layerCallAt = FindTopLevelCall(rest, "layer");
+        if (layerCallAt >= 0)
+        {
+            var (content, after) = ExtractCall(rest, layerCallAt);
+            var name = content.Trim();
+            if (name.Length == 0) { sheet.AddDiagnostic($"@import dropped: empty layer name in '{FirstLine(prelude)}'"); return null; }
+            layer = name;
+            rest = (rest[..layerCallAt] + " " + rest[after..]).Trim();
+        }
+        else if (FindTopLevelWord(rest, "layer") is var wordAt && wordAt >= 0)
+        {
+            layer = sheet.NextAnonymousLayerName();
+            rest = (rest[..wordAt] + " " + rest[(wordAt + "layer".Length)..]).Trim();
+        }
+
+        CssMediaCondition? media = null;
+        if (rest.Length > 0)
+        {
+            media = ParseMediaCondition(rest, sheet);
+            if (media is null)
+            {
+                sheet.AddDiagnostic($"@import dropped: media query not understood in '{FirstLine(prelude)}'");
+                return null;
+            }
+        }
+        return new(url, layer, supports, media);
+    }
+
+    /// <summary>Evaluates an @import's supports() argument.
+    /// The @import grammar also admits a bare declaration
+    /// there -- supports(display: block) -- where the
+    /// @supports rule grammar wants the parenthesised term;
+    /// Chrome accepts the bare form (fixture-measured), so
+    /// it is wrapped for the shared evaluator.</summary>
+    private static CssSupportsCondition EvaluateImportSupports(string content, CssStylesheet sheet)
+    {
+        var trimmed = content.Trim();
+        return CssSupports.Evaluate(IsBareDeclaration(trimmed) ? "(" + trimmed + ")" : content, sheet.AddDiagnostic);
+    }
+
+    /// <summary>True when the text is a bare declaration:
+    /// a property name and a top-level colon, with no leading
+    /// parenthesis or combinator.</summary>
+    private static bool IsBareDeclaration(string text)
+    {
+        if (text.StartsWith('(')) return false;
+        int depth = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == ':' && depth == 0)
+            {
+                var property = text[..i].Trim();
+                return property.Length > 0 && property.All(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_');
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Finds a top-level (parenthesis depth 0) call
+    /// "name (" in a prelude tail: the index of the name, or
+    /// -1. The name must stand alone -- not glued to a longer
+    /// identifier -- and be followed by '(' after optional
+    /// whitespace.</summary>
+    private static int FindTopLevelCall(string text, string name)
+    {
+        int depth = 0, i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c is '"' or '\'') { SkipString(text, ref i); continue; }
+            if (c == '(') { depth++; i++; continue; }
+            if (c == ')') { depth = Math.Max(0, depth - 1); i++; continue; }
+            if (depth == 0 && (i == 0 || !IsIdentifierChar(text[i - 1])) &&
+                text.AsSpan(i).StartsWith(name, StringComparison.OrdinalIgnoreCase))
+            {
+                int j = i + name.Length;
+                while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+                if (j < text.Length && text[j] == '(') return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /// <summary>Finds a top-level bare word (not a call): the
+    /// index of the word, or -1.</summary>
+    private static int FindTopLevelWord(string text, string word)
+    {
+        int depth = 0, i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c is '"' or '\'') { SkipString(text, ref i); continue; }
+            if (c == '(') { depth++; i++; continue; }
+            if (c == ')') { depth = Math.Max(0, depth - 1); i++; continue; }
+            if (depth == 0 && (i == 0 || !IsIdentifierChar(text[i - 1])) &&
+                text.AsSpan(i).StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+                (i + word.Length >= text.Length || !IsIdentifierChar(text[i + word.Length])))
+                return i;
+            i++;
+        }
+        return -1;
+    }
+
+    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
+
+    /// <summary>Extracts a call's argument text: given the
+    /// index of the call's name, returns the text inside its
+    /// parentheses and the index just past the closing
+    /// parenthesis (or the end of the text when unbalanced).</summary>
+    private static (string Content, int After) ExtractCall(string text, int nameIndex)
+    {
+        int open = text.IndexOf('(', nameIndex);
+        int depth = 0, i = open;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c is '"' or '\'') { SkipString(text, ref i); continue; }
+            if (c == '(') depth++;
+            else if (c == ')') { depth--; if (depth == 0) return (text[(open + 1)..i], i + 1); }
+            i++;
+        }
+        return (text[(open + 1)..], text.Length);
     }
 
     /// <summary>Parses one @font-face block's descriptors into a
@@ -184,7 +446,10 @@ public static class CssStylesheetParser
         }
         if (string.IsNullOrEmpty(family)) { sheet.AddDiagnostic("@font-face dropped: no font-family"); return; }
         if (sources.Count == 0) { sheet.AddDiagnostic($"@font-face '{family}' dropped: no url() source"); return; }
-        sheet.AddFontFace(new(family, sources, weightMin, weightMax, style, unicodeRange));
+        // The rule carries the declaring sheet's own URL: a face
+        // spliced in from an @imported sheet must keep resolving
+        // its sources against that sheet, not the importing one.
+        sheet.AddFontFace(new(family, sources, weightMin, weightMax, style, unicodeRange, sheet.BaseUri));
     }
 
     private static bool TryWeight(string token, out int weight)

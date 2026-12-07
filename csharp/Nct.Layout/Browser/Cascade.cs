@@ -76,14 +76,30 @@ public enum CssOrigin { UserAgent, Author }
 /// local() candidates are not carried), the weight range it covers
 /// (a single weight is a range of one), and its style
 /// (normal/italic/oblique). unicode-range is carried verbatim but
-/// not applied in this slice.</summary>
-public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, string? Format)> Sources, int WeightMin, int WeightMax, string Style, string? UnicodeRange);
+/// not applied in this slice. BaseUri is the URL of the
+/// stylesheet that declared the rule (stamped by the parser;
+/// null for rules built in code), against which the sources
+/// resolve -- for a rule spliced in from an @imported sheet
+/// that is the imported sheet's URL, not the importing one's.</summary>
+public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, string? Format)> Sources, int WeightMin, int WeightMax, string Style, string? UnicodeRange, Uri? BaseUri = null);
+
+/// <summary>One @import rule found in its valid position (ahead of
+/// every other rule of its sheet except @charset rules and @layer
+/// statements): the URL as written, and the layer / supports / media
+/// conditions the import carries. The parser records these on the
+/// sheet; a parse given an import resolver fetches each imported
+/// sheet through it and splices the sheet's rules in at the import's
+/// position, the imported text parsed under these very conditions
+/// (CssStylesheetParser.ParseImported), so the conditions ride on
+/// the spliced rules themselves.</summary>
+public sealed record CssImportRule(string Url, string? Layer, CssSupportsCondition? Supports, CssMediaCondition? Media);
 
 /// <summary>An ordered set of parsed rules. Selector order is assigned on Add and drives the cascade's source-order tiebreak.</summary>
 public sealed class CssStylesheet
 {
     private readonly List<CssRule> rules = [];
     private readonly List<CssFontFaceRule> fontFaces = [];
+    private readonly List<CssImportRule> imports = [];
     private readonly List<string> diagnostics = [];
     private readonly List<string> layerOrder = [];
     private int nextOrder;
@@ -117,6 +133,15 @@ public sealed class CssStylesheet
     internal string NextAnonymousLayerName() => "\u0001anon-" + anonymousLayers++;
     /// <summary>The @font-face rules declared in this sheet, in order.</summary>
     public IReadOnlyList<CssFontFaceRule> FontFaces => fontFaces.AsReadOnly();
+    /// <summary>The @import rules declared in this sheet's valid
+    /// import position, in order. When the sheet was parsed with
+    /// an import resolver, the imported sheets' rules already
+    /// stand spliced into Rules at each import's position and
+    /// these records are the provenance; when parsed without
+    /// one, the imports were not resolved (a diagnostic says
+    /// so) and the records are what a resolving host fetches.</summary>
+    public IReadOnlyList<CssImportRule> Imports => imports.AsReadOnly();
+    internal void AddImport(CssImportRule import) => imports.Add(import);
     /// <summary>Non-fatal problems found while parsing this sheet's text (empty for built sheets).</summary>
     public IReadOnlyList<string> Diagnostics => diagnostics.AsReadOnly();
     /// <summary>Property names are ASCII-lowercased, except custom properties
