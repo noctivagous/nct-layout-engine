@@ -108,7 +108,7 @@ public static class CssStylesheetParser
                 {
                     if (!topLevel) sheet.AddDiagnostic("@import ignored: imports are only valid at the top level of a stylesheet");
                     else if (!importWindowOpen) sheet.AddDiagnostic("@import ignored: an @import rule must precede all other rules in its stylesheet");
-                    else ProcessImport(prelude, sheet, importResolver);
+                    else ProcessImport(prelude, sheet, media, layer, supports, importResolver);
                     continue;
                 }
                 if (prelude.StartsWith('@')) sheet.AddDiagnostic($"at-rule without a block skipped: {FirstLine(prelude)}");
@@ -166,7 +166,7 @@ public static class CssStylesheetParser
             }
             if (prelude.StartsWith("@font-face", StringComparison.OrdinalIgnoreCase) && (prelude.Length == 10 || char.IsWhiteSpace(prelude[10])))
             {
-                ParseFontFace(block, sheet);
+                ParseFontFace(block, sheet, media, supports);
                 continue;
             }
             if (prelude.StartsWith('@'))
@@ -202,11 +202,19 @@ public static class CssStylesheetParser
     /// conditions: the resolver parses the imported text with
     /// ParseImported), its diagnostics carried over. Without a
     /// resolver the import is recorded and diagnosed, not
-    /// resolved.</summary>
-    private static void ProcessImport(string prelude, CssStylesheet sheet, Func<CssImportRule, CssStylesheet?>? importResolver)
+    /// resolved. The recorded (and resolver-handed) rule is the
+    /// import COMPOSED with the conditional context this sheet
+    /// itself was parsed under (its own import's conditions, the
+    /// ParseRuleList context at the top level): a nested import
+    /// whose enclosing import carried a media or supports
+    /// condition used to lose that condition at the second
+    /// level, because the inner import was recorded bare
+    /// (section 197; the generalisation gate's Q2).</summary>
+    private static void ProcessImport(string prelude, CssStylesheet sheet, CssMediaCondition? media, string? layer, CssSupportsCondition? supports, Func<CssImportRule, CssStylesheet?>? importResolver)
     {
         var import = ParseImportPrelude(prelude, sheet);
         if (import is null) return;
+        import = import.ComposeInside(media, layer, supports);
         sheet.AddImport(import);
         if (importResolver is null)
         {
@@ -403,8 +411,14 @@ public static class CssStylesheetParser
 
     /// <summary>Parses one @font-face block's descriptors into a
     /// font-face rule on the sheet. A rule without a family or
-    /// without any url() source is dropped with a diagnostic.</summary>
-    private static void ParseFontFace(string block, CssStylesheet sheet)
+    /// without any url() source is dropped with a diagnostic.
+    /// The face carries the conditional context it was declared
+    /// under (the current @media / @supports context, which at a
+    /// sheet's top level is its import context): a face declared
+    /// under a failing condition used to be collected
+    /// unconditionally, because faces are not cascade rules and
+    /// nothing else records their context (section 197).</summary>
+    private static void ParseFontFace(string block, CssStylesheet sheet, CssMediaCondition? media, CssSupportsCondition? supports)
     {
         string? family = null;
         var sources = new List<(string, string?)>();
@@ -449,7 +463,7 @@ public static class CssStylesheetParser
         // The rule carries the declaring sheet's own URL: a face
         // spliced in from an @imported sheet must keep resolving
         // its sources against that sheet, not the importing one.
-        sheet.AddFontFace(new(family, sources, weightMin, weightMax, style, unicodeRange, sheet.BaseUri));
+        sheet.AddFontFace(new(family, sources, weightMin, weightMax, style, unicodeRange, sheet.BaseUri, media, supports));
     }
 
     private static bool TryWeight(string token, out int weight)

@@ -80,8 +80,14 @@ public enum CssOrigin { UserAgent, Author }
 /// stylesheet that declared the rule (stamped by the parser;
 /// null for rules built in code), against which the sources
 /// resolve -- for a rule spliced in from an @imported sheet
-/// that is the imported sheet's URL, not the importing one's.</summary>
-public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, string? Format)> Sources, int WeightMin, int WeightMax, string Style, string? UnicodeRange, Uri? BaseUri = null);
+/// that is the imported sheet's URL, not the importing one's.
+/// Media / Supports are the conditional context the rule was
+/// declared under (an @media / @supports block, an @import's
+/// conditions, or the composition of both -- section 197),
+/// stamped by the parser; null when the rule is unconditional.
+/// The host fetches and registers only faces whose context
+/// admits them.</summary>
+public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, string? Format)> Sources, int WeightMin, int WeightMax, string Style, string? UnicodeRange, Uri? BaseUri = null, CssMediaCondition? Media = null, CssSupportsCondition? Supports = null);
 
 /// <summary>One @import rule found in its valid position (ahead of
 /// every other rule of its sheet except @charset rules and @layer
@@ -92,7 +98,27 @@ public sealed record CssFontFaceRule(string Family, IReadOnlyList<(string Url, s
 /// position, the imported text parsed under these very conditions
 /// (CssStylesheetParser.ParseImported), so the conditions ride on
 /// the spliced rules themselves.</summary>
-public sealed record CssImportRule(string Url, string? Layer, CssSupportsCondition? Supports, CssMediaCondition? Media);
+public sealed record CssImportRule(string Url, string? Layer, CssSupportsCondition? Supports, CssMediaCondition? Media)
+{
+    /// <summary>The import's effective context when the import
+    /// sits inside another conditional context (its sheet was
+    /// itself imported under conditions): the media and supports
+    /// conditions AND together and the layers nest as dotted
+    /// paths, exactly as if the import's sheet were written at
+    /// the outer context's position. The parser composes every
+    /// import it records or hands to a resolver with the context
+    /// the import's own sheet was parsed under (section 197), so
+    /// this record is the one shared provenance + conditional
+    /// context representation at every import depth: a resolver
+    /// that parses the target with ParseImported under the rule
+    /// it is handed gets the complete context, and nothing has
+    /// to be reconstructed from flattened text.</summary>
+    public CssImportRule ComposeInside(CssMediaCondition? media, string? layer, CssSupportsCondition? supports) => new(
+        Url,
+        layer is null ? Layer : Layer is null ? layer : layer + "." + Layer,
+        supports is null ? Supports : Supports is null ? supports : supports.And(Supports),
+        media is null ? Media : Media is null ? media : media.And(Media));
+}
 
 /// <summary>An ordered set of parsed rules. Selector order is assigned on Add and drives the cascade's source-order tiebreak.</summary>
 public sealed class CssStylesheet
