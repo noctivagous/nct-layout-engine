@@ -24,15 +24,26 @@ public static class FlexFormatting
 
     public static FlexMainLayout ResolveMain(IReadOnlyList<FlexItem> items, double containerMain, bool wrap, double gap, string justifyContent = "flex-start")
     {
+        // Line breaking uses the HYPOTHETICAL main size -- the flex
+        // base size clamped by the item's min/max (flexbox section
+        // 9.3) -- not the raw base: the Wikipedia sister-projects
+        // list (flex: 1 0 25% with min-width: 20em in a 954px
+        // container) broke on the unclamped 238.5 base, packing
+        // three 320px items per row and overflowing, where Chrome
+        // breaks on the clamped 320 and lays two per row (section
+        // 207). The size array below already started clamped; the
+        // breaking now clamps the same way.
+        static double HypotheticalOuter(FlexItem item) =>
+            ClampMain(item.HypotheticalMain, item.MinMain, item.MaxMain) + item.MarginMainStart + item.MarginMainEnd;
         var lines = new List<List<FlexItem>>();
         foreach (var item in items)
         {
-            var outer = item.HypotheticalMain + item.MarginMainStart + item.MarginMainEnd;
+            var outer = HypotheticalOuter(item);
             if (lines.Count == 0) lines.Add([]);
             else if (wrap)
             {
                 var current = lines[^1];
-                double used = current.Sum(i => i.HypotheticalMain + i.MarginMainStart + i.MarginMainEnd) + gap * current.Count;
+                double used = current.Sum(HypotheticalOuter) + gap * current.Count;
                 if (current.Count > 0 && used + outer > containerMain) lines.Add([]);
             }
             lines[^1].Add(item);
