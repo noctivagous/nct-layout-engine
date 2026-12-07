@@ -1512,6 +1512,19 @@ public static class DocumentLayout
                     specifiedWidth = borderBoxSizing ? usedBorder : Math.Max(0, usedBorder - padding.Left - padding.Right - border.Left - border.Right);
                 }
             }
+            // A plain block box with a preferred aspect ratio, a
+            // definite height and an auto width sizes its width
+            // from the height through the ratio instead of filling
+            // its containing block (fixture-pinned against Chrome:
+            // height:90px + aspect-ratio:2/3 in a 1280-wide
+            // container is 60 wide, not 1280; section 177).
+            if (specifiedWidth is null && forcedWidth is null && box.Value.Kind == BoxKind.Block
+                && box.Value.ReplacedWidth is null && box.Value.ReplacedHeight is null && box.Value.Control is null
+                && box.Value.SvgViewport is null && definiteContentHeight is { } ratioBaseH
+                && EffectiveAspectRatio(style, null) is { } widthRatio)
+                specifiedWidth = borderBoxSizing
+                    ? (ratioBaseH + padding.Top + padding.Bottom + border.Top + border.Bottom) * widthRatio.Ratio
+                    : ratioBaseH * widthRatio.Ratio;
             // min/max-width clamp the used width value (the content width for
             // content-box, the border width for border-box), on both the
             // specified-width and the fill paths.
@@ -1561,6 +1574,28 @@ public static class DocumentLayout
 
             double borderX = cbX + margin.Left, borderY = cbY + margin.Top;
             double contentX = borderX + border.Left + padding.Left, contentY = borderY + border.Top + padding.Top;
+
+            // A non-replaced box with a preferred aspect ratio and
+            // an auto height takes its height from its used width
+            // through the ratio (CSS Sizing 4); taller content
+            // still grows the box (the ratio height is a floor the
+            // content can exceed, as Chrome measures). The ratio
+            // height is definite before the children are laid out,
+            // so percentage heights of children resolve against
+            // it -- the Gutenberg cover shape: a width:100% frame
+            // with aspect-ratio:2/3 whose img child is height:100%
+            // (cluster K1, section 177).
+            double? ratioContentHeight = null;
+            if (specifiedHeightEarly is null && box.Value.ReplacedWidth is null && box.Value.ReplacedHeight is null
+                && box.Value.Control is null && box.Value.SvgViewport is null
+                && box.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.InlineBlock
+                && EffectiveAspectRatio(style, null) is { } blockRatio)
+            {
+                ratioContentHeight = borderBoxSizing
+                    ? Math.Max(0, borderWidth / blockRatio.Ratio - (padding.Top + padding.Bottom + border.Top + border.Bottom))
+                    : contentWidth / blockRatio.Ratio;
+                definiteContentHeight ??= ratioContentHeight;
+            }
 
             string? position = style?.Get("position");
             bool positioned = position is not null and not "static";
@@ -1651,13 +1686,22 @@ public static class DocumentLayout
             double? replacedHeight = null;
             double? naturalRatioH = box.Value.ReplacedWidth is { } nrwH && box.Value.ReplacedHeight is { } nrhH && nrwH > 0 && nrhH > 0 ? nrwH / nrhH : null;
             bool ratioEligibleH = box.Value.Control is null || box.Value.Control == ControlKind.ImageButton;
-            if (ratioEligibleH && EffectiveAspectRatio(style, naturalRatioH) is { } effH)
+            // The derivation is a REPLACED-element rule: a box with
+            // no intrinsic size and no control or SVG viewport of its
+            // own takes its height from its contents (with the
+            // section-177 ratio term in the final selection below),
+            // never from a ratio transfer. Without this gate a plain
+            // block carrying aspect-ratio would have its content
+            // height replaced by the transferred height.
+            bool heightReplaced = box.Value.ReplacedWidth is not null || box.Value.ReplacedHeight is not null
+                || box.Value.Control is not null || box.Value.SvgViewport is not null;
+            if (heightReplaced && ratioEligibleH && EffectiveAspectRatio(style, naturalRatioH) is { } effH)
                 replacedHeight = effH.FromStyle && borderBoxSizing
                     ? Math.Max(0, borderWidth / effH.Ratio - (padding.Top + padding.Bottom + border.Top + border.Bottom))
                     : contentWidth / effH.Ratio;
-            else if (box.Value.ReplacedHeight is { } rh)
+            else if (heightReplaced && box.Value.ReplacedHeight is { } rh)
                 replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 && ratioEligibleH ? rh * (contentWidth / rw) : rh;
-            else if (box.Value.ReplacedWidth is not null) replacedHeight = 150;
+            else if (heightReplaced && box.Value.ReplacedWidth is not null) replacedHeight = 150;
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
             {
@@ -1674,7 +1718,7 @@ public static class DocumentLayout
                 // is always a content size.
                 borderHeight = Math.Max(0, rph); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
             }
-            else { contentHeight = replacedHeight ?? naturalHeight; borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
+            else { contentHeight = replacedHeight ?? (ratioContentHeight is { } ratioH ? Math.Max(ratioH, naturalHeight) : naturalHeight); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             if (box.Value.Control == ControlKind.Button && specifiedHeight is null && forcedHeight is null)
             {
                 // A browser grows an auto-height button around its
