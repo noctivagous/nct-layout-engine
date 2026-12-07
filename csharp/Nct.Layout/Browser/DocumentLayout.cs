@@ -2562,6 +2562,11 @@ public static class DocumentLayout
             // like a font change does.
             string? lastSegmentLh = null;
             var inlineBlocks = new Dictionary<string, (List<Fragment> Fragments, Rect BorderBox, double OffsetX, double OffsetY, CssEdges<double> Margin)>(StringComparer.Ordinal);
+            // Fragments of floated elements found inside the run:
+            // they leave the line entirely (see Collect), are placed
+            // in the run's float context, and merge into the run's
+            // output at their placed positions.
+            var runFloatFragments = new List<Fragment>();
             // Hidden controls keep a zero-sized box (the host still
             // enumerates them for form submission) but, being
             // display:none in every browser's UA sheet, they must not
@@ -2974,6 +2979,34 @@ public static class DocumentLayout
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
+                if (node.Value.Text is null && nodeStyle?.Get("float") is "left" or "right")
+                {
+                    // A floated element inside inline content leaves
+                    // the line: it is laid out as a box and placed
+                    // into the run's float context, and contributes
+                    // NO line item -- the run's lines shorten around
+                    // it through the context, and an inline element
+                    // left holding only the float registers no parts,
+                    // so it reports no fragment of its own. (The
+                    // SQLite header: an <a> wrapping only the floated
+                    // logo image grew a phantom in-flow box that
+                    // pushed the whole header down the page.) The
+                    // placement top is the run's top: exact when the
+                    // float leads its run, as floats in inline
+                    // content in practice do; a float surfacing
+                    // mid-run after wrapped lines is placed at the
+                    // run top rather than its line's top.
+                    lastSegmentOpen = false;
+                    var fMargin = Edges(nodeStyle, "margin", Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight));
+                    var fLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null, cbHeight: cbHeight);
+                    var fSize = new Size(Math.Max(0, fLayout.BorderBox.Width + fMargin.Left + fMargin.Right), Math.Max(0, fLayout.BorderBox.Height + fMargin.Top + fMargin.Bottom));
+                    var fContext = floats ??= new FloatFormatting(new Rect(absX, absY, width, 1_000_000));
+                    var fPlaced = fContext.Place(node.Id, nodeStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right, fSize, absY, new Rect(absX, absY, width, 1_000_000), ClearOf(nodeStyle));
+                    double fdx = fPlaced.Bounds.X + fMargin.Left - fLayout.BorderBox.X + fLayout.OffsetX;
+                    double fdy = fPlaced.Bounds.Y + fMargin.Top - fLayout.BorderBox.Y + fLayout.OffsetY;
+                    runFloatFragments.AddRange(Translate(fLayout.Fragments, fdx, fdy));
+                    return;
+                }
                 if (node.Value.Kind == BoxKind.InlineBlock || IsInlineLevelAtomic(node))
                 {
                     lastSegmentOpen = false;
@@ -3060,7 +3093,7 @@ public static class DocumentLayout
                 foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace));
             }
             foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak, InheritableLh(lineHeight, fontSize, face ?? FontFace.Default));
-            if (inlineFragments.Count == 0) return ([], 0, [], []);
+            if (inlineFragments.Count == 0) return (runFloatFragments, 0, [], []);
             // Glue each inline element's edges to the content they belong
             // to: CSS takes line breaks only at text break opportunities,
             // never between an element's start edge (margin/border/
@@ -3507,6 +3540,7 @@ public static class DocumentLayout
                     fragments.Add(new(fragment.Id, brInfo.Node.Value.SourceNodeId, brRect, brRect, null));
                 }
             }
+            fragments.AddRange(runFloatFragments);
             // Line records for the debug/comparison tooling: final placed
             // positions, the interval each line was broken against, and the
             // baseline shifted by any line-height stretch. Word fragments
