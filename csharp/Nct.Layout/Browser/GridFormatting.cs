@@ -18,35 +18,59 @@ public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0, Gr
 /// covers repeat() with a numeric count, minmax(), min-content
 /// and max-content; named lines are skipped (line-name placement
 /// is not modelled) and repeat(auto-fill / auto-fit) raises
-/// FormatException.
+/// FormatException. Two bounds keep untrusted CSS from forcing
+/// unbounded work: repeat() cannot nest (the grammar admits no
+/// repeat() inside a repeat() body, and Chrome drops such a
+/// declaration), and a template may expand to at most
+/// MaxExpandedTracks tracks in total -- a larger expansion
+/// raises FormatException and the caller falls back as it does
+/// for any unreadable template. Chrome sizes repeated tracks
+/// lazily and honours counts far beyond the bound, so past it
+/// NCT diverges by design: the bound is a robustness limit, not
+/// a behaviour match (measured: Chrome exact at 10,000,000
+/// tracks and at a 2,147,483,647 count; NCT exact through the
+/// bound).
 /// </summary>
 public static class GridFormatting
 {
+    /// <summary>The most tracks a single template (one axis of
+    /// one grid) may expand to. At 48 bytes a track the list
+    /// stays under ~50 MB, and the sizing arrays stay of the
+    /// same order; a hostile repeat count can no longer force
+    /// an allocation past it.</summary>
+    internal const int MaxExpandedTracks = 1_000_000;
+
     public static IReadOnlyList<GridTrack> ParseTemplate(string source)
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = new List<GridTrack>();
         foreach (var token in CssShorthand.Tokenize(source))
-            ExpandToken(token, result);
+            ExpandToken(token, result, insideRepeat: false);
         if (result.Count == 0) throw new FormatException("Empty grid template.");
         return result;
     }
 
-    private static void ExpandToken(string token, List<GridTrack> result)
+    private static void ExpandToken(string token, List<GridTrack> result, bool insideRepeat)
     {
         if (token.StartsWith('[')) return; // named lines: not modelled; the track list is unaffected
         if (token == "none") return;
         if (token.StartsWith("repeat(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
         {
+            if (insideRepeat)
+                throw new FormatException($"repeat() cannot be nested in a grid template: '{token}'.");
             var inner = token[7..^1];
             int comma = TopLevelComma(inner);
             if (comma < 0 || !int.TryParse(inner[..comma].Trim(), out int count) || count < 1)
                 throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
             var body = new List<GridTrack>();
-            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body);
+            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true);
+            if ((long)body.Count * count > MaxExpandedTracks - result.Count)
+                throw new FormatException($"repeat() would expand a grid template past {MaxExpandedTracks} tracks: '{token}'.");
             for (int i = 0; i < count; i++) result.AddRange(body);
             return;
         }
+        if (result.Count >= MaxExpandedTracks)
+            throw new FormatException($"A grid template may expand to at most {MaxExpandedTracks} tracks.");
         result.Add(ParseSingle(token));
     }
 
