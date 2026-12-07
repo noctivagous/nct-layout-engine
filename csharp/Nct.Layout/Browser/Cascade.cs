@@ -628,7 +628,14 @@ public static class Cascade
                 if (raw.EndsWith('%')) return raw;
                 return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _) ? raw + "px" : raw;
             }
-            if (tag is "td" or "th" or "table" or "col")
+            // img joins the table tags here: HTML's rendering rules
+            // map the width/height attributes of img (and td/th/
+            // table/col) to the CSS width/height properties as
+            // presentational hints. Without img in this list the
+            // attributes never reached the computed style, and
+            // layout sized every image from the decoded file's
+            // natural size alone (cluster K1, section 175).
+            if (tag is "td" or "th" or "table" or "col" or "img")
             {
                 if (Dimension(element.GetAttribute("width")) is { } hintW) Hint("width", hintW);
                 if (Dimension(element.GetAttribute("height")) is { } hintH) Hint("height", hintH);
