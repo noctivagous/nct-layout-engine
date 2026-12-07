@@ -827,11 +827,23 @@ public static class DocumentLayout
             var shorthand = style?.Get("margin");
             if (shorthand is null) return false;
             var parts = shorthand.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            return parts.Length switch
+            // Shorthand token order is top, right, bottom, left;
+            // the two-token form is [vertical, horizontal] and
+            // the three-token form [top, horizontal, bottom]. (The
+            // earlier switch answered for left/right only; flex
+            // auto margins ask for every side, section 208.)
+            return (parts.Length, side) switch
             {
-                1 => parts[0] == "auto",
-                2 or 3 => parts[1] == "auto",
-                4 => parts[side == "left" ? 3 : 1] == "auto",
+                (1, _) => parts[0] == "auto",
+                (2, "top" or "bottom") => parts[0] == "auto",
+                (2, _) => parts[1] == "auto",
+                (3, "top") => parts[0] == "auto",
+                (3, "bottom") => parts[2] == "auto",
+                (3, _) => parts[1] == "auto",
+                (4, "top") => parts[0] == "auto",
+                (4, "right") => parts[1] == "auto",
+                (4, "bottom") => parts[2] == "auto",
+                (4, "left") => parts[3] == "auto",
                 _ => false
             };
         }
@@ -2412,6 +2424,7 @@ public static class DocumentLayout
 
             var flexItems = new List<FlexItem>();
             var margins = new Dictionary<string, CssEdges<double>>(StringComparer.Ordinal);
+            var marginAutos = new Dictionary<string, (bool Left, bool Right, bool Top, bool Bottom)>(StringComparer.Ordinal);
             foreach (var (id, node, run) in entries)
             {
                 // Section 196: a column run entry is measured here
@@ -2419,12 +2432,13 @@ public static class DocumentLayout
                 // placement loop, so the measure runs against a
                 // throwaway scope (its positioned descendants
                 // register only in the kept layout).
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); marginAutos[id] = default; continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
                 var m = Edges(itemStyle, "margin", itemContext);
                 margins[id] = m;
+                marginAutos[id] = (MarginAuto(itemStyle, "left"), MarginAuto(itemStyle, "right"), MarginAuto(itemStyle, "top"), MarginAuto(itemStyle, "bottom"));
                 double grow = 0, shrink = 1; string? basisRaw = null;
                 if (itemStyle?.Get("flex") is { } flex)
                 {
@@ -2484,7 +2498,8 @@ public static class DocumentLayout
                         minMain = Math.Min(Math.Max(0, content), maxMain);
                     }
                 }
-                flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right));
+                flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right,
+                    column ? marginAutos[id].Top : marginAutos[id].Left, column ? marginAutos[id].Bottom : marginAutos[id].Right));
             }
 
             // The column container's main size: its height property
@@ -2590,7 +2605,27 @@ public static class DocumentLayout
                 {
                     double crossSize = column ? border.Width : border.Height;
                     double crossMarginStart = column ? m.Left : m.Top, crossMarginEnd = column ? m.Right : m.Bottom;
-                    double alignOffset = align switch
+                    // Cross-axis auto margins absorb the line's free
+                    // cross space and pre-empt alignment and stretch
+                    // for the item (flexbox section 9.7; the main
+                    // axis is resolved inside ResolveMain, section
+                    // 208): both auto margins share the space (the
+                    // item centres), a single one takes it all.
+                    var autos = marginAutos[placement.Id];
+                    bool crossStartAuto = column ? autos.Left : autos.Top;
+                    bool crossEndAuto = column ? autos.Right : autos.Bottom;
+                    bool crossAutoMargins = crossStartAuto || crossEndAuto;
+                    if (crossAutoMargins)
+                    {
+                        double freeCross = lineCross - crossSize
+                            - (crossStartAuto ? 0 : crossMarginStart) - (crossEndAuto ? 0 : crossMarginEnd);
+                        if (freeCross > 0)
+                        {
+                            if (crossStartAuto) crossMarginStart = crossEndAuto ? freeCross / 2 : freeCross;
+                            if (crossEndAuto) crossMarginEnd = crossStartAuto ? freeCross / 2 : freeCross;
+                        }
+                    }
+                    double alignOffset = crossAutoMargins ? 0 : align switch
                     {
                         "center" => (lineCross - crossMarginStart - crossMarginEnd - crossSize) / 2,
                         "flex-end" or "end" => lineCross - crossMarginStart - crossMarginEnd - crossSize,
@@ -2603,7 +2638,7 @@ public static class DocumentLayout
                     var effFragments = itemFragments;
                     double effOffsetX = offsetX, effOffsetY = offsetY;
                     bool relaidStretch = false;
-                    if (align == "stretch" && crossAuto)
+                    if (align == "stretch" && crossAuto && !crossAutoMargins)
                     {
                         double stretchedSize = Math.Max(0, lineCross - crossMarginStart - crossMarginEnd);
                         var stretchEntry = entries.Single(e => e.Id == placement.Id);
@@ -2648,7 +2683,7 @@ public static class DocumentLayout
                     double dx = (column ? finalCross : finalMain) - effBorder.X + effOffsetX;
                     double dy = (column ? finalMain : finalCross) - effBorder.Y + effOffsetY;
                     var translated = Translate(effFragments, dx, dy);
-                    if (align == "stretch" && crossAuto && !relaidStretch)
+                    if (align == "stretch" && crossAuto && !relaidStretch && !crossAutoMargins)
                     {
                         int own = translated.FindIndex(f => f.BoxId == placement.Id);
                         if (own >= 0)

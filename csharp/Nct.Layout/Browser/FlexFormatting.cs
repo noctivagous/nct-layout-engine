@@ -1,7 +1,7 @@
 namespace Nct.Layout.Browser;
 
 /// <summary>A flex item's main-axis inputs. HypotheticalMain is the clamped flex base size (border box).</summary>
-public sealed record FlexItem(string Id, double HypotheticalMain, double Grow = 0, double Shrink = 1, double MinMain = 0, double MaxMain = double.PositiveInfinity, double MarginMainStart = 0, double MarginMainEnd = 0);
+public sealed record FlexItem(string Id, double HypotheticalMain, double Grow = 0, double Shrink = 1, double MinMain = 0, double MaxMain = double.PositiveInfinity, double MarginMainStart = 0, double MarginMainEnd = 0, bool MarginMainStartAuto = false, bool MarginMainEndAuto = false);
 public sealed record FlexPlacement(string Id, int Line, double MainOffset, double MainSize);
 public sealed record FlexMainLayout(IReadOnlyList<FlexPlacement> Placements, int LineCount);
 
@@ -98,6 +98,27 @@ public static class FlexFormatting
             }
             double totalOuter = line.Select((item, i) => sizes[i] + item.MarginMainStart + item.MarginMainEnd).Sum() + gap * Math.Max(0, line.Count - 1);
             double remaining = double.IsFinite(containerMain) ? Math.Max(0, containerMain - totalOuter) : 0;
+            // Auto margins absorb the line's free space before
+            // justify-content sees any of it (flexbox section 9.7):
+            // the space is shared equally among the line's auto
+            // margins and justification then has nothing left to
+            // distribute. With no positive free space the auto
+            // margins are zero. (The arXiv nav's margin-right: auto
+            // absorbed nothing and the items packed at the start;
+            // section 208.)
+            var effMarginStart = line.Select(item => item.MarginMainStart).ToArray();
+            var effMarginEnd = line.Select(item => item.MarginMainEnd).ToArray();
+            int autoMargins = line.Sum(item => (item.MarginMainStartAuto ? 1 : 0) + (item.MarginMainEndAuto ? 1 : 0));
+            if (remaining > 0 && autoMargins > 0)
+            {
+                double share = remaining / autoMargins;
+                for (int i = 0; i < line.Count; i++)
+                {
+                    if (line[i].MarginMainStartAuto) effMarginStart[i] += share;
+                    if (line[i].MarginMainEndAuto) effMarginEnd[i] += share;
+                }
+                remaining = 0;
+            }
             (double start, double extraGap) = justifyContent switch
             {
                 "center" => (remaining / 2, 0.0),
@@ -110,9 +131,9 @@ public static class FlexFormatting
             double cursor = start;
             for (int i = 0; i < line.Count; i++)
             {
-                cursor += line[i].MarginMainStart;
+                cursor += effMarginStart[i];
                 placements.Add(new(line[i].Id, lineIndex, cursor, sizes[i]));
-                cursor += sizes[i] + line[i].MarginMainEnd + gap + extraGap;
+                cursor += sizes[i] + effMarginEnd[i] + gap + extraGap;
             }
         }
         return new(placements, lines.Count);
