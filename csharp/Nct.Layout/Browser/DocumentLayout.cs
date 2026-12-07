@@ -2139,6 +2139,14 @@ public static class DocumentLayout
                 if (double.TryParse(itemStyle?.Get("flex-grow"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var g)) grow = g;
                 if (double.TryParse(itemStyle?.Get("flex-shrink"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var s)) shrink = s;
                 basisRaw = itemStyle?.Get("flex-basis") ?? basisRaw;
+                // The item's content main size, measured once: the
+                // flex base when the basis is auto (row: max-content;
+                // column: the laid-out height), and the automatic
+                // minimum size's measure when the minimum is auto.
+                double? contentMain = null;
+                double ContentMain() => contentMain ??= column
+                    ? LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight).BorderBox.Height
+                    : MaxContentOuter(node, fontSize) - m.Left - m.Right;
                 double hypothetical;
                 double? basisLength = null;
                 if (basisRaw is not null and not "auto")
@@ -2148,10 +2156,34 @@ public static class DocumentLayout
                 if (basisLength is { } b) hypothetical = b;
                 else if (!column && Length(itemStyle, "width", itemContext) is { } w) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? w : w + Edges(itemStyle, "padding", itemContext).Left + Edges(itemStyle, "padding", itemContext).Right + Edges(itemStyle, "border-width", itemContext).Left + Edges(itemStyle, "border-width", itemContext).Right;
                 else if (column && Length(itemStyle, "height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) is { } h) hypothetical = itemStyle?.Get("box-sizing") == "border-box" ? h : h + Edges(itemStyle, "padding", itemContext).Top + Edges(itemStyle, "padding", itemContext).Bottom + Edges(itemStyle, "border-width", itemContext).Top + Edges(itemStyle, "border-width", itemContext).Bottom;
-                else if (!column) hypothetical = MaxContentOuter(node, fontSize) - m.Left - m.Right;
-                else hypothetical = LayoutBox(node, 0, 0, contentWidth, fontSize, scope, null, suppressCollapse: true, cbHeight: definiteContentHeight).BorderBox.Height;
-                double minMain = (column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext)) ?? 0;
+                else hypothetical = ContentMain();
                 double maxMain = (column ? Length(itemStyle, "max-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "max-width", itemContext)) ?? double.PositiveInfinity;
+                double? specifiedMin = column ? Length(itemStyle, "min-height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0)) : Length(itemStyle, "min-width", itemContext);
+                double minMain;
+                if (specifiedMin is { } sm) minMain = sm;
+                else
+                {
+                    // The automatic minimum size (flexbox section
+                    // 4.5): with min-width / min-height auto, an
+                    // item does not shrink below its content size
+                    // -- a column item's content height, a row
+                    // item's min-content width -- unless its
+                    // overflow in that axis is not visible, when
+                    // the minimum is zero. Capped by the max size.
+                    // Without it, a flex:1 item (basis 0) in an
+                    // auto-height column container collapsed to
+                    // height 0 and the container sized to the
+                    // remaining items alone (the Gutenberg body:
+                    // its .container vanished and the footer
+                    // stacked at the document top).
+                    var overflow = (column ? itemStyle?.Get("overflow-y") : itemStyle?.Get("overflow-x")) ?? itemStyle?.Get("overflow");
+                    if (overflow is not null and not "visible") minMain = 0;
+                    else
+                    {
+                        double content = column ? ContentMain() : Math.Max(0, MinContentOuter(node, fontSize) - m.Left - m.Right);
+                        minMain = Math.Min(Math.Max(0, content), maxMain);
+                    }
+                }
                 flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right));
             }
 
@@ -2166,8 +2198,17 @@ public static class DocumentLayout
             // column-flex #guide-content, measured 0 against
             // Chrome's 744). The caller's definite content height
             // is exactly that forced size, already resolved.
+            // A min-height floors the column container's used main
+            // size the same way: with height auto and content
+            // shorter than the minimum, the used size is the
+            // minimum and flex-grow distributes into it (the
+            // Gutenberg body's min-height:100vh: the flex:1 child
+            // fills the viewport height above the footer). When
+            // the content is taller, ResolveMain's shrink is
+            // clamped by the items' minimum sizes, so the finite
+            // floor never compresses content.
             double containerMain = column
-                ? Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, contentWidth, 0)) ?? definiteContentHeight ?? double.PositiveInfinity
+                ? Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, contentWidth, 0)) ?? definiteContentHeight ?? Length(style, "min-height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, viewportWidth, viewportHeight)) ?? double.PositiveInfinity
                 : contentWidth;
             var resolved = FlexFormatting.ResolveMain(flexItems, containerMain, wrap, mainGap, justify);
 
