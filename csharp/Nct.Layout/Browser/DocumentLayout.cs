@@ -2120,6 +2120,7 @@ public static class DocumentLayout
 
             double naturalHeight; List<Fragment> childFragments;
             IReadOnlyList<LayoutLine> childLines = [];
+            List<(int Index, Rect Bounds)> childRawBoxes = [];
             double? childBaseline = null;
             double? childFirstBaseline = null;
             bool svgRoot = box.Value.SvgViewport is not null;
@@ -2167,7 +2168,7 @@ public static class DocumentLayout
                 double legendBorderWidth = Math.Clamp(MaxContentOuter(legendBox, fontSize) - legendMargin.Left - legendMargin.Right, 0, contentWidth);
                 var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak, cbHeight: definiteContentHeight);
                 double legendHeight = legendLaid.BorderBox.Height;
-                var (restHeight, restFragments, restLines, restLast, restFirst) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
+                var (restHeight, restFragments, restLines, restLast, restFirst, _) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     false,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize),
                     skipChild: legendBox, childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
@@ -2179,10 +2180,38 @@ public static class DocumentLayout
             }
             else
             {
-                (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline) = LayoutBlockChildren(box, contentX, contentY, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
+                // Multicol (CSS Multicol 1; Group 2 tranche, section
+                // 265): the children are laid out once in a strip of
+                // the used column width, then the strip is sliced
+                // into columns -- block boxes fragment at the slice
+                // boundaries, line boxes move whole (the walk snaps
+                // each break to a line top), margins at a break are
+                // truncated. column-fill:auto with an auto height is
+                // the one unsliced case: everything stays in the
+                // first column and the box grows to the strip.
+                var multicol = box.Value.Kind is BoxKind.Block or BoxKind.InlineBlock
+                    ? TryMulticol(style, contentWidth, fontSize, effectiveFace)
+                    : null;
+                (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline, childRawBoxes) = LayoutBlockChildren(box, contentX, contentY, multicol?.ColumnWidth ?? contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
                 blockFlowChildren = true;
+                if (multicol is not null && naturalHeight > 0
+                    && !(multicol.Fill == "auto" && definiteContentHeight is null))
+                {
+                    double stripHeight = naturalHeight;
+                    double columnHeight = definiteContentHeight
+                        ?? MulticolBalanceHeight(multicol, childFragments, childLines, childRawBoxes, contentY, stripHeight, box);
+                    var sliced = SliceMulticol(multicol, childFragments, childLines, childRawBoxes, contentY, stripHeight, columnHeight, box);
+                    childFragments = sliced.Fragments;
+                    childLines = sliced.Lines;
+                    if (childLines.Count > 0)
+                    {
+                        childFirstBaseline = childLines[0].Baseline;
+                        childBaseline = childLines[^1].Baseline;
+                    }
+                    naturalHeight = sliced.UsedHeight;
+                }
             }
 
             var specifiedHeight = specifiedHeightEarly;
@@ -2436,6 +2465,10 @@ public static class DocumentLayout
             // button's padded, bordered box contains them), as in
             // a browser.
             if (node.Value.Control is not null) return false;
+            // A multicol container is a block formatting context: its
+            // children's margins never collapse through it (CSS
+            // Multicol 1 section 2; section 265).
+            if (HasMulticolStyle(style)) return false;
             if (node.Value.Kind != BoxKind.Block) return false;
             if (style?.Get("position") is "absolute" or "fixed") return false;
             if (style?.Get("float") is "left" or "right") return false;
@@ -2631,6 +2664,10 @@ public static class DocumentLayout
             if (style is null) return false;
             if (IsPositionedOutOfFlow(style)) return true;
             if (style.Get("float") is "left" or "right") return true;
+            // A multicol container establishes a block formatting
+            // context (CSS Multicol 1 section 2; section 265): its
+            // floats are scoped to it and contained by it.
+            if (HasMulticolStyle(style)) return true;
             if (style.Get("display") == "flow-root") return true;
             return style.Get("overflow") is "hidden" or "auto" or "scroll"
                 || style.Get("overflow-x") is "hidden" or "auto" or "scroll"
@@ -2649,7 +2686,320 @@ public static class DocumentLayout
             return EstablishesBfc(node);
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null, int? lineClamp = null)
+        // ---- Multicol (CSS Multicol 1; Group 2 tranche, section 265) ----
+
+        private sealed record MulticolParams(int Count, double ColumnWidth, double Gap, string Fill);
+
+        /// <summary>Whether the style makes the box a multicol
+        /// container at all: a column-count or column-width other
+        /// than auto. The full resolution (and its validation) is
+        /// TryMulticol's; this cheap form serves the formatting-
+        /// context questions (EstablishesBfc, CollapsesThrough).</summary>
+        private static bool HasMulticolStyle(ComputedStyle? style) =>
+            style is not null
+            && ((style.Get("column-count") is { } cc && cc != "auto")
+                || (style.Get("column-width") is { } cw && cw != "auto"));
+
+        /// <summary>Resolves the used column count and width by the
+        /// CSS Multicol 1 section 3 pseudo-algorithm, or null when
+        /// the box is not a multicol container. column-gap:normal is
+        /// 1em (Chrome's measure); a percentage gap resolves against
+        /// the container's content width; a percentage column-width
+        /// is invalid (the width takes a length) and reads as auto,
+        /// as Chrome drops it.</summary>
+        private MulticolParams? TryMulticol(ComputedStyle? style, double contentWidth, double fontSize, FontFace face)
+        {
+            if (style is null || contentWidth <= 0) return null;
+            var context = Ctx(fontSize, face, contentWidth, viewportWidth, viewportHeight);
+            double gap = style.Get("column-gap") is { } gapRaw && gapRaw != "normal"
+                ? Length(style, "column-gap", context) ?? fontSize
+                : fontSize;
+            gap = Math.Max(0, gap);
+            double? specWidth = null;
+            if (style.Get("column-width") is { } cwRaw && cwRaw != "auto" && !cwRaw.Contains('%'))
+                specWidth = Length(style, "column-width", context);
+            int? specCount = null;
+            if (style.Get("column-count") is { } ccRaw && ccRaw != "auto"
+                && int.TryParse(ccRaw, out var parsedCount) && parsedCount >= 1)
+                specCount = parsedCount;
+            if (specWidth is null && specCount is null) return null;
+            int count; double usedWidth;
+            if (specWidth is { } sw && specCount is null)
+            {
+                count = Math.Max(1, (int)Math.Floor((contentWidth + gap) / (sw + gap)));
+                usedWidth = (contentWidth + gap) / count - gap;
+            }
+            else if (specWidth is null && specCount is { } sc)
+            {
+                count = sc;
+                usedWidth = (contentWidth - (count - 1) * gap) / count;
+                if (usedWidth < 0)
+                {
+                    count = gap > 0 ? Math.Max(1, (int)Math.Floor((contentWidth + gap) / gap)) : 1;
+                    usedWidth = (contentWidth + gap) / count - gap;
+                }
+            }
+            else
+            {
+                int byWidth = Math.Max(1, (int)Math.Floor((contentWidth + gap) / (specWidth!.Value + gap)));
+                count = Math.Min(specCount!.Value, byWidth);
+                usedWidth = (contentWidth + gap) / count - gap;
+            }
+            if (usedWidth < 0) usedWidth = 0;
+            return new MulticolParams(count, usedWidth, gap, style.Get("column-fill") ?? "balance");
+        }
+
+        /// <summary>The column segments of a strip of the given
+        /// height sliced at the given column height, in strip
+        /// coordinates. A break never cuts a line box or a
+        /// break-inside:avoid box: it snaps back to the unit's top
+        /// (a unit that starts the column and still overflows stands
+        /// whole). When the break splits no direct child, the next
+        /// segment starts at the next child's top -- the margin gap
+        /// at the break is truncated (CSS Fragmentation).</summary>
+        /// <summary>The line boxes a column break must not cut. A
+        /// line record's own Bounds are its fragments' union (the
+        /// first fragment sits a half-leading below the line's top
+        /// edge), so the raw scaffold boxes LayoutBlockChildren
+        /// collected for this block's own runs are the true ranges;
+        /// records from nested blocks and any line without a raw
+        /// twin fall back to their recorded bounds. Wordless raw
+        /// lines (a lone break) have no record and join the snap
+        /// set on their own. When perLine is given it receives the
+        /// range of each record in lines, in order.</summary>
+        private static List<(double Top, double Bottom)> MulticolLineRanges(
+            IReadOnlyList<LayoutLine> lines, IReadOnlyList<(int Index, Rect Bounds)> rawBoxes,
+            double contentY, TreeDocument<BoxData>.Node box, List<(double Top, double Bottom)>? perLine = null)
+        {
+            var rawByIndex = new Dictionary<int, Rect>();
+            foreach (var (index, bounds) in rawBoxes) rawByIndex[index] = bounds;
+            var ranges = new List<(double Top, double Bottom)>();
+            var covered = new HashSet<int>();
+            foreach (var line in lines)
+            {
+                (double Top, double Bottom) range;
+                if (line.BlockSourceNodeId == box.Value.SourceNodeId && rawByIndex.TryGetValue(line.Index, out var raw))
+                {
+                    range = (raw.Y - contentY, raw.Y + raw.Height - contentY);
+                    covered.Add(line.Index);
+                }
+                else range = (line.Bounds.Y - contentY, line.Bounds.Y + line.Bounds.Height - contentY);
+                ranges.Add(range);
+                perLine?.Add(range);
+            }
+            foreach (var (index, bounds) in rawBoxes)
+                if (!covered.Contains(index))
+                    ranges.Add((bounds.Y - contentY, bounds.Y + bounds.Height - contentY));
+            return ranges;
+        }
+
+        private List<(double Start, double End)> MulticolSegments(
+            List<Fragment> fragments, IReadOnlyList<LayoutLine> lines,
+            IReadOnlyList<(int Index, Rect Bounds)> rawBoxes,
+            double contentY, double stripHeight, double columnHeight, TreeDocument<BoxData>.Node box)
+        {
+            // The fit tests in this walk use a 1e-6 epsilon: the
+            // balance search converges to within ~1e-9 of the true
+            // boundary, and a smaller epsilon lets that residue
+            // flip a line whose bottom sits exactly on the break
+            // into the wrong column.
+            var lineRanges = MulticolLineRanges(lines, rawBoxes, contentY, box);
+            var avoidRanges = new List<(double Top, double Bottom)>();
+            foreach (var f in fragments)
+            {
+                if (f.Text is not null || f.SourceNodeId is not { } id) continue;
+                if (!styles.TryGetValue(id, out var st)) continue;
+                if (st.Get("break-inside") is "avoid" || st.Get("page-break-inside") is "avoid")
+                    avoidRanges.Add((f.BorderBox.Y - contentY, f.BorderBox.Y + f.BorderBox.Height - contentY));
+            }
+            var childIds = new HashSet<string>();
+            foreach (var child in box.Children) childIds.Add(child.Id);
+            var childRanges = new List<(double Top, double Bottom)>();
+            var childTops = new List<double>();
+            foreach (var f in fragments)
+            {
+                if (!childIds.Contains(f.BoxId)) continue;
+                double t = f.BorderBox.Y - contentY;
+                childRanges.Add((t, t + f.BorderBox.Height));
+                if (!childTops.Contains(t)) childTops.Add(t);
+            }
+            childTops.Sort();
+
+            var segments = new List<(double Start, double End)>();
+            double start = 0;
+            int guard = 0;
+            while (start < stripHeight - 1e-6 && guard++ < 100000)
+            {
+                double nominal = Math.Min(start + columnHeight, stripHeight);
+                double brk = nominal;
+                if (nominal < stripHeight - 1e-6)
+                {
+                    foreach (var (t, b) in lineRanges)
+                        if (t < nominal - 1e-6 && nominal < b - 1e-6) { brk = t > start + 1e-6 ? t : b; break; }
+                    if (brk == nominal)
+                        foreach (var (t, b) in avoidRanges)
+                            if (t < nominal - 1e-6 && nominal < b - 1e-6) { brk = t > start + 1e-6 ? t : b; break; }
+                    if (brk <= start + 1e-6) brk = nominal;
+                }
+                segments.Add((start, brk));
+                if (brk >= stripHeight - 1e-6) break;
+                double next = brk;
+                bool split = false, atTop = false;
+                foreach (var (t, b) in childRanges)
+                {
+                    if (t < brk - 1e-6 && brk < b - 1e-6) split = true;
+                    if (Math.Abs(t - brk) < 1e-6) atTop = true;
+                }
+                if (!split && !atTop)
+                    foreach (var t in childTops)
+                        if (t > brk + 1e-6) { next = t; break; }
+                // The skip truncates a margin gap between block
+                // children; it must not jump over a line box -- the
+                // gap between one line's fragments and the next
+                // line's top edge (the half-leading) is inside the
+                // line, so a line top at or after the break caps
+                // the skip.
+                double lineNext = double.MaxValue;
+                foreach (var (lt, _) in lineRanges)
+                    if (lt >= brk - 1e-6 && lt < lineNext) lineNext = lt;
+                if (lineNext < next) next = lineNext;
+                start = next;
+            }
+            if (segments.Count == 0) segments.Add((0, stripHeight));
+            return segments;
+        }
+
+        /// <summary>The balanced column height: Chrome's rule is
+        /// ceil(strip / count) when the slice at that height fits
+        /// the count (the section-265 margin and contract fixtures);
+        /// only line snapping can push past it (the text fixture:
+        /// 500 over 3 columns stands 180, not 167), so a search runs
+        /// only from there upward.</summary>
+        private double MulticolBalanceHeight(MulticolParams mc, List<Fragment> fragments,
+            IReadOnlyList<LayoutLine> lines, IReadOnlyList<(int Index, Rect Bounds)> rawBoxes,
+            double contentY, double stripHeight, TreeDocument<BoxData>.Node box)
+        {
+            double floor = Math.Ceiling(stripHeight / mc.Count - 1e-9);
+            if (MulticolSegments(fragments, lines, rawBoxes, contentY, stripHeight, floor, box).Count <= mc.Count)
+                return floor;
+            double lo = floor, hi = stripHeight;
+            for (int i = 0; i < 60; i++)
+            {
+                double mid = (lo + hi) / 2;
+                if (MulticolSegments(fragments, lines, rawBoxes, contentY, stripHeight, mid, box).Count <= mc.Count) hi = mid;
+                else lo = mid;
+            }
+            // The search converges to a hair below the true
+            // boundary; left there, the slice's own fit test treats
+            // the boundary line as crossed and shifts it a column
+            // over (the text fixture: 179.999999 for a 180 bottom
+            // moved line 9). The balanced height Chrome reports is
+            // exactly a fragment bottom, so round up to the
+            // nearest one within a hair when the walk still fits.
+            var bottoms = new List<double>();
+            foreach (var (_, b) in MulticolLineRanges(lines, rawBoxes, contentY, box)) bottoms.Add(b);
+            foreach (var f in fragments) bottoms.Add(f.BorderBox.Y + f.BorderBox.Height - contentY);
+            bottoms.Sort();
+            foreach (var b in bottoms)
+            {
+                if (b < hi - 1e-6) continue;
+                if (b > hi + 0.02) break;
+                if (MulticolSegments(fragments, lines, rawBoxes, contentY, stripHeight, b, box).Count <= mc.Count)
+                    return b;
+            }
+            return hi;
+        }
+
+        /// <summary>Maps the strip's fragments and lines into
+        /// columns: each segment shifts right by its column offset
+        /// and up by its strip start. Line-bound fragments move
+        /// whole with their line; other fragments clip at segment
+        /// boundaries, their pieces keeping the box id so the
+        /// geometry consumers' per-element union reports the same
+        /// rect Chrome reports for a fragmented element.</summary>
+        private (List<Fragment> Fragments, List<LayoutLine> Lines, double UsedHeight) SliceMulticol(
+            MulticolParams mc, List<Fragment> fragments, IReadOnlyList<LayoutLine> lines,
+            IReadOnlyList<(int Index, Rect Bounds)> rawBoxes,
+            double contentY, double stripHeight, double columnHeight, TreeDocument<BoxData>.Node box)
+        {
+            var segments = MulticolSegments(fragments, lines, rawBoxes, contentY, stripHeight, columnHeight, box);
+            double usedHeight = 0;
+            foreach (var (s, e) in segments) usedHeight = Math.Max(usedHeight, e - s);
+            var perLine = new List<(double Top, double Bottom)>();
+            MulticolLineRanges(lines, rawBoxes, contentY, box, perLine);
+            double Stride(int k) => k * (mc.ColumnWidth + mc.Gap);
+            var lineSeg = new int[lines.Count];
+            for (int i = 0; i < lines.Count; i++)
+            {
+                double top = perLine[i].Top;
+                int seg = 0;
+                for (int k = 0; k < segments.Count; k++)
+                    if (segments[k].Start <= top + 1e-9) seg = k;
+                lineSeg[i] = seg;
+            }
+            var result = new List<Fragment>(fragments.Count);
+            foreach (var f in fragments)
+            {
+                double ft = f.BorderBox.Y - contentY, fb = ft + f.BorderBox.Height;
+                int whole = -1;
+                if (f.Text is not null || f.MarkerText is not null || f.MarkerGlyph is not ListMarkerGlyph.None)
+                {
+                    double best = 0;
+                    for (int i = 0; i < lines.Count; i++)
+                    {
+                        double lt = perLine[i].Top, lb = perLine[i].Bottom;
+                        double overlap = Math.Min(fb, lb) - Math.Max(ft, lt);
+                        if (overlap > best) { best = overlap; whole = lineSeg[i]; }
+                    }
+                }
+                if (whole < 0)
+                    for (int k = 0; k < segments.Count; k++)
+                        if (ft >= segments[k].Start - 1e-9 && fb <= segments[k].End + 1e-9) { whole = k; break; }
+                if (whole >= 0)
+                {
+                    result.Add(ShiftFragment(f, Stride(whole), -segments[whole].Start));
+                    continue;
+                }
+                for (int k = 0; k < segments.Count; k++)
+                {
+                    var (s, e) = segments[k];
+                    double pt = Math.Max(ft, s), pb = Math.Min(fb, e);
+                    if (pb - pt <= 1e-9) continue;
+                    result.Add(ClipFragment(f, Stride(k), contentY, pt, pb, s));
+                }
+            }
+            var newLines = new List<LayoutLine>(lines.Count);
+            for (int i = 0; i < lines.Count; i++)
+                newLines.Add(TranslateLine(lines[i], Stride(lineSeg[i]), -segments[lineSeg[i]].Start));
+            return (result, newLines, usedHeight);
+        }
+
+        private static Fragment ShiftFragment(Fragment f, double dx, double dy) => f with
+        {
+            BorderBox = new Rect(f.BorderBox.X + dx, f.BorderBox.Y + dy, f.BorderBox.Width, f.BorderBox.Height),
+            ContentBox = new Rect(f.ContentBox.X + dx, f.ContentBox.Y + dy, f.ContentBox.Width, f.ContentBox.Height),
+            PaddingBox = f.PaddingBox is { } pad ? new Rect(pad.X + dx, pad.Y + dy, pad.Width, pad.Height) : null,
+        };
+
+        private static Fragment ClipFragment(Fragment f, double dx, double contentY, double pieceTop, double pieceBottom, double segmentStart)
+        {
+            double y = contentY + (pieceTop - segmentStart);
+            double height = pieceBottom - pieceTop;
+            Rect ClipY(Rect r)
+            {
+                double top = Math.Max(r.Y - segmentStart, y);
+                double bottom = Math.Min(r.Y - segmentStart + r.Height, y + height);
+                return new Rect(r.X + dx, top, r.Width, Math.Max(0, bottom - top));
+            }
+            return f with
+            {
+                BorderBox = new Rect(f.BorderBox.X + dx, y, f.BorderBox.Width, height),
+                ContentBox = ClipY(f.ContentBox),
+                PaddingBox = f.PaddingBox is { } pad ? ClipY(pad) : null,
+            };
+        }
+
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline, List<(int Index, Rect Bounds)> RawLineBoxes) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null, int? lineClamp = null)
         {
             // A box that establishes a block formatting context
             // scopes its floats to itself: they neither narrow nor
@@ -2662,6 +3012,7 @@ public static class DocumentLayout
             var floats = ambientFloats is null || ownContext ? new FloatFormatting(new Rect(contentX, contentY, contentWidth, 1_000_000)) : ambientFloats;
             var fragments = new List<Fragment>();
             var lines = new List<LayoutLine>();
+            var rawLineBoxes = new List<(int Index, Rect Bounds)>();
             double? lastBaseline = null;
             double? firstBaseline = null;
             var children = box.Children;
@@ -3020,6 +3371,7 @@ public static class DocumentLayout
                 chainHead = false;
                 bool passIndentSpec = indentPending || prevRunBroke;
                 var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, indentSpec: passIndentSpec ? indentSpec : TextIndentSpec.None, firstLineExtra: indentPending ? markerFirstLineExtra : 0, lineIndexBase: blockLineBase);
+                foreach (var raw in rawLines) rawLineBoxes.Add((raw.Index, raw.Bounds));
                 bool runTrailingBreak = false;
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
@@ -3107,7 +3459,7 @@ public static class DocumentLayout
             // height extends to the lowest float bottom inside it.
             if (ownContext && floats.Floats.Count > 0)
                 height = Math.Max(height, floats.Floats.Max(f => f.Bounds.Y + f.Bounds.Height) - contentY);
-            return (height, fragments, lines, lastBaseline, firstBaseline);
+            return (height, fragments, lines, lastBaseline, firstBaseline, rawLineBoxes);
         }
 
         // ----- flex -----

@@ -631,6 +631,49 @@ public static class CssShorthand
         return [("flex-direction", direction ?? "row"), ("flex-wrap", wrap ?? "nowrap")];
     }
 
+    /// <summary>Expands the columns shorthand into column-width and
+    /// column-count: the value is a column-width (a length or auto)
+    /// and/or a column-count (an integer or auto), in either order;
+    /// a group the value omits resets to its initial value (auto),
+    /// as a shorthand resets every longhand it owns. A percentage is
+    /// not a valid column-width (CSS Multicol 1 section 3: the
+    /// width takes a length), so a percentage token invalidates the
+    /// declaration, as do two tokens from one group or an unknown
+    /// token. (Group 2 multicolumn tranche, section 265: the
+    /// shorthand reached no expansion at all, so usa.gov's and
+    /// loc.gov's 'columns' rules set nothing.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandColumns(string source)
+    {
+        var tokens = Tokenize(source);
+        if (tokens.Count is < 1 or > 2) return [];
+        string? width = null, count = null;
+        foreach (var token in tokens)
+        {
+            if (token.Contains('%')) return [];
+            if (token == "auto")
+            {
+                // An auto token fills whichever group is still
+                // unset; with both groups unset it sets both (the
+                // expansion below reports auto for either unset
+                // group anyway).
+                if (width is null) width = "auto";
+                else if (count is null) count = "auto";
+                else return [];
+            }
+            else if (int.TryParse(token, out _))
+            {
+                if (count is not null) return [];
+                count = token;
+            }
+            else
+            {
+                if (width is not null) return [];
+                width = token;
+            }
+        }
+        return [("column-width", width ?? "auto"), ("column-count", count ?? "auto")];
+    }
+
     /// <summary>Expands the grid-template shorthand into
     /// grid-template-rows, grid-template-columns and
     /// grid-template-areas: the value is a row track list --
