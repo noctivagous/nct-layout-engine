@@ -109,7 +109,30 @@ public static class DocumentLayout
         var profile = LayoutProfile.Enabled ? new ProfileRun() : null;
         var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight), Profile = profile };
         var scope = new Engine.PositionedScope();
-        var laid = engine.LayoutBox(root, 0, 0, viewportWidth, 16, scope, null, cbHeight: viewportHeight);
+        // Scrollbar gutter (CSS Overflow 3): scrollbar-gutter:
+        // stable on the root element reserves the classic
+        // scrollbar's width inside the initial containing block,
+        // so the root's in-flow layout runs at viewport - 15
+        // while vw units and media queries keep the full viewport
+        // width. Chrome 158 measured at a 1280 viewport: a
+        // width:100% block reads 1265 under stable, 100vw still
+        // reads 1280, a (min-width:1270px) query still matches,
+        // and plain overflow without the property reserves
+        // nothing. both-edges reserves the gutter on both sides.
+        // The engine keeps the full viewport for unit resolution;
+        // only the root's layout call narrows (section 254).
+        double rootX = 0, rootWidth = viewportWidth;
+        if (root.Value.SourceNodeId is { } gutterId && styles.TryGetValue(gutterId, out var rootStyle)
+            && rootStyle.Get("scrollbar-gutter") is { } gutterRaw)
+        {
+            var gutter = gutterRaw.Trim().ToLowerInvariant();
+            if (gutter.Contains("stable"))
+            {
+                rootWidth = Math.Max(0, viewportWidth - 15);
+                if (gutter.Contains("both-edges")) { rootX = 15; rootWidth = Math.Max(0, viewportWidth - 30); }
+            }
+        }
+        var laid = engine.LayoutBox(root, rootX, 0, rootWidth, 16, scope, null, cbHeight: viewportHeight);
         var fragments = laid.Fragments;
         var lines = laid.Lines;
         if (laid.OffsetX != 0 || laid.OffsetY != 0)
