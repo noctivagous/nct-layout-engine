@@ -9,14 +9,14 @@ public sealed record InlineLayout(IReadOnlyDictionary<string,Rect> Fragments,IRe
 public static class InlineFormatting
 {
     /// <summary>Build measured lines around previously placed rectangular floats.</summary>
-    public static InlineLayout LayoutAroundFloats(Rect bounds,IReadOnlyList<InlineFragment> fragments,FloatFormatting floats,double gap=0,double lineGap=0,double firstLineIndent=0,Func<int,bool,double>? lineIndent=null,bool indentFromRight=false)
+    public static InlineLayout LayoutAroundFloats(Rect bounds,IReadOnlyList<InlineFragment> fragments,FloatFormatting floats,double gap=0,double lineGap=0,double firstLineIndent=0,Func<int,bool,double>? lineIndent=null,bool indentFromRight=false,double minBandHeight=0)
     {
         ArgumentNullException.ThrowIfNull(floats);
         var result=LineBuilder.Layout(bounds,fragments.Select(f=>new LineItem(f.Id,f.Size,f.Baseline,f.TrailingHang,f.BreakAfter,f.Align,f.NoBreakBefore,f.ClearAfter switch{ClearSide.Left=>LineClearSide.Left,ClearSide.Right=>LineClearSide.Right,ClearSide.Both=>LineClearSide.Both,_=>LineClearSide.None})).ToArray(),(top,height,required)=>
         {
             if(required==0){var interval=floats.LineIntervalAt(top,height);return new LineSpace(top,interval.Left,interval.Right);}
             var band=floats.FindLineBandForLine(top,height,required,bounds);return new LineSpace(band.Top,band.Interval.Left,band.Interval.Right);
-        },gap,lineGap,firstLineIndent,lineIndent,indentFromRight,(top,side)=>floats.Clearance(top,side switch{LineClearSide.Left=>ClearSide.Left,LineClearSide.Right=>ClearSide.Right,_=>ClearSide.Both}));
+        },gap,lineGap,firstLineIndent,lineIndent,indentFromRight,(top,side)=>floats.Clearance(top,side switch{LineClearSide.Left=>ClearSide.Left,LineClearSide.Right=>ClearSide.Right,_=>ClearSide.Both}),minBandHeight);
         return new(result.Boxes,result.Lines.Select(l=>new InlineLine(l.Index,l.Bounds,l.Baseline,l.Items)).ToArray(),result.Guidelines,result.ContentHeight);
     }
     public static InlineLayout Layout(Rect bounds,IReadOnlyList<InlineFragment> fragments,double gap=0,double lineGap=0,double firstLineIndent=0,Func<int,bool,double>? lineIndent=null,bool indentFromRight=false)

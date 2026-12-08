@@ -31,7 +31,7 @@ public static class LineBuilder
     // The query returns the first band at or below top fitting requiredWidth, or the
     // last available band for an oversized item. A zero requiredWidth asks for the
     // available interval at precisely top. Coordinates are in the bounds space.
-    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0, double firstLineIndent=0, Func<int,bool,double>? lineIndent=null, bool indentFromRight=false, Func<double,LineClearSide,double>? clearance=null)
+    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0, double firstLineIndent=0, Func<int,bool,double>? lineIndent=null, bool indentFromRight=false, Func<double,LineClearSide,double>? clearance=null, double minBandHeight=0)
     {
         ArgumentNullException.ThrowIfNull(items); ArgumentNullException.ThrowIfNull(space);
         if (!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0) throw new ArgumentException($"Invalid line bounds or spacing. bounds=({bounds.X},{bounds.Y},{bounds.Width}x{bounds.Height}) gap={gap} lineGap={lineGap} items={items.Count}");
@@ -66,7 +66,7 @@ public static class LineBuilder
             // the first line, or one after a forced break), else the
             // plain first-line indent.
             double lineIndentValue=lineIndent?.Invoke(lines.Count,lines.Count==0||prevLineBreak)??(lines.Count==0?firstLineIndent:0);
-            var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
+            var first=items[index];var band=Query(top,Math.Max(first.Size.Height,minBandHeight),first.Size.Width-first.TrailingHang);top=band.Top;
             var members=new List<LineItem>();double width=0,ascent=0,descent=0,edgeHeight=0,left=0,trailingRun=0;
             var memberLefts=new List<double>();
             // The member count at the last permitted break opportunity
@@ -85,7 +85,7 @@ public static class LineBuilder
                 // to at least their own height.
                 bool edge=f.Align!=LineAlign.Baseline;
                 var nextAscent=edge?ascent:Math.Max(ascent,baseline);var nextDescent=edge?descent:Math.Max(descent,f.Size.Height-baseline);var nextEdge=edge?Math.Max(edgeHeight,f.Size.Height):edgeHeight;
-                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);if(lineIndentValue!=0){if(indentFromRight)candidateRight-=lineIndentValue;else candidateLeft+=lineIndentValue;}
+                var available=Query(top,Math.Max(Math.Max(nextAscent+nextDescent,nextEdge),minBandHeight),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);if(lineIndentValue!=0){if(indentFromRight)candidateRight-=lineIndentValue;else candidateLeft+=lineIndentValue;}
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
                 // The discount is the hang at the candidate's trailing
                 // edge: the candidate's own hang, extended by the run of

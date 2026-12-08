@@ -310,6 +310,12 @@ public sealed class CssStylesheet
         // size.
         sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; text-align: center; line-height: normal");
         sheet.Add("input", "background-color: #ffffff; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 2px; font-size: 13.3333px; font-family: Arial; line-height: normal");
+        // Chrome gives an unstyled iframe a 2px inset border per
+        // side (measured: a 10x10 attribute-sized iframe reports a
+        // 14x14 border box; border:0 removes it exactly). Without
+        // the rule every unstyled iframe measures 4px small in both
+        // dimensions (section 264).
+        sheet.Add("iframe", "border-width: 2px; border-style: inset");
         sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676; padding: 2px; font-size: 13.3333px; font-family: monospace; line-height: normal");
         sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; line-height: normal");
         // Checkbox and radio draw their own box inside the content box;

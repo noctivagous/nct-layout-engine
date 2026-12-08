@@ -4086,12 +4086,22 @@ public static class DocumentLayout
                 // not there. The hang itself still attaches to the
                 // last item when no earlier space is carried.
                 var probe = last;
+                bool probeFound = false;
                 for (int pi = inlineFragments.Count - 1; pi >= 0; pi--)
                 {
                     if (inlineFragments[pi].Id.EndsWith("#pos", StringComparison.Ordinal)) continue;
+                    // Hidden controls are transparent here too: they
+                    // generate no box, so a space whose only content
+                    // predecessors are hidden items is line-leading,
+                    // and a space after a hidden item collapses
+                    // against the last real fragment's hang exactly
+                    // as if the hidden item were absent (section 264).
+                    if (hiddenItems.Contains(inlineFragments[pi].Id)) continue;
                     probe = inlineFragments[pi];
+                    probeFound = true;
                     break;
                 }
+                if (!probeFound) return; // only hidden controls / markers precede: line-leading, trimmed
                 if (breakNodes.ContainsKey(probe.Id)) return; // line-leading after a break: trimmed
                 if (probe.TrailingHang > 0) return; // a space is already carried: collapse keeps one
                 lastGap = (sp, owners);
@@ -4180,6 +4190,16 @@ public static class DocumentLayout
                 double baseline = Math.Clamp(natural.Baseline + (height - natural.Size.Height) / 2, 0, height);
                 return (height, baseline);
             }
+            // The containing block's strut, computed once: the align
+            // pass below grows every line to contain it, and the float
+            // band queries must avoid floats for a line box of at
+            // least this height from the start -- a line whose items
+            // are all shorter than the strut (a zero-height edge item
+            // is the extreme case) still occupies a strut-tall line
+            // box, so a band queried with the first item's height
+            // alone can slip it beside a float the real line box
+            // overlaps (section 264).
+            var blockStrut = StrutFrom(lineHeight, fontSize, face ?? FontFace.Default);
             // line-height's computed value is what inherits: a length
             // or a percentage resolves against the font size in force
             // where it is specified, and children inherit the resulting
@@ -4602,7 +4622,7 @@ public static class DocumentLayout
                     {
                         var probeBounds = new Rect(absX, absY, width, 0);
                         var probe = floats is not null
-                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl")
+                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl", minBandHeight: blockStrut.Height)
                             : InlineFormatting.Layout(probeBounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl");
                         if (probe.Lines.Count > 0)
                         {
@@ -4941,7 +4961,7 @@ public static class DocumentLayout
             if (lineClamp is { } clampCount && clampCount >= 1)
             {
                 var firstLayout = floats is not null
-                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl")
+                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl", minBandHeight: blockStrut.Height)
                     : InlineFormatting.Layout(bounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl");
                 if (firstLayout.Lines.Count > clampCount) ApplyLineClamp(firstLayout, clampCount);
             }
@@ -4969,7 +4989,7 @@ public static class DocumentLayout
             var glyphOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
             double GlyphOffsetOf(string id) => glyphOffsets.TryGetValue(id, out var go) ? go : 0;
             var layout = floats is not null
-                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl" || bidiResult?.IsRightToLeft == true)
+                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl" || bidiResult?.IsRightToLeft == true, minBandHeight: blockStrut.Height)
                 : InlineFormatting.Layout(bounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl" || bidiResult?.IsRightToLeft == true);
             var positions = new Dictionary<string, Rect>(StringComparer.Ordinal);
             foreach (var (id, rect) in layout.Fragments) positions[id] = rect;
@@ -5065,7 +5085,6 @@ public static class DocumentLayout
             // it, even when the line's real content is entirely in a
             // smaller or larger font; growth above the baseline shifts
             // the line's fragments down, growth below extends the run.
-            var blockStrut = StrutFrom(lineHeight, fontSize, face ?? FontFace.Default);
             var alignOf = new Dictionary<string, LineAlign>(StringComparer.Ordinal);
             foreach (var f in inlineFragments) alignOf[f.Id] = f.Align;
             // Per-line vertical shifts for the line box itself: its top
@@ -5116,11 +5135,13 @@ public static class DocumentLayout
                 // image still takes its baseline from the strut of its
                 // own line). The one exception is a line whose items
                 // are all hidden controls: display:none content makes
-                // no line box at all.
+                // no line box at all, so a void line takes neither the
+                // strut nor the specified line-height floor below
+                // (section 264).
                 bool lineIsVoid = line.Fragments.All(id => hiddenItems.Contains(id));
                 double targetAscent = lineIsVoid ? lineAscent : Math.Max(lineAscent, blockStrut.Baseline);
                 double targetDescent = Math.Max(line.Bounds.Height - lineAscent, lineIsVoid ? 0 : blockStrut.Height - blockStrut.Baseline);
-                if (specifiedLineHeight > 0) targetDescent = Math.Max(targetDescent, specifiedLineHeight - targetAscent);
+                if (specifiedLineHeight > 0 && !lineIsVoid) targetDescent = Math.Max(targetDescent, specifiedLineHeight - targetAscent);
                 double ascentGrowth = targetAscent - lineAscent;
                 double totalGrowth = ascentGrowth + (targetDescent - (line.Bounds.Height - lineAscent));
                 lineTopDy[line.Index] = extraY;
