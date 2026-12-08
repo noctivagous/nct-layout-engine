@@ -24,7 +24,7 @@ public static class LineBuilder
     // The query returns the first band at or below top fitting requiredWidth, or the
     // last available band for an oversized item. A zero requiredWidth asks for the
     // available interval at precisely top. Coordinates are in the bounds space.
-    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0)
+    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0, double firstLineIndent=0)
     {
         ArgumentNullException.ThrowIfNull(items); ArgumentNullException.ThrowIfNull(space);
         if (!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0) throw new ArgumentException($"Invalid line bounds or spacing. bounds=({bounds.X},{bounds.Y},{bounds.Width}x{bounds.Height}) gap={gap} lineGap={lineGap} items={items.Count}");
@@ -53,7 +53,7 @@ public static class LineBuilder
                 // to at least their own height.
                 bool edge=f.Align!=LineAlign.Baseline;
                 var nextAscent=edge?ascent:Math.Max(ascent,baseline);var nextDescent=edge?descent:Math.Max(descent,f.Size.Height-baseline);var nextEdge=edge?Math.Max(edgeHeight,f.Size.Height):edgeHeight;
-                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);
+                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);if(lines.Count==0)candidateLeft+=firstLineIndent;
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
                 // The discount is the hang at the candidate's trailing
                 // edge: the candidate's own hang, extended by the run of

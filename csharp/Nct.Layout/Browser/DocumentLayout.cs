@@ -2458,6 +2458,8 @@ public static class DocumentLayout
             double lastRunLineTop = 0;
             double? prevBottomMargin = null;
             bool placedAny = false;
+            double firstLineIndentPx = TextIndentOf(StyleOf(box), fontSize, contentWidth);
+            bool indentPending = firstLineIndentPx != 0;
             // When this box collapses through at the top, the leading
             // margin chain was already applied where this box itself
             // was placed: leading children add nothing inside until
@@ -2680,6 +2682,7 @@ public static class DocumentLayout
                         placedAny = true;
                         i++; continue;
                     }
+                    indentPending = false;
                     cursor = finalY + laid.BorderBox.Height;
                     prevBottomMargin = EffectiveBottomMargin(child, contentWidth, fontSize);
                     topChainSpent = true;
@@ -2710,11 +2713,12 @@ public static class DocumentLayout
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
                 topChainSpent = true;
-                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp);
+                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, firstLineIndent: indentPending ? firstLineIndentPx : 0);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 if (runLines.Count > 0)
                 {
+                    indentPending = false;
                     var lastLine = runLines[^1];
                     lastRunEndX = lastLine.Fragments.Count > 0
                         ? lastLine.Fragments.Max(f => f.Rect.X + f.Rect.Width)
@@ -2848,7 +2852,7 @@ public static class DocumentLayout
                 // placement loop, so the measure runs against a
                 // throwaway scope (its positioned descendants
                 // register only in the kept layout).
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); marginAutos[id] = default; continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, contentWidth)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); marginAutos[id] = default; continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
@@ -2962,7 +2966,7 @@ public static class DocumentLayout
                     if (entry.Run is not null)
                     {
                         int scopeStart = scope.Items.Count;
-                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
+                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, contentWidth));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         // The raw lines include wordless ones (a line
                         // holding only an inline-block or a control);
@@ -3390,7 +3394,7 @@ public static class DocumentLayout
                 int scopeStart = scope.Items.Count;
                 if (e.Run is not null)
                 {
-                    var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
+                    var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, cellW));
                     natural[index] = (null, runHeight, runFragments, default, scopeStart, scope.Items.Count - scopeStart);
                 }
                 else
@@ -3488,7 +3492,7 @@ public static class DocumentLayout
                 if (entry.Run is not null)
                 {
                     int runScopeStart = scope.Items.Count;
-                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight);
+                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, trackWidths[col]));
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0, runScopeStart, scope.Items.Count - runScopeStart));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
@@ -3519,7 +3523,22 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null)
+        /// <summary>The used text-indent of a block container: a length,
+        /// or a percentage resolved against the basis the caller passes
+        /// (its content width -- the containing block's width whenever
+        /// the block fills its container, the common case). The hanging
+        /// and each-line keywords are not supported; an unparseable
+        /// value is no indent. (Simple-first geometry stage, step 9
+        /// residue S9-4.)</summary>
+        private double TextIndentOf(ComputedStyle? style, double fontSize, double percentBasis)
+        {
+            var raw = style?.Get("text-indent");
+            if (string.IsNullOrWhiteSpace(raw)) return 0;
+            try { return CssCalc.Parse(raw.Trim()).ResolveLength(new CssLengthContext(fontSize, RootFontSize, percentBasis, viewportWidth, viewportHeight)) ?? 0; }
+            catch (FormatException) { return 0; }
+        }
+
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null, double firstLineIndent = 0)
         {
             var inlineFragments = new List<InlineFragment>();
             var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
@@ -4073,8 +4092,8 @@ public static class DocumentLayout
                     {
                         var probeBounds = new Rect(absX, absY, width, 0);
                         var probe = floats is not null
-                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats)
-                            : InlineFormatting.Layout(probeBounds, inlineFragments);
+                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
+                            : InlineFormatting.Layout(probeBounds, inlineFragments, firstLineIndent: firstLineIndent);
                         if (probe.Lines.Count > 0)
                         {
                             var probeLastLine = probe.Lines[^1];
@@ -4392,8 +4411,8 @@ public static class DocumentLayout
             if (lineClamp is { } clampCount && clampCount >= 1)
             {
                 var firstLayout = floats is not null
-                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats)
-                    : InlineFormatting.Layout(bounds, inlineFragments);
+                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
+                    : InlineFormatting.Layout(bounds, inlineFragments, firstLineIndent: firstLineIndent);
                 if (firstLayout.Lines.Count > clampCount) ApplyLineClamp(firstLayout, clampCount);
             }
             // Bidirectional resolution for the whole run: the document
@@ -4419,8 +4438,8 @@ public static class DocumentLayout
             var glyphOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
             double GlyphOffsetOf(string id) => glyphOffsets.TryGetValue(id, out var go) ? go : 0;
             var layout = floats is not null
-                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats)
-                : InlineFormatting.Layout(bounds, inlineFragments);
+                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
+                : InlineFormatting.Layout(bounds, inlineFragments, firstLineIndent: firstLineIndent);
             var positions = new Dictionary<string, Rect>(StringComparer.Ordinal);
             foreach (var (id, rect) in layout.Fragments) positions[id] = rect;
             // Visual ordering (UAX #9 L2): re-place each line's items left
@@ -4563,6 +4582,7 @@ public static class DocumentLayout
                         var interval = floats.LineIntervalAt(line.Bounds.Y, line.Bounds.Height);
                         segLeft = Math.Max(absX, interval.Left); segRight = Math.Min(absX + width, interval.Right);
                     }
+                    if (line.Index == 0) segLeft += firstLineIndent;
                     dx = align == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
                 }
                 foreach (var id in line.Fragments)

@@ -23,7 +23,7 @@ public class FlowScaffold(string name,double gutter=0,double rowGap=0,string ali
     public double Gutter { get; set; }=gutter;
     public double RowGap { get; set; }=rowGap;
     public string Align { get; set; }=align;
-    public IReadOnlyList<GuidelineBox> LayoutChildren(Rect parent,IReadOnlyList<Size> sizes,IReadOnlyList<double?>? baselines=null,string crossAlign="top",IReadOnlyList<bool>? breakAfter=null,IReadOnlyList<LineAlign>? aligns=null,IReadOnlyList<bool>? noBreakBefore=null)
+    public IReadOnlyList<GuidelineBox> LayoutChildren(Rect parent,IReadOnlyList<Size> sizes,IReadOnlyList<double?>? baselines=null,string crossAlign="top",IReadOnlyList<bool>? breakAfter=null,IReadOnlyList<LineAlign>? aligns=null,IReadOnlyList<bool>? noBreakBefore=null,double firstRowIndent=0)
     {
         ClearGenerated();if(crossAlign is not ("top" or "baseline"))throw new ArgumentException("crossAlign must be top or baseline");
         for(int i=0;i<Math.Min(baselines?.Count??0,sizes.Count);i++)if(baselines![i] is double b&&(!double.IsFinite(b)||b<0||b>sizes[i].Height))throw new ArgumentException("Invalid baseline");
@@ -37,11 +37,11 @@ public class FlowScaffold(string name,double gutter=0,double rowGap=0,string ali
         // fitting row. Browsers quantize layout to 1/64px, which
         // absorbs the same class of difference.
         var rows=new List<List<int>>();var row=new List<int>();double width=0;
-        for(var i=0;i<sizes.Count;i++){bool glued=noBreakBefore is not null&&i<noBreakBefore.Count&&noBreakBefore[i];if(row.Count>0&&((breakAfter is not null&&i>0&&breakAfter[i-1])||!glued&&width+Gutter+sizes[i].Width>parent.Width+0.01)){rows.Add(row);row=[];width=0;}width+=(row.Count>0?Gutter:0)+sizes[i].Width;row.Add(i);}if(row.Count>0)rows.Add(row);
+        for(var i=0;i<sizes.Count;i++){bool glued=noBreakBefore is not null&&i<noBreakBefore.Count&&noBreakBefore[i];if(row.Count>0&&((breakAfter is not null&&i>0&&breakAfter[i-1])||!glued&&width+Gutter+sizes[i].Width>(rows.Count==0?parent.Width-firstRowIndent:parent.Width)+0.01)){rows.Add(row);row=[];width=0;}width+=(row.Count>0?Gutter:0)+sizes[i].Width;row.Add(i);}if(row.Count>0)rows.Add(row);
         var boxes=new List<GuidelineBox>();double y=0;
         for(var ri=0;ri<rows.Count;ri++){var members=rows[ri];double rowWidth=members.Sum(i=>sizes[i].Width)+Gutter*(members.Count-1),ascent=0,descent=0,height=0;
             foreach(var i in members){bool edge=aligns is not null&&i<aligns.Count&&aligns[i]!=LineAlign.Baseline;if(edge){height=Math.Max(height,sizes[i].Height);continue;}var baseline=baselines!=null&&i<baselines.Count?baselines[i]??sizes[i].Height/2:sizes[i].Height/2;ascent=Math.Max(ascent,baseline);descent=Math.Max(descent,sizes[i].Height-baseline);if(crossAlign!="baseline")height=Math.Max(height,sizes[i].Height);}if(crossAlign=="baseline")height=Math.Max(ascent+descent,height);
-            double x=Align=="center"?(parent.Width-rowWidth)/2:Align=="right"?parent.Width-rowWidth:0;V($"row{ri}.left",x);V($"row{ri}.right",x+rowWidth);H($"row{ri}.top",y);H($"row{ri}.bottom",y+height);if(crossAlign=="baseline")H($"row{ri}.baseline",y+ascent);
+            double x=ri==0&&firstRowIndent!=0?(Align=="center"?firstRowIndent+(parent.Width-firstRowIndent-rowWidth)/2:Align=="right"?parent.Width-rowWidth:firstRowIndent):Align=="center"?(parent.Width-rowWidth)/2:Align=="right"?parent.Width-rowWidth:0;V($"row{ri}.left",x);V($"row{ri}.right",x+rowWidth);H($"row{ri}.top",y);H($"row{ri}.bottom",y+height);if(crossAlign=="baseline")H($"row{ri}.baseline",y+ascent);
             foreach(var i in members){var baseline=baselines!=null&&i<baselines.Count?baselines[i]??sizes[i].Height/2:sizes[i].Height/2;double itemY=crossAlign!="baseline"?y:aligns is not null&&i<aligns.Count&&aligns[i]==LineAlign.Top?y:aligns is not null&&i<aligns.Count&&aligns[i]==LineAlign.Bottom?y+height-sizes[i].Height:y+ascent-baseline;boxes.Add(Item(boxes.Count,x,itemY,sizes[i].Width,sizes[i].Height));x+=sizes[i].Width+Gutter;}y+=height+RowGap;}
         ContentHeight=rows.Count>0?y-RowGap:0;return boxes;
     }
@@ -50,11 +50,11 @@ public class FlowScaffold(string name,double gutter=0,double rowGap=0,string ali
 public readonly record struct TextFragment(Size Size,double? Baseline=null,bool BreakAfter=false,LineAlign Align=LineAlign.Baseline,bool NoBreakBefore=false);
 public sealed class TextLineScaffold(string name,double gap=0,double lineGap=0) : FlowScaffold(name,gap,lineGap)
 {
-    public IReadOnlyList<GuidelineBox> LayoutFragments(Rect parent,IReadOnlyList<TextFragment> fragments)
+    public IReadOnlyList<GuidelineBox> LayoutFragments(Rect parent,IReadOnlyList<TextFragment> fragments,double firstRowIndent=0)
     {
         foreach(var key in Scaffold.Vertical.Keys.Where(k=>Regex.IsMatch(k,@"^line\d+\.")).ToArray())Scaffold.Vertical.Remove(key);
         foreach(var key in Scaffold.Horizontal.Keys.Where(k=>Regex.IsMatch(k,@"^line\d+\.")).ToArray())Scaffold.Horizontal.Remove(key);
-        var boxes=LayoutChildren(parent,fragments.Select(f=>f.Size).ToArray(),fragments.Select(f=>f.Baseline).ToArray(),"baseline",fragments.Select(f=>f.BreakAfter).ToArray(),fragments.Select(f=>f.Align).ToArray(),fragments.Select(f=>f.NoBreakBefore).ToArray());
+        var boxes=LayoutChildren(parent,fragments.Select(f=>f.Size).ToArray(),fragments.Select(f=>f.Baseline).ToArray(),"baseline",fragments.Select(f=>f.BreakAfter).ToArray(),fragments.Select(f=>f.Align).ToArray(),fragments.Select(f=>f.NoBreakBefore).ToArray(),firstRowIndent);
         foreach(var pair in Scaffold.Vertical.ToArray())if(Regex.IsMatch(pair.Key,@"^row\d+\.(left|right)$"))Scaffold.Vertical["line"+pair.Key[3..]]=pair.Value;
         foreach(var pair in Scaffold.Horizontal.ToArray())if(Regex.IsMatch(pair.Key,@"^row\d+\.(top|bottom|baseline)$"))Scaffold.Horizontal["line"+pair.Key[3..]]=pair.Value;
         return boxes;
