@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, bool MarkerInside = false);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, bool MarkerInside = false, IReadOnlyList<string>? SplitAncestors = null, bool SplitContinuation = false, bool SplitContinued = false);
 
 /// <summary>The geometric list-marker glyphs (CSS Lists): the
 /// bullet shapes layout places as shapes rather than text.
@@ -138,8 +138,14 @@ public static class ListCounterFormat
 /// row group or row generates no box, and content that is not table-internal
 /// (a misplaced element or text run — a script-inserted form is the classic
 /// case) is wrapped in anonymous row/cell boxes instead of being dropped.
-/// Not implemented: splitting inline boxes around block-level descendants,
-/// and display:contents promotion (approximated as inline with a diagnostic).
+/// Inline boxes are split around in-flow block-level descendants
+/// (CSS 2.1 section 9.2.1.1): the inline element generates one
+/// inline piece box per in-flow segment, the block-level children
+/// become siblings of the pieces in the parent container, and each
+/// hoisted block carries its split ancestors so layout and the
+/// geometry consumers can fold its rect into each ancestor's
+/// reported union. display:contents promotion remains
+/// approximated as inline with a diagnostic.
 /// </summary>
 public static class BoxGeneration
 {
@@ -259,6 +265,86 @@ public static class BoxGeneration
                 k = BoxKind.Block;
             effectiveKinds[node.Id] = k;
             return k;
+        }
+
+        // ----- in-flow block-in-inline splitting (CSS 2.1 9.2.1.1) -----
+        // An element needs splitting when its natural kind is inline
+        // but the promotion test fires: it holds an in-flow
+        // block-level descendant chain (ChildIsBlockLevel already
+        // excludes out-of-flow children, per section 231, and
+        // inline-flex / inline-grid atomics). Form controls never
+        // split: a button's content lays out inside the control, and
+        // the other controls generate no child boxes. Replaced
+        // leaves have no element children to split around.
+        bool NeedsSplit(BrowserDocument.Node node) =>
+            node.Kind == BrowserNodeKind.Element
+            && DisplayOf(node) != "none"
+            && ClassifyControlNode(node) is null
+            && KindFor(DisplayOf(node), node.Name ?? "?") == BoxKind.Inline
+            && EffectiveKind(node) == BoxKind.Block;
+        // Whether the element's first (last) in-flow segment holds
+        // inline content -- a split element participates inline at
+        // an edge only when the segment at that edge exists. A
+        // whitespace neighbour test uses this: the collapsible space
+        // before a split span that starts with text is a real
+        // in-line space, while one before a span that starts with
+        // its block belongs to the block's run edge and trims.
+        bool SplitStartsInline(BrowserDocument.Node node)
+        {
+            foreach (var child in EffectiveChildren(node))
+            {
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    if (string.IsNullOrWhiteSpace(child.Text)) continue;
+                    return true;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (ChildIsBlockLevel(child)) return false;
+                if (NeedsSplit(child)) return SplitStartsInline(child);
+                return true;
+            }
+            return false;
+        }
+        bool SplitEndsInline(BrowserDocument.Node node)
+        {
+            var children = EffectiveChildren(node);
+            for (int i = children.Count - 1; i >= 0; i--)
+            {
+                var child = children[i];
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    if (string.IsNullOrWhiteSpace(child.Text)) continue;
+                    return true;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (ChildIsBlockLevel(child)) return false;
+                if (NeedsSplit(child)) return SplitEndsInline(child);
+                return true;
+            }
+            return false;
+        }
+        // The whitespace-only-text neighbour test, generalised over
+        // a child list: the sibling in one direction is inline-level
+        // content (skipping other whitespace-only text and
+        // display:none elements), with split elements answering by
+        // the segment at the edge that faces the text node.
+        bool InlineSideOf(IReadOnlyList<BrowserDocument.Node> siblings, int index, int step)
+        {
+            for (int k = index + step; k >= 0 && k < siblings.Count; k += step)
+            {
+                var sib = siblings[k];
+                if (sib.Kind == BrowserNodeKind.Text)
+                {
+                    if (string.IsNullOrWhiteSpace(sib.Text)) continue;
+                    return true;
+                }
+                if (sib.Kind != BrowserNodeKind.Element || DisplayOf(sib) == "none") continue;
+                if (NeedsSplit(sib)) return step > 0 ? SplitStartsInline(sib) : SplitEndsInline(sib);
+                return EffectiveKind(sib) is BoxKind.Inline or BoxKind.InlineBlock;
+            }
+            return false;
         }
 
         // The element's resolved font for the control provider: font-size
@@ -472,7 +558,7 @@ public static class BoxGeneration
             }
         }
 
-        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16, bool straddledLegend = false)
+        TreeDocument<BoxData>.Node? Build(BrowserDocument.Node source, BoxKind? parentKind = null, string? inheritedDir = null, double inheritedFontSize = 16, bool straddledLegend = false, IReadOnlyList<string>? splitAncestors = null)
         {
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
@@ -598,7 +684,7 @@ public static class BoxGeneration
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind == BoxKind.InlineBlock
                 && (replacedLeaf || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
                 kind = BoxKind.Block;
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors));
             all.Add(box);
             var children = EffectiveChildren(source);
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
@@ -611,21 +697,7 @@ public static class BoxGeneration
             // whitespace-only node in a mixed container generates
             // none (it would sit at a run edge or between blocks,
             // where CSS trims it).
-            bool InlineSide(int index, int step)
-            {
-                for (int k = index + step; k >= 0 && k < children.Count; k += step)
-                {
-                    var sib = children[k];
-                    if (sib.Kind == BrowserNodeKind.Text)
-                    {
-                        if (string.IsNullOrWhiteSpace(sib.Text)) continue;
-                        return true;
-                    }
-                    if (sib.Kind != BrowserNodeKind.Element || DisplayOf(sib) == "none") continue;
-                    return EffectiveKind(sib) is BoxKind.Inline or BoxKind.InlineBlock;
-                }
-                return false;
-            }
+            bool InlineSide(int index, int step) => InlineSideOf(children, index, step);
             if (isSvg && svgGeometry is not null)
             {
                 // The svg subtree generates geometry boxes (see
@@ -680,6 +752,26 @@ public static class BoxGeneration
                         && child.Kind == BrowserNodeKind.Element
                         && string.Equals(child.Name, "legend", StringComparison.OrdinalIgnoreCase)
                         && DisplayOf(child) != "none";
+                    // In-flow block-in-inline splitting (CSS 2.1
+                    // 9.2.1.1): in a block-container context, an
+                    // inline element holding an in-flow block-level
+                    // child is not built as one box -- its segment
+                    // pieces and its hoisted block children splice
+                    // into this container's child list in order.
+                    // Flex and grid containers are excluded: their
+                    // inline child is an item, blockified, and the
+                    // split then happens inside the item's own block
+                    // flow. An inline parent is excluded too (and
+                    // unreachable: a split child would make the
+                    // parent itself a split candidate).
+                    if (!straddle && child.Kind == BrowserNodeKind.Element && NeedsSplit(child)
+                        && kind is BoxKind.Block or BoxKind.InlineBlock or BoxKind.TableCell or BoxKind.TableCaption
+                            or BoxKind.Table or BoxKind.TableRowGroup or BoxKind.TableRow)
+                    {
+                        foreach (var seqBox in BuildSplitSequence(child, kind, [], dir, ResolveFontSize(source, inheritedFontSize)))
+                            tree.Move(seqBox, box);
+                        continue;
+                    }
                     var childBox = Build(child, kind, dir, ResolveFontSize(source, inheritedFontSize), straddle);
                     if (childBox is not null)
                     {
@@ -694,6 +786,132 @@ public static class BoxGeneration
             else if (kind is BoxKind.TableRowGroup) { WrapOrphanCells(box); WrapMisplaced(box, [BoxKind.TableRow]); }
             else if (kind is BoxKind.TableRow) WrapMisplacedInRow(box);
             return box;
+        }
+
+        // The box sequence for a split inline element (CSS 2.1
+        // 9.2.1.1): one inline piece box per in-flow segment, in
+        // document order, with the in-flow block-level children
+        // hoisted between the pieces as siblings in the eventual
+        // parent container. Each hoisted block is built with the
+        // split ancestors' source ids (outermost first, this
+        // element last) so its layout fragment can carry them: the
+        // geometry consumers fold the block's rect into every split
+        // ancestor's reported union, as a browser's
+        // getBoundingClientRect does for the broken inline.
+        // Out-of-flow and floated children stay inside the segments
+        // (section 231). Empty segments generate no piece (empty-part
+        // elision); ::before rides the first piece and ::after the
+        // last, or form pieces of their own when the element has no
+        // in-flow segment at all. A piece that is not the element's
+        // first carries SplitContinuation and one that is not its
+        // last carries SplitContinued, so layout applies the
+        // element's horizontal edges (margin, border, padding) only
+        // at its true start and end -- the box-decoration-break:
+        // slice model.
+        List<TreeDocument<BoxData>.Node> BuildSplitSequence(BrowserDocument.Node source, BoxKind containerKind, IReadOnlyList<string> ancestors, string? inheritedDir, double inheritedFontSize)
+        {
+            var dirAttr = source.GetAttribute("dir");
+            var dir = dirAttr is not null && (dirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || dirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? dirAttr.ToLowerInvariant() : inheritedDir;
+            double ownFontSize = ResolveFontSize(source, inheritedFontSize);
+            var children = EffectiveChildren(source);
+            // The stream, in document order: a segment (a list of
+            // inline-level boxes) or a hoisted block box.
+            var stream = new List<object>();
+            var segment = new List<TreeDocument<BoxData>.Node>();
+            void FlushSegment()
+            {
+                if (segment.Count == 0) return;
+                stream.Add(new List<TreeDocument<BoxData>.Node>(segment));
+                segment.Clear();
+            }
+            for (int ci = 0; ci < children.Count; ci++)
+            {
+                var child = children[ci];
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    // The mixed-container whitespace rule, over this
+                    // element's own children (it has block-level
+                    // children by definition).
+                    if (string.IsNullOrWhiteSpace(child.Text)
+                        && !(InlineSideOf(children, ci, -1) && InlineSideOf(children, ci, +1))) continue;
+                    if (Build(child, BoxKind.Inline, dir, ownFontSize) is { } textBox) segment.Add(textBox);
+                    continue;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (NeedsSplit(child))
+                {
+                    // A nested split element splices its own stream:
+                    // its pieces join the current segment, its blocks
+                    // break it.
+                    foreach (var seqBox in BuildSplitSequence(child, containerKind, [.. ancestors, source.Id], dir, ownFontSize))
+                    {
+                        if (seqBox.Value.Kind == BoxKind.Inline) segment.Add(seqBox);
+                        else { FlushSegment(); stream.Add(seqBox); }
+                    }
+                    continue;
+                }
+                if (ChildIsBlockLevel(child))
+                {
+                    FlushSegment();
+                    if (Build(child, containerKind, dir, ownFontSize, false, [.. ancestors, source.Id]) is { } blockBox) stream.Add(blockBox);
+                    continue;
+                }
+                if (Build(child, BoxKind.Inline, dir, ownFontSize) is { } inlineBox) segment.Add(inlineBox);
+            }
+            FlushSegment();
+            bool PseudoHasContent(string pseudo)
+            {
+                if (pseudoStyles is null) return false;
+                var key = source.Id + "::" + pseudo;
+                if (!pseudoStyles.TryGetValue(key, out var pStyle)) return false;
+                var content = pStyle.Get("content");
+                if (content is null) return false;
+                if ((pStyle.Get("display") ?? "inline") == "none") return false;
+                return CssContent.ResolveText(content, name => source.GetAttribute(name), out _) is not null;
+            }
+            int segmentCount = stream.Count(item => item is List<TreeDocument<BoxData>.Node>);
+            var result = new List<TreeDocument<BoxData>.Node>();
+            TreeDocument<BoxData>.Node NewPiece(bool continuation, bool continued)
+            {
+                var piece = tree.Add(NewId(), new(source.Id, BoxKind.Inline, Direction: dir, SplitContinuation: continuation, SplitContinued: continued));
+                all.Add(piece);
+                return piece;
+            }
+            if (segmentCount == 0)
+            {
+                // No in-flow segment: generated content still needs
+                // its pieces -- ::before ahead of the first block,
+                // ::after behind the last -- when it exists.
+                bool beforeHas = PseudoHasContent("before"), afterHas = PseudoHasContent("after");
+                TreeDocument<BoxData>.Node? beforePiece = null, afterPiece = null;
+                if (beforeHas) { beforePiece = NewPiece(false, afterHas); BuildPseudo(source, beforePiece, "before"); }
+                if (afterHas) { afterPiece = NewPiece(beforeHas, false); BuildPseudo(source, afterPiece, "after"); }
+                bool beforePlaced = false;
+                foreach (var item in stream)
+                {
+                    if (!beforePlaced && beforePiece is not null) { result.Add(beforePiece); beforePlaced = true; }
+                    result.Add((TreeDocument<BoxData>.Node)item);
+                }
+                if (!beforePlaced && beforePiece is not null) result.Add(beforePiece);
+                if (afterPiece is not null) result.Add(afterPiece);
+                return result;
+            }
+            int pieceIndex = 0;
+            foreach (var item in stream)
+            {
+                if (item is List<TreeDocument<BoxData>.Node> seg)
+                {
+                    var piece = NewPiece(pieceIndex > 0, pieceIndex < segmentCount - 1);
+                    if (pieceIndex == 0) BuildPseudo(source, piece, "before");
+                    foreach (var segBox in seg) tree.Move(segBox, piece);
+                    if (pieceIndex == segmentCount - 1) BuildPseudo(source, piece, "after");
+                    result.Add(piece);
+                    pieceIndex++;
+                }
+                else result.Add((TreeDocument<BoxData>.Node)item);
+            }
+            return result;
         }
 
         // Table fixup: a run of consecutive children that are not

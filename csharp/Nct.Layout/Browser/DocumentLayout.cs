@@ -4,7 +4,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, IReadOnlyList<string>? SplitUnionFor = null);
 
 /// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
 /// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
@@ -2202,7 +2202,7 @@ public static class DocumentLayout
             }
             var borderBox = new Rect(borderX, borderY, borderWidth, borderHeight);
             var contentBox = new Rect(contentX, contentY, contentWidth, contentHeight);
-            var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null, PaddingBox: new Rect(borderX + border.Left, borderY + border.Top, contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom)) };
+            var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null, PaddingBox: new Rect(borderX + border.Left, borderY + border.Top, contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom), SplitUnionFor: box.Value.SplitAncestors) };
             fragments.AddRange(childFragments);
             if ((box.Value.MarkerText is not null || box.Value.MarkerGlyph is not ListMarkerGlyph.None) && childLines.Count > 0)
             {
@@ -2721,10 +2721,35 @@ public static class DocumentLayout
                     // (Simple-first geometry stage, cluster K4.)
                     double centerDx = textAlign == "-webkit-center"
                         ? Math.Max(0, (contentWidth - laid.BorderBox.Width - childMargin.Left - childMargin.Right) / 2) : 0;
-                    if (laid.OffsetX != 0 || laid.OffsetY != 0 || centerDx != 0)
+                    // A block hoisted out of a split inline (CSS 2.1
+                    // 9.2.1.1) rides the relative offsets of its split
+                    // ancestors: a browser shifts the whole broken
+                    // inline, the intervening block included, by a
+                    // position:relative ancestor's offset (fixture-
+                    // measured against Chrome 158: left:7px/top:4px on
+                    // the span moves the block by the same 7/4). The
+                    // ancestors' font sizes chain from this box's, as
+                    // their inheritance does.
+                    double splitDx = 0, splitDy = 0;
+                    if (child.Value.SplitAncestors is { } splitAncestors)
                     {
-                        fragments.AddRange(Translate(laid.Fragments, laid.OffsetX + centerDx, laid.OffsetY));
-                        lines.AddRange(laid.Lines.Select(l => TranslateLine(l, laid.OffsetX + centerDx, laid.OffsetY)));
+                        double ancestorFont = fontSize;
+                        foreach (var ancestorId in splitAncestors)
+                        {
+                            if (!styles.TryGetValue(ancestorId, out var ancestorStyle)) continue;
+                            ancestorFont = FontSize(ancestorStyle, ancestorFont);
+                            if (ancestorStyle.Get("position") != "relative") continue;
+                            var ancestorFace = FaceOf(ancestorStyle, face ?? FontFace.Default);
+                            var ctxX = Ctx(ancestorFont, ancestorFace, contentWidth, viewportWidth, viewportHeight);
+                            var ctxY = Ctx(ancestorFont, ancestorFace, childCbHeight, viewportWidth, viewportHeight);
+                            splitDx += Length(ancestorStyle, "left", ctxX) ?? -(Length(ancestorStyle, "right", ctxX) ?? 0);
+                            splitDy += Length(ancestorStyle, "top", ctxY) ?? -(Length(ancestorStyle, "bottom", ctxY) ?? 0);
+                        }
+                    }
+                    if (laid.OffsetX != 0 || laid.OffsetY != 0 || centerDx != 0 || splitDx != 0 || splitDy != 0)
+                    {
+                        fragments.AddRange(Translate(laid.Fragments, laid.OffsetX + centerDx + splitDx, laid.OffsetY + splitDy));
+                        lines.AddRange(laid.Lines.Select(l => TranslateLine(l, laid.OffsetX + centerDx + splitDx, laid.OffsetY + splitDy)));
                     }
                     else { fragments.AddRange(laid.Fragments); lines.AddRange(laid.Lines); }
                     if (laid.Baseline is { } childBaseline) lastBaseline = childBaseline + laid.BorderBox.Y + laid.OffsetY;
@@ -4333,8 +4358,15 @@ public static class DocumentLayout
                         currentScope = cbScope;
                         cbPushed = true;
                     }
-                    double startW = eMargin.Left + eBorder.Left + ePadding.Left;
-                    double endW = ePadding.Right + eBorder.Right + eMargin.Right;
+                    // A split inline's pieces (section 9.2.1.1
+                    // splitting in box generation) apply the
+                    // element's horizontal edges only at its true
+                    // start and end: a continuation piece has no
+                    // start edge and a continued piece no end edge
+                    // (box-decoration-break: slice -- the border and
+                    // padding are cut at the break, not redrawn).
+                    double startW = node.Value.SplitContinuation ? 0 : eMargin.Left + eBorder.Left + ePadding.Left;
+                    double endW = node.Value.SplitContinued ? 0 : ePadding.Right + eBorder.Right + eMargin.Right;
                     if (startW > 0)
                     {
                         lastSegmentOpen = false;
@@ -4956,8 +4988,14 @@ public static class DocumentLayout
                     // Vertically the element's own font box, extended by
                     // its own vertical padding and border (both paint
                     // and report for non-replaced inlines); its
-                    // line-height does NOT extend the reported box.
-                    double lb = lineBaselineFinal[li];
+                    // line-height does NOT extend the reported box. A
+                    // relative element's vertical offset shifts the
+                    // box with its parts (the horizontal extents above
+                    // already ride the placed, shifted part rects; the
+                    // baseline-derived vertical extent must add the
+                    // same dy, or a top-offset inline reported at its
+                    // unshifted line position).
+                    double lb = lineBaselineFinal[li] + (inlineRelShifts.TryGetValue(box.Id, out var relShift) ? relShift.Dy : 0);
                     left = Math.Min(left, ext.L); right = Math.Max(right, ext.R);
                     top = Math.Min(top, lb - ownNat.Baseline - elemPadTop);
                     bottom = Math.Max(bottom, lb - ownNat.Baseline + ownNat.FragmentHeight + elemPadBottom);
