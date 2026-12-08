@@ -549,8 +549,67 @@ public static class CssStylesheetParser
 
     internal static string FirstLine(string text) => text.Length <= 60 ? text : text[..60] + "…";
 
-    private static CssDeclaration[] ParseDeclarationsTolerant(string block, CssStylesheet sheet) =>
-        CssStylesheet.ParseDeclarations(block, sheet.AddDiagnostic);
+    private static CssDeclaration[] ParseDeclarationsTolerant(string block, CssStylesheet sheet)
+    {
+        var declarations = CssStylesheet.ParseDeclarations(block, sheet.AddDiagnostic);
+        // url() targets in a stylesheet resolve against the
+        // stylesheet's own base URI (an imported sheet's rules
+        // against the imported sheet, a style element's against
+        // the document), never against the document the sheet
+        // happens to style -- so they are absolutized here, at
+        // parse time, and every downstream consumer (the cascade,
+        // the computed-style API, resource collection) sees the
+        // resolved form. Inline style attributes do not pass
+        // through here: their urls keep resolving against the
+        // document at use. Same-document references (url(#id))
+        // and non-hierarchical targets (data:) are left alone.
+        if (sheet.BaseUri is { } baseUri)
+        {
+            for (int i = 0; i < declarations.Length; i++)
+                if (declarations[i].Value.Contains("url(", StringComparison.OrdinalIgnoreCase))
+                    declarations[i] = declarations[i] with { Value = AbsolutizeUrls(declarations[i].Value, baseUri) };
+        }
+        return declarations;
+    }
+
+    /// <summary>Rewrites each url(...) target in a declaration
+    /// value against the stylesheet's base URI, preserving the
+    /// rest of the value byte for byte.</summary>
+    private static string AbsolutizeUrls(string value, Uri baseUri)
+    {
+        var result = new System.Text.StringBuilder(value.Length + 32);
+        int i = 0;
+        while (i < value.Length)
+        {
+            int at = value.IndexOf("url(", i, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) { result.Append(value, i, value.Length - i); break; }
+            result.Append(value, i, at - i);
+            int depth = 0, j = at + 3; char quote = '\0'; int end = -1;
+            for (; j < value.Length; j++)
+            {
+                var c = value[j];
+                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (c is '\'' or '"') { quote = c; continue; }
+                if (c == '(') depth++;
+                else if (c == ')' && --depth == 0) { end = j; break; }
+            }
+            if (end < 0) { result.Append(value, at, value.Length - at); break; }
+            var inner = value[(at + 4)..end].Trim();
+            if (inner.Length >= 2 && (inner[0] is '\'' or '"') && inner[^1] == inner[0]) inner = inner[1..^1];
+            if (inner.Length == 0 || inner.StartsWith('#') || !Uri.TryCreate(baseUri, inner, out var absolute))
+            {
+                result.Append(value, at, end - at + 1);
+            }
+            else
+            {
+                result.Append("url(\"");
+                result.Append(absolute.AbsoluteUri);
+                result.Append("\")");
+            }
+            i = end + 1;
+        }
+        return result.ToString();
+    }
 
     /// <summary>Splits on a separator that appears outside strings and parentheses.</summary>
     internal static IEnumerable<string> SplitTopLevel(string text, char separator)
