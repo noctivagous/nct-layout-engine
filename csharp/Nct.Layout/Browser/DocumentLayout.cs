@@ -3555,7 +3555,7 @@ public static class DocumentLayout
             // it, so a line-height change breaks the segment exactly
             // like a font change does.
             string? lastSegmentLh = null;
-            var inlineBlocks = new Dictionary<string, (List<Fragment> Fragments, Rect BorderBox, double OffsetX, double OffsetY, CssEdges<double> Margin)>(StringComparer.Ordinal);
+            var inlineBlocks = new Dictionary<string, (List<Fragment> Fragments, Rect BorderBox, double OffsetX, double OffsetY, CssEdges<double> Margin, PositionedScope Scope, int ScopeStart, int ScopeCount)>(StringComparer.Ordinal);
             // Fragments of floated elements found inside the run:
             // they leave the line entirely (see Collect), are placed
             // in the run's float context, and merge into the run's
@@ -4085,7 +4085,9 @@ public static class DocumentLayout
                     // its run anchors at the run's top, as before.
                     lastSegmentOpen = false;
                     var fMargin = Edges(nodeStyle, "margin", Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight));
-                    var fLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null, cbHeight: cbHeight);
+                    var fScope = scope ?? new PositionedScope();
+                    int fScopeStart = fScope.Items.Count;
+                    var fLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, fScope, null, cbHeight: cbHeight);
                     var fSize = new Size(Math.Max(0, fLayout.BorderBox.Width + fMargin.Left + fMargin.Right), Math.Max(0, fLayout.BorderBox.Height + fMargin.Top + fMargin.Bottom));
                     double fTop = absY;
                     if (inlineFragments.Count > 0)
@@ -4126,6 +4128,10 @@ public static class DocumentLayout
                     double fdx = fPlaced.Bounds.X + fMargin.Left - fLayout.BorderBox.X + fLayout.OffsetX;
                     double fdy = fPlaced.Bounds.Y + fMargin.Top - fLayout.BorderBox.Y + fLayout.OffsetY;
                     runFloatFragments.AddRange(Translate(fLayout.Fragments, fdx, fdy));
+                    // Positioned descendants registered during the
+                    // local layout ride the same translation (their
+                    // static positions are in the local space).
+                    if (fScope.Items.Count > fScopeStart) TranslateScopeRange(fScope, fScopeStart, fScope.Items.Count - fScopeStart, fdx, fdy);
                     return;
                 }
                 if (node.Value.Kind == BoxKind.InlineBlock || IsInlineLevelAtomic(node))
@@ -4136,7 +4142,9 @@ public static class DocumentLayout
                     // box, and the border box sits inside it offset by
                     // the top/left margins.
                     var ibMargin = Edges(nodeStyle, "margin", Ctx(nodeFontSize, nodeFace, width, viewportWidth, viewportHeight));
-                    var ibLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, scope ?? new PositionedScope(), null, cbHeight: cbHeight);
+                    var ibScope = scope ?? new PositionedScope();
+                    int ibScopeStart = ibScope.Items.Count;
+                    var ibLayout = LayoutBox(node, 0, 0, width, inheritedFontSize, ibScope, null, cbHeight: cbHeight);
                     // The item's baseline is the inline-block's own
                     // baseline — the baseline of its last in-flow line
                     // box — when it has one; only a box with no line
@@ -4174,7 +4182,7 @@ public static class DocumentLayout
                     // negative; line items require a nonnegative footprint.
                     // The stored margin still positions the painted border box.
                     AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign, NoBreakBefore: nodeWs is "nowrap"));
-                    inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin);
+                    inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin, ibScope, ibScopeStart, ibScope.Items.Count - ibScopeStart);
                     if (node.Value.Control == ControlKind.Hidden) hiddenItems.Add(node.Id);
                     NoteFragment(node.Id);
                     return;
@@ -4860,7 +4868,19 @@ public static class DocumentLayout
                 var rect = Placed(fragment.Id);
                 if (inlineBlocks.TryGetValue(fragment.Id, out var ib))
                 {
-                    fragments.AddRange(Translate(ib.Fragments, rect.X + ib.Margin.Left - ib.BorderBox.X + ib.OffsetX, rect.Y + ib.Margin.Top - ib.BorderBox.Y + ib.OffsetY));
+                    double ibDx = rect.X + ib.Margin.Left - ib.BorderBox.X + ib.OffsetX;
+                    double ibDy = rect.Y + ib.Margin.Top - ib.BorderBox.Y + ib.OffsetY;
+                    fragments.AddRange(Translate(ib.Fragments, ibDx, ibDy));
+                    // Positioned descendants of the inline-block were
+                    // registered in the shared scope from its local
+                    // (0, 0) layout; they ride the item's placement
+                    // translation like its fragments. (Without this, a
+                    // positioned box inside an inline-block -- the
+                    // Slashdot sr-only label inside an icon anchor
+                    // inside an inline-block list item -- resolved at
+                    // its local coordinates near the page corner;
+                    // step 9 residue S9-4 completion.)
+                    if (ib.ScopeCount > 0) TranslateScopeRange(ib.Scope, ib.ScopeStart, ib.ScopeCount, ibDx, ibDy);
                 }
                 else if (words.TryGetValue(fragment.Id, out var wv))
                 {
