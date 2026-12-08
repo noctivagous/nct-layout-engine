@@ -794,6 +794,14 @@ public static class Cascade
             {
                 if (element.GetAttribute("align") is { } align) Hint("text-align", align.Trim().ToLowerInvariant());
             }
+            if (tag is "br")
+            {
+                // The clear attribute of a line break is the CSS clear
+                // property as a presentational hint (HTML rendering
+                // rules): all maps to both, none to none.
+                if (element.GetAttribute("clear") is { } clearAttr)
+                    Hint("clear", clearAttr.Trim().ToLowerInvariant() switch { "all" => "both", "none" => "none", var v => v });
+            }
             if (element.GetAttribute("bgcolor") is { } bgcolor) Hint("background-color", bgcolor.Trim());
             var inline = element.GetAttribute("style");
             if (inline is not null)

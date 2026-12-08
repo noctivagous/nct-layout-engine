@@ -4513,6 +4513,19 @@ public static class DocumentLayout
                 if (double.TryParse(lineHeight, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var factor)) specifiedLineHeight = factor * fontSize;
                 else { try { var c = CssCalc.Parse(lineHeight); specifiedLineHeight = c.IsNumber ? c.Number * fontSize : c.ResolveLength(new CssLengthContext(fontSize, RootFontSize, fontSize, viewportWidth, viewportHeight)) ?? 0; } catch (FormatException) { } }
             }
+            // Clearing line breaks: a <br> whose clear is not none
+            // ends its line, and the FOLLOWING line is pushed below
+            // the floats it clears (the sqlite.org trailing
+            // <br clear="both"> shape: the run's height, and so its
+            // block container's, extends to the cleared line).
+            // (Simple-first geometry stage, step 9 residue S9-6.)
+            var clearBreaks = new Dictionary<string, ClearSide>(StringComparer.Ordinal);
+            foreach (var (breakId, breakInfo) in breakNodes)
+            {
+                var side = ClearOf(StyleOf(breakInfo.Node));
+                if (side != ClearSide.None) clearBreaks[breakId] = side;
+            }
+            ClearSide pendingClear = ClearSide.None;
             var shifts = new Dictionary<string, (double Dx, double Dy)>(StringComparer.Ordinal);
             // Every line box also contains the block's strut: a
             // zero-width item in the block's own font and line-height
@@ -4534,6 +4547,12 @@ public static class DocumentLayout
             double extraY = 0;
             foreach (var line in layout.Lines)
             {
+                if (pendingClear != ClearSide.None && floats is not null)
+                {
+                    double naturalTop = line.Bounds.Y + extraY;
+                    extraY += Math.Max(0, floats.Clearance(naturalTop, pendingClear) - naturalTop);
+                    pendingClear = ClearSide.None;
+                }
                 double lineAscent = line.Baseline - line.Bounds.Y;
                 // The strut participates in EVERY line — it is a real
                 // zero-width baseline-aligned item in the line box, so
@@ -4595,6 +4614,8 @@ public static class DocumentLayout
                     } : dy;
                     if (dx != 0 || fdy != 0) shifts[id] = (dx, fdy);
                 }
+                foreach (var id in line.Fragments)
+                    if (clearBreaks.TryGetValue(id, out var clearSide)) pendingClear = clearSide;
             }
             // Relative positioning of inline elements: every part an
             // element registered (its edges, its words, nested boxes)
@@ -4988,7 +5009,18 @@ public static class DocumentLayout
                 return new InlineLine(line.Index, new Rect(line.Bounds.X, line.Bounds.Y + tdy, line.Bounds.Width, line.Bounds.Height), line.Baseline + bdy, line.Fragments);
             }).ToList();
             runLines.AddRange(inlineCbLines);
-            return (fragments, layout.ContentHeight + extraY, runLines, rawLines);
+            double runHeight = layout.ContentHeight + extraY;
+            if (pendingClear != ClearSide.None && floats is not null && layout.Lines.Count > 0)
+            {
+                // A clearing break as the run's last content: the line
+                // it would have started still takes the cleared
+                // position, extending the run (and its container) to
+                // the floats' bottom without adding a line's height.
+                var lastLine = layout.Lines[^1];
+                double virtualTop = lastLine.Bounds.Y + lastLine.Bounds.Height + extraY;
+                runHeight = Math.Max(runHeight, floats.Clearance(virtualTop, pendingClear) - absY);
+            }
+            return (fragments, runHeight, runLines, rawLines);
         }
     }
 }
