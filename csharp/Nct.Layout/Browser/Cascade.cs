@@ -413,10 +413,24 @@ public sealed class CssStylesheet
 }
 
 /// <summary>The cascaded, inherited result for one element. Values are unresolved strings; typed resolution happens through CssValues at layout time.</summary>
-public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values)
+public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values, bool marginTopFromUserAgent = false, bool marginBottomFromUserAgent = false)
 {
     public IReadOnlyDictionary<string, string> Values => values;
     public string? Get(string property) => values.TryGetValue(CssStylesheet.NormalizeProperty(property), out var value) ? value : null;
+
+    /// <summary>Whether the used margin-top value was supplied by a
+    /// user-agent-sheet declaration, tracked through ResolveStyle
+    /// (the winning declaration's cascade origin, followed through
+    /// the pending-shorthand and logical-property passes). Layout's
+    /// quirks-mode root-chain rule consumes it (section 258): in a
+    /// quirks document a UA-origin margin in the body element's
+    /// first-child collapse chain contributes zero. A margin with
+    /// no cascaded supplier (initial value) reports false.</summary>
+    public bool MarginTopFromUserAgent => marginTopFromUserAgent;
+
+    /// <summary>The margin-bottom counterpart of
+    /// MarginTopFromUserAgent.</summary>
+    public bool MarginBottomFromUserAgent => marginBottomFromUserAgent;
 }
 
 /// <summary>
@@ -1385,7 +1399,51 @@ public static class Cascade
                 }
                 catch (FormatException) { }
             }
-            return (new(values), fontPx);
+            // Margin origins (section 258): whether the used
+            // margin-top / margin-bottom value was supplied by a
+            // user-agent declaration (winner tier 0 or 5). The
+            // supplier is replayed for these two properties only,
+            // through the same competitions the value passed above:
+            // the physical longhand winner, a var()-carrying margin
+            // shorthand whose pending-pass expansion beats the
+            // longhand winner, and the logical longhand the logical
+            // pass maps onto the physical side (horizontal-tb only,
+            // its cascade key found by the same prefix walk). A
+            // wide-keyword winner supplies no value of its own --
+            // the used value is the parent's or the initial -- so
+            // it competes as a non-UA supply; a var() shorthand
+            // whose substitution fails is no supply at all.
+            bool MarginFromUserAgent(string physical, string logical)
+            {
+                (int, int, SelectorSpecificity, int, int)? bestKey = null;
+                bool bestIsUa = false;
+                void Consider((int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value) winner, bool isUa)
+                {
+                    (int, int, SelectorSpecificity, int, int) key = (winner.Tier, winner.LayerKey, winner.Specificity, winner.Order, winner.Sequence);
+                    if (bestKey is null || key.CompareTo(bestKey.Value) > 0) { bestKey = key; bestIsUa = isUa; }
+                }
+                if (winners.TryGetValue(physical, out var physicalWinner))
+                    Consider(physicalWinner, !IsWideKeyword(physicalWinner.Value, out _)
+                        && physicalWinner.Tier is 0 or 5);
+                if (winners.TryGetValue("margin", out var shorthandWinner)
+                    && shorthandWinner.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)
+                    && !IsWideKeyword(shorthandWinner.Value, out _)
+                    && SubstituteVars(shorthandWinner.Value, name => customs.TryGetValue(name, out var cv) ? cv : null) is not null)
+                    Consider(shorthandWinner, shorthandWinner.Tier is 0 or 5);
+                var writingMode = values.TryGetValue("writing-mode", out var wmRaw) ? wmRaw.Trim().ToLowerInvariant() : "horizontal-tb";
+                if (writingMode is "horizontal-tb")
+                {
+                    (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)? logicalWinner = null;
+                    for (var name = logical; name.Contains('-'); name = name[..name.LastIndexOf('-')])
+                        if (winners.TryGetValue(name, out var chainWinner)) { logicalWinner = chainWinner; break; }
+                    if (logicalWinner is { } lw)
+                        Consider(lw, !IsWideKeyword(lw.Value, out _) && lw.Tier is 0 or 5);
+                }
+                return bestKey is not null && bestIsUa;
+            }
+            return (new(values,
+                MarginFromUserAgent("margin-top", "margin-block-start"),
+                MarginFromUserAgent("margin-bottom", "margin-block-end")), fontPx);
     }
 
     /// <summary>Substitutes var(--name) and var(--name, fallback) references.

@@ -96,7 +96,7 @@ public static class DocumentLayout
     public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, ITextMeasurer measurer) =>
         Layout(boxes, styles, viewportWidth, 768, measurer);
 
-    public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, double viewportHeight, ITextMeasurer measurer, IBidiResolver? bidi = null)
+    public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, double viewportHeight, ITextMeasurer measurer, IBidiResolver? bidi = null, bool quirksMode = false, string? bodySourceNodeId = null)
     {
         ArgumentNullException.ThrowIfNull(boxes); ArgumentNullException.ThrowIfNull(styles); ArgumentNullException.ThrowIfNull(measurer);
         if (!double.IsFinite(viewportWidth) || viewportWidth < 0) throw new ArgumentException("Invalid viewport width.");
@@ -107,7 +107,7 @@ public static class DocumentLayout
         if (boxes.RootId is null || !boxes.Document.TryGet(boxes.RootId, out var root) || root is null)
             return new([], 0, diagnostics);
         var profile = LayoutProfile.Enabled ? new ProfileRun() : null;
-        var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight), Profile = profile };
+        var engine = new Engine(styles, profile is null ? measurer : new ProfilingMeasurer(measurer, profile), Note, viewportWidth, viewportHeight, bidi) { RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight), Profile = profile, QuirksMode = quirksMode, BodySourceNodeId = bodySourceNodeId };
         var scope = new Engine.PositionedScope();
         // Scrollbar gutter (CSS Overflow 3): scrollbar-gutter:
         // stable on the root element reserves the classic
@@ -229,6 +229,26 @@ public static class DocumentLayout
         /// <summary>The active layout-profile run, or null when
         /// profiling is off (Report 7, WS4).</summary>
         internal ProfileRun? Profile;
+
+        /// <summary>Whether the document is in quirks mode, and the
+        /// source node id of its body element: together they arm the
+        /// quirks-mode root-chain margin rule (section 258). In a
+        /// quirks document, a user-agent-origin margin in the body
+        /// element's first-child top collapse chain contributes
+        /// zero -- Chrome 158's measured behaviour: the chain is
+        /// discarded, the body sits at the collapsed author part of
+        /// the chain alone, and the UA margins do not reappear as
+        /// inside gaps either. The bottom chain differs: a UA
+        /// margin there counts normally when it collapses through
+        /// the body, and is zeroed only when the body's own bottom
+        /// border or padding keeps it inside (also measured). Both
+        /// signals come from the host (DocumentLayout.Layout's
+        /// parameters); with either absent the rule is inert.</summary>
+        internal bool QuirksMode;
+        internal string? BodySourceNodeId;
+
+        private bool IsBodyBox(TreeDocument<BoxData>.Node node) =>
+            BodySourceNodeId is not null && node.Value.SourceNodeId == BodySourceNodeId;
         /// <summary>UAX #9 rule L2: from the highest level in the line down to
         /// the lowest odd level, reverse every contiguous run of items at
         /// that level or higher. Returns item indices in visual (display,
@@ -2426,30 +2446,40 @@ public static class DocumentLayout
             return true;
         }
 
-        private double EffectiveTopMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize)
+        private double EffectiveTopMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize, bool quirksChain = false)
         {
             var style = StyleOf(node);
             var fontSize = FontSize(style, parentFontSize);
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), basisWidth, viewportWidth, viewportHeight);
-            double own = Edges(style, "margin", context).Top;
+            // Quirks root chain (section 258): inside the flagged
+            // chain a UA-origin margin-top contributes zero.
+            double own = quirksChain && style?.MarginTopFromUserAgent == true
+                ? 0 : Edges(style, "margin", context).Top;
             if (!CollapsesThrough(node, style, true, fontSize)) return own;
             var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
             double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-            return ChainMargin(node, childBasis, fontSize, top: true) is { } chained
+            return ChainMargin(node, childBasis, fontSize, top: true, quirksChain || (QuirksMode && IsBodyBox(node))) is { } chained
                 ? BlockFormatting.CollapseMargins([own, chained])
                 : own;
         }
 
-        private double EffectiveBottomMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize)
+        private double EffectiveBottomMargin(TreeDocument<BoxData>.Node node, double basisWidth, double parentFontSize, bool quirksChain = false)
         {
             var style = StyleOf(node);
             var fontSize = FontSize(style, parentFontSize);
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), basisWidth, viewportWidth, viewportHeight);
-            double own = Edges(style, "margin", context).Bottom;
+            // Quirks root chain (section 258): the flag reaches the
+            // bottom chain only from the body-blocked consumption in
+            // LayoutBlockChildren -- the descent out of the body
+            // itself never turns it on, because a UA margin in the
+            // last-child chain counts normally when it collapses
+            // through the body (Chrome 158, measured).
+            double own = quirksChain && style?.MarginBottomFromUserAgent == true
+                ? 0 : Edges(style, "margin", context).Bottom;
             if (!CollapsesThrough(node, style, false, fontSize)) return own;
             var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
             double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-            return ChainMargin(node, childBasis, fontSize, top: false) is { } chained
+            return ChainMargin(node, childBasis, fontSize, top: false, quirksChain) is { } chained
                 ? BlockFormatting.CollapseMargins([own, chained])
                 : own;
         }
@@ -2468,7 +2498,7 @@ public static class DocumentLayout
         // applied nowhere and the whole app stack sat 56px high.
         // A wrapper that DOES hold in-flow inline content still
         // ends the chain: a line box separates the margins.
-        private double? ChainMargin(TreeDocument<BoxData>.Node node, double childBasis, double fontSize, bool top)
+        private double? ChainMargin(TreeDocument<BoxData>.Node node, double childBasis, double fontSize, bool top, bool quirksChain = false)
         {
             for (int k = 0; k < node.Children.Count; k++)
             {
@@ -2478,14 +2508,14 @@ public static class DocumentLayout
                 if (child.Value.Text is null && childStyle?.Get("float") is "left" or "right") continue;
                 if (child.Value.Anonymous)
                 {
-                    if (ChainMargin(child, childBasis, fontSize, top) is { } inner) return inner;
+                    if (ChainMargin(child, childBasis, fontSize, top, quirksChain) is { } inner) return inner;
                     if (HasInFlowContent(child)) return null;
                     continue;
                 }
                 if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) return null;
                 return top
-                    ? EffectiveTopMargin(child, childBasis, fontSize)
-                    : EffectiveBottomMargin(child, childBasis, fontSize);
+                    ? EffectiveTopMargin(child, childBasis, fontSize, quirksChain)
+                    : EffectiveBottomMargin(child, childBasis, fontSize, quirksChain);
             }
             return null;
         }
@@ -2586,6 +2616,22 @@ public static class DocumentLayout
             // the first solid (non-self-collapsing) child closes the
             // chain.
             bool topChainSpent = !collapseTop;
+            // Quirks root chain (section 258): when this box is the
+            // body of a quirks document, the first in-flow block
+            // child's top chain is computed with UA-origin margins
+            // zeroed (chainHead holds until the first block child
+            // or inline run is placed -- floated and out-of-flow
+            // children do not break the chain, exactly as
+            // ChainMargin skips them), and a parallel trailing
+            // value tracks the last block child's bottom chain
+            // under the same zeroing for the case where this box
+            // keeps that margin inside (its own bottom border or
+            // padding stops the collapse-through): the height
+            // computation below reads the parallel value, while
+            // sibling gaps keep the ordinary one.
+            bool quirksBody = QuirksMode && IsBodyBox(box);
+            bool chainHead = true;
+            double? prevBottomMarginQuirked = null;
             double Gap(double marginTop) => prevBottomMargin is { } prev ? BlockFormatting.CollapseMargins([prev, marginTop]) : marginTop;
 
             for (int i = 0; i < children.Count;)
@@ -2678,7 +2724,7 @@ public static class DocumentLayout
                     // collapses through at the top, the first in-flow
                     // child's margin was already applied where this box
                     // was placed, so it adds nothing inside.
-                    double effTop = EffectiveTopMargin(child, contentWidth, fontSize);
+                    double effTop = EffectiveTopMargin(child, contentWidth, fontSize, quirksBody && chainHead);
                     double finalY = cursor + (!topChainSpent ? 0 : Gap(effTop));
                     // Clearance (CSS 2.1 9.5.2): the margin-collapsed
                     // position is computed FIRST, and clearance then
@@ -2823,13 +2869,31 @@ public static class DocumentLayout
                             prevBottomMargin = prevBottomMargin is { } pb
                                 ? BlockFormatting.CollapseMargins([pb, effTop, effBottom])
                                 : BlockFormatting.CollapseMargins([effTop, effBottom]);
+                            if (quirksBody)
+                            {
+                                // The same merge under the quirks
+                                // zeroing, for the trailing value
+                                // the height computation reads when
+                                // this box is the quirks body: both
+                                // of the empty box's chains join the
+                                // trailing chain, so both are taken
+                                // flagged here.
+                                double effTopQ = EffectiveTopMargin(child, contentWidth, fontSize, quirksChain: true);
+                                double effBottomQ = EffectiveBottomMargin(child, contentWidth, fontSize, quirksChain: true);
+                                prevBottomMarginQuirked = prevBottomMarginQuirked is { } pbq
+                                    ? BlockFormatting.CollapseMargins([pbq, effTopQ, effBottomQ])
+                                    : BlockFormatting.CollapseMargins([effTopQ, effBottomQ]);
+                            }
                         }
+                        chainHead = false;
                         placedAny = true;
                         i++; continue;
                     }
                     indentPending = false;
                     cursor = finalY + laid.BorderBox.Height;
                     prevBottomMargin = EffectiveBottomMargin(child, contentWidth, fontSize);
+                    if (quirksBody) prevBottomMarginQuirked = EffectiveBottomMargin(child, contentWidth, fontSize, quirksChain: true);
+                    chainHead = false;
                     topChainSpent = true;
                     placedAny = true;
                     i++; continue;
@@ -2858,6 +2922,7 @@ public static class DocumentLayout
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
                 topChainSpent = true;
+                chainHead = false;
                 var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, firstLineIndent: indentPending ? firstLineIndentPx : 0);
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
@@ -2883,9 +2948,10 @@ public static class DocumentLayout
                 if (firstBaseline is null && rawLines.Count > 0) firstBaseline = rawLines[0].Baseline;
                 cursor = runY + runHeight;
                 prevBottomMargin = 0;
+                prevBottomMarginQuirked = 0;
                 placedAny = true;
             }
-            double height = cursor - contentY + (collapseBottom ? 0 : (prevBottomMargin ?? 0));
+            double height = cursor - contentY + (collapseBottom ? 0 : ((quirksBody ? prevBottomMarginQuirked ?? prevBottomMargin : prevBottomMargin) ?? 0));
             // A block formatting context contains its floats: its
             // height extends to the lowest float bottom inside it.
             if (ownContext && floats.Floats.Count > 0)
