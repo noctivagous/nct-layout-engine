@@ -3412,6 +3412,11 @@ public static class DocumentLayout
 
             // ---- column sizing ----
             IReadOnlyList<GridTrack> colTracks = colTemplate ?? Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), columns).ToArray();
+            // Areas can name more columns than the template lists;
+            // those columns are implicit tracks, sized as the
+            // grid-auto-columns initial value (auto) -- the same
+            // padding the row axis applies to its template below.
+            if (colTracks.Count < columns) colTracks = colTracks.Concat(Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), columns - colTracks.Count)).ToArray();
             (double Min, double Max) ColMeasure(int col)
             {
                 double min = 0, max = 0;
