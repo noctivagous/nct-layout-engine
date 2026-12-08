@@ -1111,32 +1111,47 @@ public static class DocumentLayout
             return borderWidth + margin.Left + margin.Right;
         }
 
-        private double InlineMinWidth(TreeDocument<BoxData>.Node node, double parentFontSize, FontFace? parentFace = null)
+        private double InlineMinWidth(TreeDocument<BoxData>.Node node, double parentFontSize, FontFace? parentFace = null, string? inheritedWhiteSpace = null)
         {
             var style = StyleOf(node);
             var fontSize = FontSize(style, parentFontSize);
             var face = FaceOf(style, parentFace ?? FontFace.Default);
+            // The white-space in force decides whether soft wrap
+            // opportunities exist at all: under nowrap (and pre,
+            // whose source lines are unbreakable by construction)
+            // the min-content contribution of text is its
+            // max-content contribution -- there is nowhere to
+            // break. Reading the longest word instead let a flex
+            // item shrink below its unwrapped text and then wrap
+            // it (the Wikipedia language panel's count, section
+            // 230).
+            var whiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
             if (node.Value.Text is { } text)
             {
+                if (whiteSpace is "nowrap" or "pre") return InlineInfo(node, parentFontSize, parentFace).Width;
                 var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
                 return parts.Length == 0 ? 0 : parts.Max(p => measurer.Measure(p, fontSize, face).Size.Width);
             }
-            if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize);
-            return node.Children.Where(c => c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c))).Select(c => InlineMinWidth(c, fontSize, face)).DefaultIfEmpty(0).Max();
+            if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize, whiteSpace);
+            return node.Children.Where(c => c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c))).Select(c => InlineMinWidth(c, fontSize, face, whiteSpace)).DefaultIfEmpty(0).Max();
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
-        private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize)
+        private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace = null)
         {
-            if (Profile is null) return MinContentOuterCore(box, parentFontSize);
+            if (Profile is null) return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace);
             Profile.EnterIntrinsic(maxContent: false);
-            try { return MinContentOuterCore(box, parentFontSize); }
+            try { return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace); }
             finally { Profile.ExitIntrinsic(); }
         }
 
-        private double MinContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize)
+        private double MinContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace = null)
         {
             var style = StyleOf(box);
+            // The white-space this box's content measures under:
+            // its own when set, else the value threaded from the
+            // intrinsic walk's entry (section 230).
+            var effectiveWhiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
             var fontSize = FontSize(style, parentFontSize);
             var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", context);
@@ -1177,10 +1192,10 @@ public static class DocumentLayout
                     if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst2 && string.IsNullOrWhiteSpace(wst2)) continue;
                     intrinsicChildren++;
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
-                    if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default));
+                    if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize, effectiveWhiteSpace) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace);
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
-                        content = Math.Max(content, MinContentOuter(child, fontSize));
-                    else content = Math.Max(content, InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default)));
+                        content = Math.Max(content, MinContentOuter(child, fontSize, effectiveWhiteSpace));
+                    else content = Math.Max(content, InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace));
                 }
                 if (flexRow && intrinsicChildren > 1) content += Gaps(style, context).Column * (intrinsicChildren - 1);
                 borderWidth = content + extras;
@@ -2900,7 +2915,7 @@ public static class DocumentLayout
                     if (overflow is not null and not "visible") autoMinMain = 0;
                     else
                     {
-                        double content = column ? ContentMain() : Math.Max(0, MinContentOuter(node, fontSize) - m.Left - m.Right);
+                        double content = column ? ContentMain() : Math.Max(0, MinContentOuter(node, fontSize, style?.Get("white-space")) - m.Left - m.Right);
                         autoMinMain = Math.Min(Math.Max(0, content), maxMain);
                     }
                 }
@@ -3350,7 +3365,7 @@ public static class DocumentLayout
                 {
                     if (placed[index].Col != col || placed[index].ColSpan != 1) continue;
                     var e = entries[index];
-                    double itemMin = e.Node is { } n ? MinContentOuter(n, fontSize) : e.Run!.Sum(r => InlineMinWidth(r, fontSize, FaceOf(style, FontFace.Default)));
+                    double itemMin = e.Node is { } n ? MinContentOuter(n, fontSize, style?.Get("white-space")) : e.Run!.Sum(r => InlineMinWidth(r, fontSize, FaceOf(style, FontFace.Default), style?.Get("white-space")));
                     min = Math.Max(min, itemMin);
                     max = Math.Max(max, e.MaxContent);
                 }
@@ -3560,6 +3575,12 @@ public static class DocumentLayout
             // between elements belongs to neither).
             double pendingSpace = 0;
             string[] pendingOwners = [];
+            // The pending space's break suppression: a space recorded
+            // under white-space: nowrap leaves no soft break
+            // opportunity behind it, so the gap item it may become
+            // carries NoBreakBefore like the words around it
+            // (section 230).
+            bool pendingNoBreak = false;
             int gapSerial = 0;
             (double Advance, string[] Owners)? lastGap = null;
             var hangOwners = new Dictionary<string, string[]>(StringComparer.Ordinal);
@@ -3567,8 +3588,8 @@ public static class DocumentLayout
             void FlushPendingSpace()
             {
                 if (pendingSpace <= 0) return;
-                var sp = pendingSpace; var owners = pendingOwners;
-                pendingSpace = 0; pendingOwners = [];
+                var sp = pendingSpace; var owners = pendingOwners; var spNoBreak = pendingNoBreak;
+                pendingSpace = 0; pendingOwners = []; pendingNoBreak = false;
                 if (inlineFragments.Count == 0) return;
                 var last = inlineFragments[^1];
                 if (breakNodes.ContainsKey(last.Id)) return; // line-leading after a break: trimmed
@@ -3580,7 +3601,7 @@ public static class DocumentLayout
                     // last: it belongs to neither element, so it becomes
                     // its own pure-hang item (invisible, unpainted, in
                     // no element's union).
-                    var gapItem = new InlineFragment($"gap#{gapSerial++}", new Size(sp, 0), null, sp);
+                    var gapItem = new InlineFragment($"gap#{gapSerial++}", new Size(sp, 0), null, sp, NoBreakBefore: spNoBreak);
                     inlineFragments.Add(gapItem);
                     gapBefore[gapItem.Id] = (sp, owners);
                     lastGap = null;
@@ -3773,6 +3794,7 @@ public static class DocumentLayout
                         {
                             pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
                             pendingOwners = openElements.ToArray();
+                            pendingNoBreak = nodeWs is "nowrap";
                         }
                         int scan = 0;
                         bool firstPieceOfNode = true;
@@ -3833,13 +3855,13 @@ public static class DocumentLayout
                                     // own pieces.
                                     if (mergedText.EndsWith('\u3000') && nodeWs != "break-spaces")
                                         mHang = measurer.Measure("\u3000", prev.FontSize, prev.Face).Size.Width;
-                                    inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang);
+                                    inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang, NoBreakBefore: inlineFragments[^1].NoBreakBefore || nodeWs is "nowrap");
                                     words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
                                 }
                                 else
                                 {
                                     var id = $"{node.Id}#{segmentIndex++}";
-                                    AddItem(new(id, pieceSize, pieceBaseline, pieceHang));
+                                    AddItem(new(id, pieceSize, pieceBaseline, pieceHang, NoBreakBefore: nodeWs is "nowrap"));
                                     words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + segBase + pieceOffset, segBase + pieceOffset);
                                     NoteFragment(id, 0, piece.Length);
                                     lastSegmentId = id;
@@ -3854,6 +3876,7 @@ public static class DocumentLayout
                         {
                             pendingSpace = measurer.Measure(" ", nodeFontSize, nodeFace).Size.Width;
                             pendingOwners = openElements.ToArray();
+                            pendingNoBreak = nodeWs is "nowrap";
                         }
                         if (segText.Length == 0 || IsWs(segText[^1])) lastSegmentOpen = false;
                         return;
@@ -3973,7 +3996,7 @@ public static class DocumentLayout
                     // otherwise empty one — takes that height.
                     lastSegmentOpen = false;
                     var strut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
-                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true));
+                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true, NoBreakBefore: nodeWs is "nowrap"));
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
@@ -4091,7 +4114,7 @@ public static class DocumentLayout
                     // Negative margins can make the margin-box advance
                     // negative; line items require a nonnegative footprint.
                     // The stored margin still positions the painted border box.
-                    AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign));
+                    AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign, NoBreakBefore: nodeWs is "nowrap"));
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin);
                     if (node.Value.Control == ControlKind.Hidden) hiddenItems.Add(node.Id);
                     NoteFragment(node.Id);
@@ -4132,7 +4155,7 @@ public static class DocumentLayout
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeL";
-                        AddItem(new(edgeId, new Size(startW, 0), 0));
+                        AddItem(new(edgeId, new Size(startW, 0), 0, NoBreakBefore: nodeWs is "nowrap"));
                         inlineEdges[edgeId] = (node.Id, eMargin.Left, true);
                         NoteFragment(edgeId, 0, -2);
                     }
@@ -4141,7 +4164,7 @@ public static class DocumentLayout
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeR";
-                        AddItem(new(edgeId, new Size(endW, 0), 0));
+                        AddItem(new(edgeId, new Size(endW, 0), 0, NoBreakBefore: nodeWs is "nowrap"));
                         inlineEdges[edgeId] = (node.Id, eMargin.Right, false);
                         NoteFragment(edgeId, 0, -3);
                     }
