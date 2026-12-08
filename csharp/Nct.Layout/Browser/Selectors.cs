@@ -245,6 +245,30 @@ public sealed class BrowserSelector
         if(result.Count==0)throw new FormatException("Empty selector.");return new(result,new(ids,classes,types),stylesheetOrder,source);
     }
 
+    /// <summary>Parses a selector LIST as scripts supply one to
+    /// querySelector, querySelectorAll, matches and closest: the
+    /// members are split on top-level commas and each is parsed
+    /// on its own. Any member failing to parse -- including an
+    /// empty member, as from a trailing comma -- fails the whole
+    /// list with the same FormatException (the DOM rule: an
+    /// invalid member invalidates the list and the call throws).
+    /// The cascade never comes here: CssStylesheetParser splits
+    /// rule preludes itself and parses each member with Parse,
+    /// so a stylesheet's list semantics are unchanged.</summary>
+    public static BrowserSelectorList ParseList(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var members = new List<BrowserSelector>();
+        foreach (var piece in SplitTopLevel(source))
+        {
+            var trimmed = piece.Trim();
+            if (trimmed.Length == 0) throw new FormatException("Empty selector in selector list.");
+            members.Add(Parse(trimmed, 0));
+        }
+        if (members.Count == 0) throw new FormatException("Empty selector.");
+        return new BrowserSelectorList(members, source);
+    }
+
     /// <summary>Splits a selector list on commas outside parentheses and strings.</summary>
     private static IEnumerable<string> SplitTopLevel(string text)
     {
@@ -253,6 +277,7 @@ public sealed class BrowserSelector
         {
             char c=text[j];
             if(c is '"' or '\''){char q=c;j++;while(j<text.Length&&text[j]!=q){if(text[j]=='\\')j++;j++;}if(j<text.Length)j++;continue;}
+            if(c=='\\'){j+=2;continue;}
             if(c=='(')depth++;
             else if(c==')')depth=Math.Max(0,depth-1);
             else if(c==','&&depth==0){yield return text[start..j];start=j+1;}
@@ -748,4 +773,36 @@ public sealed class BrowserSelector
     /// child list on every call.</summary>
     private static (int Index,int Count) SiblingPosition(BrowserDocument.Node node,bool ofType)
         =>node.owner.SiblingPositionOf(node,ofType);
+}
+
+/// <summary>A parsed selector list (see
+/// BrowserSelector.ParseList): the members in written order and
+/// the list semantics the DOM entry points owe a script -- a
+/// node matches when ANY member matches it, and a query returns
+/// the scope's matching descendants in document order with
+/// duplicates removed, whatever order the members are written
+/// in. QueryAll gets exactly that by walking the descendants
+/// once and keeping those any member matches, the same walk
+/// BrowserSelector.QueryAll makes for one member.</summary>
+public sealed class BrowserSelectorList
+{
+    public IReadOnlyList<BrowserSelector> Members { get; }
+    /// <summary>The exact source text the list was parsed from.</summary>
+    public string Source { get; }
+    internal BrowserSelectorList(IReadOnlyList<BrowserSelector> members, string source) { Members = members; Source = source; }
+
+    /// <summary>Matches one node against the whole list, using scope as the outer ancestor boundary.</summary>
+    public bool Matches(BrowserDocument document, BrowserDocument.Node scope, BrowserDocument.Node node, InteractionState? interaction = null)
+    {
+        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(scope); ArgumentNullException.ThrowIfNull(node);
+        foreach (var member in Members) if (member.Matches(document, scope, node, interaction)) return true;
+        return false;
+    }
+
+    /// <summary>Matches descendants of scope, in document order, duplicates removed.</summary>
+    public IReadOnlyList<BrowserDocument.Node> QueryAll(BrowserDocument document, BrowserDocument.Node scope, InteractionState? interaction = null)
+    {
+        ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(scope);
+        return document.Descendants(scope).Where(n => Matches(document, scope, n, interaction)).ToArray();
+    }
 }
