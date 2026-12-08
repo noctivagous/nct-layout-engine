@@ -716,10 +716,9 @@ public static class CssShorthand
 
     /// <summary>The image component of a background shorthand's FIRST
     /// layer: the balanced function text of a gradient or url() in that
-    /// layer, or null when the first layer carries no image (the
-    /// shorthand then resets background-image to none). Only the first
-    /// layer is carried -- the computed background-image is a single
-    /// layer in this slice, which is what the painter consumes.</summary>
+    /// layer, or null when the first layer carries no image. Kept for
+    /// first-layer callers; the background shorthand's own expansion
+    /// (ExpandBackground) carries every layer.</summary>
     public static string? ExtractImage(string source)
     {
         int depth = 0; char quote = '\0'; int layerEnd = source.Length;
@@ -835,6 +834,126 @@ public static class CssShorthand
             "border-color" => $"border-{side}-color",
             _ => e.Property,
         }, e.Value)).ToArray();
+
+    /// <summary>Expands the background shorthand into the longhands it
+    /// sets, layer by layer (CSS Backgrounds 3): each comma-separated
+    /// layer contributes an image, a position, a size, a repeat, an
+    /// origin, a clip and an attachment, joined into the per-layer
+    /// comma lists the longhands carry, and the color comes from the
+    /// shorthand as a whole (ExtractColor, as before). Every longhand
+    /// is always emitted -- with its initial value where a layer omits
+    /// the component -- because the shorthand resets them all.
+    /// Position and size components are carried verbatim as token
+    /// text; the paint layer parses them.</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandBackground(string source)
+    {
+        var images = new List<string>();
+        var positions = new List<string>();
+        var sizes = new List<string>();
+        var repeats = new List<string>();
+        var origins = new List<string>();
+        var clips = new List<string>();
+        var attachments = new List<string>();
+        foreach (var layer in SplitBackgroundLayers(source))
+        {
+            string? image = null, attachment = null, box1 = null, box2 = null;
+            var position = new List<string>();
+            var size = new List<string>();
+            var repeat = new List<string>();
+            bool afterSlash = false;
+            foreach (var token in TokenizeBackgroundLayer(layer))
+            {
+                var lower = token.ToLowerInvariant();
+                if (token == "/") { afterSlash = true; continue; }
+                if (image is null && (lower.StartsWith("url(", StringComparison.Ordinal)
+                    || lower.Contains("gradient(", StringComparison.Ordinal)
+                    || lower == "none"))
+                { image = token; continue; }
+                if (lower is "repeat-x" or "repeat-y") { repeat.Clear(); repeat.Add(lower); continue; }
+                if (lower is "repeat" or "no-repeat" or "space" or "round") { if (repeat.Count < 2) repeat.Add(lower); continue; }
+                if (lower is "scroll" or "fixed" or "local") { attachment = lower; continue; }
+                if (lower is "border-box" or "padding-box" or "content-box")
+                {
+                    if (box1 is null) box1 = lower; else if (box2 is null) box2 = lower;
+                    continue;
+                }
+                if (CssColor.TryParse(token, out _)) continue; // the color is carried whole-shorthand below
+                if (afterSlash) size.Add(token); else position.Add(token);
+            }
+            images.Add(image ?? "none");
+            positions.Add(position.Count == 0 ? "0% 0%" : string.Join(" ", position));
+            sizes.Add(size.Count == 0 ? "auto" : string.Join(" ", size));
+            repeats.Add(repeat.Count == 0 ? "repeat" : string.Join(" ", repeat));
+            origins.Add(box1 ?? "padding-box");
+            clips.Add(box2 ?? box1 ?? "border-box");
+            attachments.Add(attachment ?? "scroll");
+        }
+        if (images.Count == 0) { images.Add("none"); positions.Add("0% 0%"); sizes.Add("auto"); repeats.Add("repeat"); origins.Add("padding-box"); clips.Add("border-box"); attachments.Add("scroll"); }
+        return [
+            ("background-color", ExtractColor(source) ?? "transparent"),
+            ("background-image", string.Join(", ", images)),
+            ("background-position", string.Join(", ", positions)),
+            ("background-size", string.Join(", ", sizes)),
+            ("background-repeat", string.Join(", ", repeats)),
+            ("background-origin", string.Join(", ", origins)),
+            ("background-clip", string.Join(", ", clips)),
+            ("background-attachment", string.Join(", ", attachments)),
+        ];
+    }
+
+    /// <summary>Splits a background shorthand value into its layers at
+    /// top-level commas (parentheses and quotes do not split).</summary>
+    private static List<string> SplitBackgroundLayers(string source)
+    {
+        var layers = new List<string>();
+        int depth = 0, start = 0; char quote = '\0';
+        for (int i = 0; i <= source.Length; i++)
+        {
+            if (i == source.Length) { layers.Add(source[start..]); break; }
+            var c = source[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (c == ',' && depth == 0) { layers.Add(source[start..i]); start = i + 1; }
+        }
+        return layers.Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+    }
+
+    /// <summary>Tokenizes one background layer: whitespace splits at
+    /// the top level, and a top-level '/' (the position/size
+    /// separator) is a token of its own, glued or not.</summary>
+    private static List<string> TokenizeBackgroundLayer(string layer)
+    {
+        var tokens = new List<string>();
+        int depth = 0, start = -1; char quote = '\0';
+        for (int i = 0; i <= layer.Length; i++)
+        {
+            bool atEnd = i == layer.Length;
+            char c = atEnd ? ' ' : layer[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; }
+            else if (c is '\'' or '"') quote = c;
+            else if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            bool slash = !atEnd && depth == 0 && quote == '\0' && c == '/';
+            bool boundary = atEnd || slash || (depth == 0 && quote == '\0' && char.IsWhiteSpace(c));
+            if (slash)
+            {
+                if (start >= 0 && i > start) tokens.Add(layer[start..i]);
+                tokens.Add("/");
+                start = -1;
+                continue;
+            }
+            if (boundary)
+            {
+                if (start >= 0 && i > start) tokens.Add(layer[start..i]);
+                start = -1;
+            }
+            else if (start < 0) start = i;
+        }
+        return tokens;
+    }
+
 }
 
 /// <summary>Resolution of the content property for generated boxes.</summary>

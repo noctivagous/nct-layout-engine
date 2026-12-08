@@ -42,7 +42,9 @@ public static class CssSupports
 {
     private static readonly HashSet<string> KnownProperties = new(StringComparer.Ordinal)
     {
-        "align-content", "align-items", "align-self", "background", "background-color", "background-image",
+        "align-content", "align-items", "align-self", "background", "background-attachment", "background-color",
+        "background-clip", "background-image", "background-origin", "background-position", "background-repeat",
+        "background-size",
         "border", "border-bottom", "border-bottom-color", "border-bottom-style", "border-bottom-width",
         "border-collapse", "border-color", "border-left", "border-left-color", "border-left-style", "border-left-width",
         "border-right", "border-right-color", "border-right-style", "border-right-width", "border-spacing",
@@ -53,7 +55,9 @@ public static class CssSupports
         "font-variant", "font-weight", "gap", "grid-template-columns", "grid-template-rows", "height",
         "inset", "justify-content", "left", "line-break", "line-height", "list-style-type", "margin",
         "margin-bottom", "margin-left", "margin-right", "margin-top", "mask", "mask-image", "mask-mode",
-        "max-height", "max-width", "min-height", "min-width", "opacity", "overflow", "padding",
+        "mask-position", "mask-repeat", "mask-size",
+        "max-height", "max-width", "min-height", "min-width", "opacity", "outline", "outline-color",
+        "outline-offset", "outline-style", "outline-width", "overflow", "padding",
         "padding-bottom", "padding-left", "padding-right", "padding-top", "position", "right",
         "table-layout", "text-align", "top", "transform", "transform-origin", "vertical-align",
         "visibility", "white-space", "width", "word-break", "-webkit-box-orient", "-webkit-line-clamp",
