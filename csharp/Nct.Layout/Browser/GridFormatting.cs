@@ -14,7 +14,10 @@ public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0, Gr
 /// auto and content-sized tracks, fr tracks sharing what
 /// remains, and minmax() tracks that fit their content between
 /// their two ends and then grow toward their growth limit with
-/// the free space. Template parsing is parenthesis-aware and
+/// the free space; when the caller allows it, the free space
+/// the fraction step leaves is then stretched equally into the
+/// tracks whose growth limit is automatic (the algorithm's
+/// stretch-auto-tracks step). Template parsing is parenthesis-aware and
 /// covers repeat() with a numeric count, minmax(), min-content
 /// and max-content; named lines are skipped (line-name placement
 /// is not modelled) and repeat(auto-fill / auto-fit) raises
@@ -147,6 +150,9 @@ public static class GridFormatting
     public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, double> autoSize)
         => ResolveTracks(tracks, available, gap, i => (autoSize(i), autoSize(i)));
 
+    public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, double> autoSize, bool stretchAuto)
+        => ResolveTracks(tracks, available, gap, i => (autoSize(i), autoSize(i)), stretchAuto);
+
     /// <summary>Resolve track sizes against an available size
     /// (pass PositiveInfinity for an indefinite axis: fraction
     /// and percentage tracks then size to their content). Each
@@ -157,6 +163,16 @@ public static class GridFormatting
     /// free space, and fraction tracks share what remains,
     /// floored at their minmax min end.</summary>
     public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, (double Min, double Max)> measure)
+        => ResolveTracks(tracks, available, gap, measure, stretchAuto: true);
+
+    /// <summary>As above, with the stretch-auto-tracks step
+    /// gated by the caller: the step runs only when the grid
+    /// container's content alignment for the axis is normal (the
+    /// initial value) or stretch -- any other value takes the
+    /// free space for alignment instead, and the auto tracks
+    /// stay at their content size (Chrome-measured, section
+    /// 249).</summary>
+    public static double[] ResolveTracks(IReadOnlyList<GridTrack> tracks, double available, double gap, Func<int, (double Min, double Max)> measure, bool stretchAuto)
     {
         ArgumentNullException.ThrowIfNull(tracks); ArgumentNullException.ThrowIfNull(measure);
         int n = tracks.Count;
@@ -264,6 +280,36 @@ public static class GridFormatting
                 {
                     for (int i = 0; i < n; i++) if (isFraction[i] && !frozen[i]) sizes[i] = Math.Max(fractionBase[i], frSize * Factor(i));
                     break;
+                }
+            }
+            // Stretch auto tracks (the algorithm's final step):
+            // the free space the steps above leave -- fractions
+            // consume what they are owed first, so with a
+            // fraction track present nothing is left -- is
+            // distributed equally among the tracks whose growth
+            // limit is automatic: a plain auto track, or a
+            // minmax() whose max end is auto. A max-content
+            // track's limit is its content and does not stretch
+            // (Chrome-measured, section 249: 100px auto auto in
+            // 600px reads 100/250/250; max-content auto reads
+            // 50/550).
+            if (stretchAuto)
+            {
+                double remaining = available - gap * Math.Max(0, n - 1);
+                for (int i = 0; i < n; i++) remaining -= sizes[i];
+                if (remaining > 0.01)
+                {
+                    int stretchable = 0;
+                    for (int i = 0; i < n; i++)
+                        if (tracks[i].Kind == GridTrackKind.Auto || (tracks[i].Kind == GridTrackKind.MinMax && tracks[i].MaxKind == GridTrackKind.Auto))
+                            stretchable++;
+                    if (stretchable > 0)
+                    {
+                        double share = remaining / stretchable;
+                        for (int i = 0; i < n; i++)
+                            if (tracks[i].Kind == GridTrackKind.Auto || (tracks[i].Kind == GridTrackKind.MinMax && tracks[i].MaxKind == GridTrackKind.Auto))
+                                sizes[i] += share;
+                    }
                 }
             }
         }

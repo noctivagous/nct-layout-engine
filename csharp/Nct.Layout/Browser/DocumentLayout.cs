@@ -3430,7 +3430,7 @@ public static class DocumentLayout
                 }
                 return (min, max);
             }
-            var trackWidths = GridFormatting.ResolveTracks(colTracks, contentWidth, columnGap, ColMeasure);
+            var trackWidths = GridFormatting.ResolveTracks(colTracks, contentWidth, columnGap, ColMeasure, GridStretchAllowed(style, "justify-content"));
             var trackX = new double[columns];
             for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + columnGap;
             double CellWidth(int index)
@@ -3474,7 +3474,7 @@ public static class DocumentLayout
                     if (placed[index].Row == row && placed[index].RowSpan == 1) h = Math.Max(h, NaturalHeight(index));
                 return (h, h);
             }
-            var rowHeights = GridFormatting.ResolveTracks(rowTracks, definiteContentHeight ?? double.PositiveInfinity, rowGap, RowMeasure);
+            var rowHeights = GridFormatting.ResolveTracks(rowTracks, definiteContentHeight ?? double.PositiveInfinity, rowGap, RowMeasure, GridStretchAllowed(style, "align-content"));
             var rowY = new double[rowCount];
             for (int r = 1; r < rowCount; r++) rowY[r] = rowY[r - 1] + rowHeights[r - 1] + rowGap;
             double CellHeight(int index)
@@ -3526,6 +3526,20 @@ public static class DocumentLayout
             return (height, fragments);
         }
 
+        /// <summary>Whether the grid stretch-auto-tracks step
+        /// (section 249) applies on one axis: the container's
+        /// content alignment for the axis -- justify-content for
+        /// columns, align-content for rows -- is unset, normal
+        /// or stretch. Any other value takes the free space for
+        /// alignment, which NCT does not distribute, so the
+        /// tracks stay at their sized values packed at the
+        /// start.</summary>
+        private static bool GridStretchAllowed(ComputedStyle? style, string property)
+        {
+            var value = style?.Get(property)?.Trim().ToLowerInvariant();
+            return value is null or "" or "normal" or "stretch";
+        }
+
         /// <summary>The pre-areas grid behaviour, kept as the
         /// fallback for a columns template the parser cannot read:
         /// one full-width column, items stacked in order, rows sized
@@ -3534,7 +3548,7 @@ public static class DocumentLayout
         {
             int columns = tracks.Count;
             var trackWidths = GridFormatting.ResolveTracks(tracks, contentWidth, columnGap, col =>
-                entries.Where((_, index) => index % columns == col).Select(e => e.MaxContent).DefaultIfEmpty(0).Max());
+                entries.Where((_, index) => index % columns == col).Select(e => e.MaxContent).DefaultIfEmpty(0).Max(), GridStretchAllowed(style, "justify-content"));
             var trackX = new double[columns];
             for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + columnGap;
             int rows = (entries.Count + columns - 1) / columns;
