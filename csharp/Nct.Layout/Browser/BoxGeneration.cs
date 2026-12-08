@@ -184,6 +184,21 @@ public static class BoxGeneration
         // the line and reports its own font box.
         bool ChildIsBlockLevel(BrowserDocument.Node child)
         {
+            // An out-of-flow child never splits its inline parent:
+            // CSS 2.1 9.2.1.1 breaks an inline box around an
+            // in-flow block-level box only. An absolutely
+            // positioned or floated child is removed from the
+            // flow (its display blockifies, which is what made
+            // the kind test below see it as block-level), so the
+            // inline element keeps its inline participation --
+            // Slashdot's .cmntcnt span wraps an abspos
+            // display:block .slant badge and stayed 28px wide in
+            // Chrome while the promotion made it a full-line
+            // block container here (step 9 residue S9-3).
+            if (styles.TryGetValue(child.Id, out var childStyle)
+                && (childStyle.Get("position") is "absolute" or "fixed"
+                    || childStyle.Get("float") is "left" or "right"))
+                return false;
             var ck = EffectiveKind(child);
             if (ck is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup) return true;
             if (!IsBlockLevel(ck)) return false;

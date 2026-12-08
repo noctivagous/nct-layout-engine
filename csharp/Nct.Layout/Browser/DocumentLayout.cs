@@ -3552,6 +3552,21 @@ public static class DocumentLayout
             // hit tests find the element, and box comparisons can see it.
             var inlineElements = new Dictionary<string, (TreeDocument<BoxData>.Node Box, List<(string Id, int Start, int Length)> Parts, double FontSize, FontFace Face, double PadBorderTop, double PadBorderBottom)>(StringComparer.Ordinal);
             var breakNodes = new Dictionary<string, (TreeDocument<BoxData>.Node Node, double ItemBaseline, double FontSize, FontFace Face)>(StringComparer.Ordinal);
+            // Out-of-flow elements met inside the run's inline
+            // content (Collect leaves a zero-size marker item for
+            // each): registered in the run's positioned scope once
+            // line layout fixes their static positions.
+            var positionedInRun = new List<(TreeDocument<BoxData>.Node Node, string MarkerId, double ParentFontSize, bool Fixed, PositionedScope? Target)>();
+            // The scope Collect's markers currently register into:
+            // the run's own scope, or the scope of an enclosing
+            // positioned inline element -- a position:relative
+            // inline is the containing block for its positioned
+            // descendants even though it generates no box in the
+            // block tree, so its descendants resolve against its
+            // union box once the run's lines are final.
+            var currentScope = scope;
+            var inlineCbScopes = new List<(TreeDocument<BoxData>.Node Box, PositionedScope Scope, CssEdges<double> Border)>();
+            var markerIds = new HashSet<string>(StringComparer.Ordinal);
             // An inline element's horizontal edges (margin/border/padding)
             // are line items of their own: they take space in the line and
             // bound the element's reported box (the border box — padding
@@ -4000,6 +4015,31 @@ public static class DocumentLayout
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
+                if (node.Value.Text is null && nodeStyle?.Get("position") is "absolute" or "fixed")
+                {
+                    // An out-of-flow element inside inline content
+                    // contributes no line item and its content is
+                    // not collected in flow (position wins over
+                    // float, so this precedes the float branch).
+                    // A zero-size marker holds its place in the
+                    // fragment stream; after line layout, the
+                    // marker's line position becomes the element's
+                    // static position in the run's positioned
+                    // scope. The block loop's registrations
+                    // (section 229) cover positioned children of
+                    // blocks; nested inside inline elements was
+                    // the gap -- such an element was collected as
+                    // if in flow, or lost when its inline parent
+                    // stopped being a block container (Slashdot's
+                    // .slant badge and hidden nav labels; step 9
+                    // residue S9-3 / S9-4).
+                    lastSegmentOpen = false;
+                    var markerId = node.Id + "#pos";
+                    AddItem(new(markerId, new Size(0, 0), 0, NoBreakBefore: true));
+                    markerIds.Add(markerId);
+                    positionedInRun.Add((node, markerId, inheritedFontSize, nodeStyle.Get("position") == "fixed", currentScope));
+                    return;
+                }
                 if (node.Value.Text is null && nodeStyle?.Get("float") is "left" or "right")
                 {
                     // A floated element inside inline content leaves
@@ -4149,6 +4189,21 @@ public static class DocumentLayout
                         if (rdx != 0 || rdy != 0) inlineRelShifts[node.Id] = (rdx, rdy);
                     }
                     openElements.Add(node.Id);
+                    // A positioned inline element is the
+                    // containing block for its positioned
+                    // descendants: while its content is collected
+                    // they register into its own scope, resolved
+                    // against its union box after line layout.
+                    bool cbPushed = false;
+                    PositionedScope? cbSaved = null;
+                    if (nodeStyle?.Get("position") is "relative" or "sticky")
+                    {
+                        cbSaved = currentScope;
+                        var cbScope = new PositionedScope();
+                        inlineCbScopes.Add((node, cbScope, eBorder));
+                        currentScope = cbScope;
+                        cbPushed = true;
+                    }
                     double startW = eMargin.Left + eBorder.Left + ePadding.Left;
                     double endW = ePadding.Right + eBorder.Right + eMargin.Right;
                     if (startW > 0)
@@ -4168,6 +4223,7 @@ public static class DocumentLayout
                         inlineEdges[edgeId] = (node.Id, eMargin.Right, false);
                         NoteFragment(edgeId, 0, -3);
                     }
+                    if (cbPushed) currentScope = cbSaved;
                     openElements.Remove(node.Id);
                     return;
                 }
@@ -4175,6 +4231,12 @@ public static class DocumentLayout
             }
             foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak, InheritableLh(lineHeight, fontSize, face ?? FontFace.Default));
             if (inlineFragments.Count == 0) return (runFloatFragments, 0, [], []);
+            if (positionedInRun.Count > 0 && inlineFragments.All(f => markerIds.Contains(f.Id) || f.Id.StartsWith("gap#", StringComparison.Ordinal)))
+            {
+                foreach (var (pNode, _, pFontSize, pFixed, pTarget) in positionedInRun)
+                    (pTarget ?? scope)?.Items.Add(new(pNode, absX, absY, pFontSize, pFixed));
+                return (runFloatFragments, 0, [], []);
+            }
             // Glue each inline element's edges to the content they belong
             // to: CSS takes line breaks only at text break opportunities,
             // never between an element's start edge (margin/border/
@@ -4585,6 +4647,26 @@ public static class DocumentLayout
                 lineBaselineFinal[line.Index] = line.Baseline + (lineBaselineDy.TryGetValue(line.Index, out var bdy) ? bdy : 0);
                 foreach (var fid in line.Fragments) lineIndexOf[fid] = line.Index;
             }
+            // Register the run's out-of-flow elements now that
+            // their markers have final line positions: the static
+            // position is the marker's placed X on its line and
+            // that line's top -- the point the element would have
+            // occupied in flow.
+            if (positionedInRun.Count > 0)
+            {
+                var lineTopOf = new Dictionary<int, double>();
+                foreach (var l in layout.Lines) lineTopOf[l.Index] = l.Bounds.Y;
+                foreach (var (pNode, markerId, pFontSize, pFixed, pTarget) in positionedInRun)
+                {
+                    double sx = absX, sy = absY;
+                    if (positions.TryGetValue(markerId, out var mRect))
+                    {
+                        sx = Placed(markerId).X;
+                        sy = lineIndexOf.TryGetValue(markerId, out var mLine) && lineTopOf.TryGetValue(mLine, out var mTop) ? mTop : mRect.Y;
+                    }
+                    (pTarget ?? scope)?.Items.Add(new(pNode, sx, sy, pFontSize, pFixed));
+                }
+            }
             var fragments = new List<Fragment>();
             // Inline element fragments paint first (their backgrounds sit
             // under their text), in document order.
@@ -4760,6 +4842,36 @@ public static class DocumentLayout
                 }
             }
             fragments.AddRange(runFloatFragments);
+            // Positioned inline elements that acted as containing
+            // blocks for descendants collected in this run: resolve
+            // their scopes against their union boxes (the padding
+            // box inside the element's reported border box), the
+            // same resolution LayoutBox performs for positioned
+            // block boxes; fixed descendants left in the scope
+            // bubble to the run's own scope, as there.
+            var inlineCbLines = new List<LayoutLine>();
+            foreach (var (cbBox, cbScope, cbBorder) in inlineCbScopes)
+            {
+                if (cbScope.Items.Count == 0) continue;
+                Rect cbRect;
+                var unionFrag = fragments.LastOrDefault(fr => fr.BoxId == cbBox.Id);
+                if (unionFrag is not null) cbRect = unionFrag.BorderBox;
+                else
+                {
+                    // No parts of its own (it held only out-of-flow
+                    // content): a zero-size box at the first
+                    // registration's static position.
+                    var firstReg = cbScope.Items[0];
+                    cbRect = new Rect(firstReg.StaticX, firstReg.StaticY, 0, 0);
+                }
+                var paddingBox = new Rect(cbRect.X + cbBorder.Left, cbRect.Y + cbBorder.Top,
+                    Math.Max(0, cbRect.Width - cbBorder.Left - cbBorder.Right),
+                    Math.Max(0, cbRect.Height - cbBorder.Top - cbBorder.Bottom));
+                var (scopedFragments, scopedLines) = ResolvePositioned(cbScope, paddingBox, initial: false);
+                fragments.AddRange(scopedFragments);
+                inlineCbLines.AddRange(scopedLines);
+                if (scope is not null) { scope.Items.AddRange(cbScope.Items); cbScope.Items.Clear(); }
+            }
             // Line records for the debug/comparison tooling: final placed
             // positions, the interval each line was broken against, and the
             // baseline shifted by any line-height stretch. Word fragments
@@ -4855,6 +4967,7 @@ public static class DocumentLayout
                 double bdy = lineBaselineDy.TryGetValue(line.Index, out var bv) ? bv : 0;
                 return new InlineLine(line.Index, new Rect(line.Bounds.X, line.Bounds.Y + tdy, line.Bounds.Width, line.Bounds.Height), line.Baseline + bdy, line.Fragments);
             }).ToList();
+            runLines.AddRange(inlineCbLines);
             return (fragments, layout.ContentHeight + extraY, runLines, rawLines);
         }
     }
