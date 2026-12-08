@@ -837,6 +837,34 @@ public static class DocumentLayout
                 PaddingBox = f.PaddingBox is { } padBy ? new Rect(padBy.X + dx, padBy.Y + dy, padBy.Width, padBy.Height) : null
             }).ToList();
 
+        /// <summary>UAX #14 characters before which no line break is
+        /// allowed (a working subset: closing punctuation and
+        /// brackets, sentence punctuation, percent, the no-break
+        /// space, the zero width joiner, and combining marks). The
+        /// shaped segment stream would otherwise offer a break at a
+        /// text-node or element boundary that the standard forbids
+        /// -- a link followed by a full stop is the recorded case
+        /// (section 257).</summary>
+        private static bool StartsWithNoBreakBefore(string s)
+        {
+            if (s.Length == 0) return false;
+            char c = s[0];
+            if (c is '.' or ',' or ';' or ':' or '!' or '?' or '%' or ')' or ']' or '}' or '\u00A0' or '\u200D'
+                or '\u3001' or '\u3002' or '\uFF0C' or '\uFF0E' or '\uFF01' or '\uFF1F' or '\uFF1B' or '\uFF1A'
+                or '\uFF09' or '\uFF3D' or '\uFF5D' or '\u3009' or '\u300B' or '\u300D' or '\u300F' or '\u3011' or '\u3015')
+                return true;
+            var cat = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c);
+            return cat is System.Globalization.UnicodeCategory.NonSpacingMark
+                or System.Globalization.UnicodeCategory.SpacingCombiningMark
+                or System.Globalization.UnicodeCategory.EnclosingMark;
+        }
+
+        /// <summary>UAX #14 characters after which no line break is
+        /// allowed: opening brackets and quotes (the OP class).</summary>
+        private static bool IsNoBreakAfterChar(char c) =>
+            c is '(' or '[' or '{' or '\u00AB' or '\u201C' or '\u2018'
+                or '\uFF08' or '\uFF3B' or '\uFF5B' or '\u3008' or '\u300A' or '\u300C' or '\u300E' or '\u3010' or '\u3014';
+
         /// <summary>Splits a word into line-breakable segments: each CJK
         /// character (Han, kana, Hangul, compatibility ideographs, and
         /// astral-plane characters as surrogate pairs) is its own segment;
@@ -1066,7 +1094,7 @@ public static class DocumentLayout
                 // items along the main axis (plus gaps); other containers
                 // take their widest block child or their inline sum.
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
-                double content = 0, inlineSum = 0, inlinePend = 0, floatRun = 0;
+                double content = 0, inlineSum = 0, inlinePend = 0, floatRun = 0, inlineBeside = 0;
                 bool inlineHave = false;
                 int intrinsicChildren = 0;
                 foreach (var child in box.Children)
@@ -1077,7 +1105,7 @@ public static class DocumentLayout
                     // does not count for the gap term below.
                     if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst && string.IsNullOrWhiteSpace(wst)) continue;
                     intrinsicChildren++;
-                    if (child.Value.ForcedBreak) { content = Math.Max(content, Math.Max(inlineSum, floatRun)); inlineSum = 0; floatRun = 0; inlineHave = false; inlinePend = 0; continue; }
+                    if (child.Value.ForcedBreak) { content = Math.Max(content, Math.Max(inlineSum, floatRun + inlineBeside)); inlineSum = 0; floatRun = 0; inlineBeside = 0; inlineHave = false; inlinePend = 0; continue; }
                     // Out-of-flow children contribute nothing to
                     // intrinsic sizing: an absolutely positioned
                     // child is sized by its containing block, not
@@ -1105,7 +1133,7 @@ public static class DocumentLayout
                     }
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
-                        content = Math.Max(content, floatRun); floatRun = 0;
+                        content = Math.Max(content, floatRun + inlineBeside); floatRun = 0; inlineBeside = 0;
                         if (flexRow) inlineSum += MaxContentOuter(child, fontSize);
                         else content = Math.Max(content, MaxContentOuter(child, fontSize));
                     }
@@ -1115,15 +1143,29 @@ public static class DocumentLayout
                         var info = InlineInfo(child, fontSize, FaceOf(style, FontFace.Default));
                         if (info.Content)
                         {
-                            content = Math.Max(content, floatRun); floatRun = 0;
+                            // Inline content that follows a run of
+                            // floats sits BESIDE the floats at the
+                            // max-content width, so its contribution
+                            // adds to the float run instead of
+                            // competing with it; the run (with this
+                            // beside-sum) is flushed by max at the
+                            // next block-level child, forced break,
+                            // or the end of the walk (section 257).
+                            bool firstContent = !inlineHave;
+                            double before = inlineSum;
                             if (inlineHave) inlineSum += inlinePend > 0 ? inlinePend : info.Lead;
                             inlineSum += info.Width; inlineHave = true; inlinePend = info.Trail;
+                            // The first inline chunk after the floats
+                            // also brings its leading space: trimmed at
+                            // a block's own start line, but real width
+                            // between the float and the text.
+                            if (floatRun > 0) inlineBeside += inlineSum - before + (firstContent ? info.Lead : 0);
                         }
                         else if (inlinePend == 0) inlinePend = Math.Max(info.Lead, info.Trail);
                     }
                 }
                 if (flexRow && intrinsicChildren > 1) inlineSum += Gaps(style, context).Column * (intrinsicChildren - 1);
-                content = Math.Max(content, floatRun);
+                content = Math.Max(content, floatRun + inlineBeside);
                 borderWidth = Math.Max(content, inlineSum) + extras;
             }
             // min/max-width clamp the intrinsic result too: a box whose
@@ -2478,6 +2520,11 @@ public static class DocumentLayout
         /// contains them.</summary>
         private bool EstablishesBfc(TreeDocument<BoxData>.Node node)
         {
+            // Flex and grid items establish an independent formatting
+            // context (CSS Flexbox section 9.2; grid items likewise):
+            // floats inside an item are contained by the item and do
+            // not interact with anything outside it (section 257).
+            if (node.Parent is { } parentBox && parentBox.Value.Kind is BoxKind.Flex or BoxKind.Grid) return true;
             var style = StyleOf(node);
             if (style is null) return false;
             if (IsPositionedOutOfFlow(style)) return true;
@@ -3742,6 +3789,16 @@ public static class DocumentLayout
             // carries NoBreakBefore like the words around it
             // (section 230).
             bool pendingNoBreak = false;
+            // Break-boundary state for the fragment stream (section
+            // 257): a fragment's NoBreakBefore must describe the
+            // boundary BEFORE it, so the collector tracks the previous
+            // fragment's nowrap owner (the nearest ancestor-or-self
+            // element whose own white-space is nowrap), whether the
+            // trailing space in force was itself recorded under
+            // nowrap, and the last text character emitted.
+            string? lastFragOwner = null;
+            bool lastSpaceNowrap = false;
+            char? lastTextChar = null;
             int gapSerial = 0;
             (double Advance, string[] Owners)? lastGap = null;
             var hangOwners = new Dictionary<string, string[]>(StringComparer.Ordinal);
@@ -3764,18 +3821,44 @@ public static class DocumentLayout
                     // no element's union).
                     var gapItem = new InlineFragment($"gap#{gapSerial++}", new Size(sp, 0), null, sp, NoBreakBefore: spNoBreak);
                     inlineFragments.Add(gapItem);
+                    lastSpaceNowrap = spNoBreak;
                     gapBefore[gapItem.Id] = (sp, owners);
                     lastGap = null;
                     return;
                 }
                 inlineFragments[^1] = last with { Size = new Size(last.Size.Width + sp, last.Size.Height), TrailingHang = sp };
                 hangOwners[last.Id] = owners;
+                lastSpaceNowrap = spNoBreak;
             }
             void AddItem(InlineFragment fragment)
             {
                 FlushPendingSpace();
                 inlineFragments.Add(fragment);
                 if (lastGap is { } g) { gapBefore[fragment.Id] = g; lastGap = null; }
+            }
+            // Whether the break opportunity before a fragment is
+            // suppressed. firstText is the fragment's first text (null
+            // for a non-text item); owner is the nowrap owner in force
+            // for the fragment's node. A collapsed space carries the
+            // opportunity: it is suppressed only when the space itself
+            // was recorded under nowrap. With no intervening space,
+            // the characters across the boundary decide first (UAX
+            // #14: no break before closing punctuation and friends, no
+            // break after an opening bracket or quote); failing that,
+            // the boundary is suppressed exactly when both sides
+            // belong to the same nowrap element's span -- nowrap
+            // suppresses opportunities INSIDE its span, so the
+            // boundary at the span's own start (after a space outside
+            // it, or after another element's content) stays a real
+            // opportunity (section 257).
+            bool BoundaryNb(string? firstText, string? owner)
+            {
+                if (inlineFragments.Count == 0) return false;
+                if (pendingSpace > 0) return pendingNoBreak;
+                if (inlineFragments[^1].TrailingHang > 0) return lastSpaceNowrap;
+                if (firstText is { Length: > 0 } ft && StartsWithNoBreakBefore(ft)) return true;
+                if (lastTextChar is { } lc && IsNoBreakAfterChar(lc)) return true;
+                return owner is not null && owner == lastFragOwner;
             }
             // Registers a fragment (or one character range of a merged
             // segment) under every inline element currently open, so each
@@ -3836,7 +3919,7 @@ public static class DocumentLayout
                 catch (FormatException) { }
                 return lh;
             }
-            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace, string? inheritedWs, string? inheritedWb, string? inheritedLb, string? inheritedLh)
+            void Collect(TreeDocument<BoxData>.Node node, double inheritedFontSize, string? inheritedColor, FontFace inheritedFace, string? inheritedWs, string? inheritedWb, string? inheritedLb, string? inheritedLh, string? inheritedOwner = null)
             {
                 var nodeStyle = StyleOf(node);
                 var nodeFontSize = FontSize(nodeStyle, inheritedFontSize);
@@ -3849,6 +3932,13 @@ public static class DocumentLayout
                 // but a text node has no style of its own: the value in
                 // force is its parent element's, passed down the walk.
                 var nodeLh = nodeStyle?.Get("line-height") ?? inheritedLh;
+                // The nowrap owner in force for this node: the nearest
+                // ancestor-or-self element whose OWN white-space is
+                // nowrap. An element's own non-nowrap value ends an
+                // inherited span, because its white-space computes to
+                // that value instead (section 257).
+                var ownWs = nodeStyle?.Get("white-space");
+                var nodeOwner = ownWs == "nowrap" ? node.Id : ownWs is null ? inheritedOwner : null;
                 if (node.Value.Text is { } text)
                 {
                     // Whitespace and line-breaking behaviour for this
@@ -4016,17 +4106,23 @@ public static class DocumentLayout
                                     // own pieces.
                                     if (mergedText.EndsWith('\u3000') && nodeWs != "break-spaces")
                                         mHang = measurer.Measure("\u3000", prev.FontSize, prev.Face).Size.Width;
-                                    inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang, NoBreakBefore: inlineFragments[^1].NoBreakBefore || nodeWs is "nowrap");
+                                    inlineFragments[^1] = new(lastSegmentId, new Size(m.Size.Width, mergedH), mergedB, mHang, NoBreakBefore: inlineFragments[^1].NoBreakBefore);
                                     words[lastSegmentId] = (prev.Box, mergedText, prev.FontSize, prev.Color, prev.Face, prev.RunOffset, prev.SourceOffset);
+                                    lastFragOwner = nodeOwner;
+                                    lastTextChar = mergedText[^1];
+                                    lastSpaceNowrap = mHang > 0 && nodeWs is "nowrap";
                                 }
                                 else
                                 {
                                     var id = $"{node.Id}#{segmentIndex++}";
-                                    AddItem(new(id, pieceSize, pieceBaseline, pieceHang, NoBreakBefore: nodeWs is "nowrap"));
+                                    AddItem(new(id, pieceSize, pieceBaseline, pieceHang, NoBreakBefore: BoundaryNb(piece, nodeOwner)));
                                     words[id] = (node, piece, nodeFontSize, nodeColor, nodeFace, nodeBase + segBase + pieceOffset, segBase + pieceOffset);
                                     NoteFragment(id, 0, piece.Length);
                                     lastSegmentId = id;
                                     lastSegmentLh = nodeLh == "normal" ? null : nodeLh;
+                                    lastFragOwner = nodeOwner;
+                                    lastTextChar = piece[^1];
+                                    lastSpaceNowrap = pieceHang > 0 && nodeWs is "nowrap";
                                 }
                                 firstPieceOfNode = false;
                                 pieceOffset += piece.Length;
@@ -4157,7 +4253,10 @@ public static class DocumentLayout
                     // otherwise empty one — takes that height.
                     lastSegmentOpen = false;
                     var strut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
-                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true, NoBreakBefore: nodeWs is "nowrap"));
+                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true, NoBreakBefore: BoundaryNb(null, nodeOwner)));
+                    lastFragOwner = nodeOwner;
+                    lastTextChar = null;
+                    lastSpaceNowrap = false;
                     breakNodes[node.Id] = (node, strut.Baseline, nodeFontSize, nodeFace);
                     return;
                 }
@@ -4308,7 +4407,10 @@ public static class DocumentLayout
                     // Negative margins can make the margin-box advance
                     // negative; line items require a nonnegative footprint.
                     // The stored margin still positions the painted border box.
-                    AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign, NoBreakBefore: nodeWs is "nowrap"));
+                    AddItem(new(node.Id, new Size(Math.Max(0, ibLayout.BorderBox.Width + ibMargin.Left + ibMargin.Right), ibHeight), ibBaseline, 0, false, ibAlign, NoBreakBefore: BoundaryNb(null, nodeOwner)));
+                    lastFragOwner = nodeOwner;
+                    lastTextChar = null;
+                    lastSpaceNowrap = false;
                     inlineBlocks[node.Id] = (ibLayout.Fragments, ibLayout.BorderBox, ibLayout.OffsetX, ibLayout.OffsetY, ibMargin, ibScope, ibScopeStart, ibScope.Items.Count - ibScopeStart);
                     if (node.Value.Control == ControlKind.Hidden) hiddenItems.Add(node.Id);
                     NoteFragment(node.Id);
@@ -4371,16 +4473,20 @@ public static class DocumentLayout
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeL";
-                        AddItem(new(edgeId, new Size(startW, 0), 0, NoBreakBefore: nodeWs is "nowrap"));
+                        AddItem(new(edgeId, new Size(startW, 0), 0, NoBreakBefore: BoundaryNb(null, nodeOwner)));
+                        lastFragOwner = nodeOwner;
+                        lastSpaceNowrap = false;
                         inlineEdges[edgeId] = (node.Id, eMargin.Left, true);
                         NoteFragment(edgeId, 0, -2);
                     }
-                    foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace));
+                    foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace), nodeOwner);
                     if (endW > 0)
                     {
                         lastSegmentOpen = false;
                         var edgeId = node.Id + "#edgeR";
-                        AddItem(new(edgeId, new Size(endW, 0), 0, NoBreakBefore: nodeWs is "nowrap"));
+                        AddItem(new(edgeId, new Size(endW, 0), 0, NoBreakBefore: BoundaryNb(null, nodeOwner)));
+                        lastFragOwner = nodeOwner;
+                        lastSpaceNowrap = false;
                         inlineEdges[edgeId] = (node.Id, eMargin.Right, false);
                         NoteFragment(edgeId, 0, -3);
                     }
@@ -4388,7 +4494,7 @@ public static class DocumentLayout
                     openElements.Remove(node.Id);
                     return;
                 }
-                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace));
+                foreach (var child in node.Children) Collect(child, nodeFontSize, nodeColor, nodeFace, nodeWs, nodeWb, nodeLb, InheritableLh(nodeLh, nodeFontSize, nodeFace), nodeOwner);
             }
             foreach (var node in run) Collect(node, fontSize, color, face ?? FontFace.Default, whiteSpace, wordBreak, lineBreak, InheritableLh(lineHeight, fontSize, face ?? FontFace.Default));
             if (inlineFragments.Count == 0) return (runFloatFragments, 0, [], []);
@@ -4733,6 +4839,27 @@ public static class DocumentLayout
                 {
                     double contentLeft = line.Fragments.Min(id => positions[id].X);
                     double contentRight = line.Fragments.Max(id => positions[id].X + positions[id].Width);
+                    // A trailing space at the line's end hangs past
+                    // the edge: it is not part of the content being
+                    // centred or right-anchored, so the hang run at
+                    // the line's logical end comes off the content
+                    // extent -- off the right for an LTR line, off
+                    // the left for an RTL one, whose logical-last
+                    // item lands at the visual left (section 257).
+                    double hangRun = 0;
+                    for (int li = line.Fragments.Count - 1; li >= 0; li--)
+                    {
+                        var fid = line.Fragments[li];
+                        double fw = positions[fid].Width;
+                        double fh = hangOf.TryGetValue(fid, out var hv) ? hv : 0;
+                        hangRun += fh;
+                        if (fw - fh > 0.001 || fh <= 0) break;
+                    }
+                    if (hangRun > 0)
+                    {
+                        if (baseLevel % 2 == 1) contentLeft += hangRun;
+                        else contentRight -= hangRun;
+                    }
                     // The line's segment: the run width, or the interval the
                     // float context leaves at this line's band (the full
                     // width when no floats intrude). A line's own Bounds are
@@ -4811,7 +4938,13 @@ public static class DocumentLayout
                 var ordered = visualOrders.TryGetValue(line.Index, out var visual) ? visual : line.Fragments;
                 string? firstWord = ordered.FirstOrDefault(id => words.ContainsKey(id));
                 string? lastWord = ordered.LastOrDefault(id => words.ContainsKey(id));
-                bool rtl = bidiResult is not null && firstWord is not null && LevelOf(words[firstWord].RunOffset) % 2 == 1;
+                // The line's direction for hang purposes is the
+                // run's BASE direction (the paragraph direction),
+                // not the level of whichever word sits first
+                // visually: a mixed line that opens with an RTL word
+                // is still an LTR line, and its last word's hang
+                // falls to the right (section 257).
+                bool rtl = baseLevel % 2 == 1;
                 if (rtl) { if (firstWord is not null) hangLeftWords.Add(firstWord); }
                 else if (lastWord is not null) hangRightWords.Add(lastWord);
             }

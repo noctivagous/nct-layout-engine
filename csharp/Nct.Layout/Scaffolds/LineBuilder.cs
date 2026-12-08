@@ -45,6 +45,15 @@ public static class LineBuilder
         {
             var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
             var members=new List<LineItem>();double width=0,ascent=0,descent=0,edgeHeight=0,left=0,trailingRun=0;
+            var memberLefts=new List<double>();
+            // The member count at the last permitted break opportunity
+            // on this line. When a later item cannot fit but its own
+            // break is suppressed (a glued unit straddling the line
+            // end), the line ends at that opportunity instead and the
+            // unit moves to the next line whole: the greedy
+            // add-anyway fallback otherwise overflows the line with
+            // the unit's head while its tail wraps (section 257).
+            int lastBreakAt=-1;
             while(index<items.Count)
             {
                 var f=items[index];var baseline=f.Baseline??f.Size.Height/2;
@@ -64,10 +73,45 @@ public static class LineBuilder
                 // full, as before.
                 bool pureHang=f.Size.Width>0&&f.TrailingHang>=f.Size.Width;
                 double discount=f.TrailingHang+(pureHang?trailingRun:0);
-                if(members.Count>0&&!f.NoBreakBefore&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft)+0.01)break;
-                left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;edgeHeight=nextEdge;members.Add(f);index++;
+                bool canBreak=members.Count>0&&!f.NoBreakBefore;
+                if(members.Count>0&&nextWidth-discount>Math.Max(0,candidateRight-candidateLeft)+0.01)
+                {
+                    if(canBreak)break;
+                    if(lastBreakAt>0)
+                    {
+                        // Backtrack to the last opportunity: the items
+                        // from there on are reprocessed as the next
+                        // line, and the kept prefix's metrics are
+                        // recomputed at finalize below.
+                        int drop=members.Count-lastBreakAt;
+                        members.RemoveRange(lastBreakAt,drop);
+                        memberLefts.RemoveRange(lastBreakAt,drop);
+                        index-=drop;
+                        break;
+                    }
+                    // No opportunity on this line yet: a glued unit
+                    // wider than the line overflows whole, as before.
+                }
+                if(canBreak)lastBreakAt=members.Count;
+                left=candidateLeft;width=nextWidth;ascent=nextAscent;descent=nextDescent;edgeHeight=nextEdge;members.Add(f);memberLefts.Add(candidateLeft);index++;
                 trailingRun=f.TrailingHang+(pureHang?trailingRun:0);
                 if(f.BreakAfter)break;
+            }
+            // Recompute the line metrics from the kept members: after
+            // a backtrack the incremental values still describe the
+            // dropped items. (Without a backtrack this reproduces the
+            // incremental values exactly.)
+            if(memberLefts.Count>0)left=memberLefts[^1];
+            if(members.Count>0)
+            {
+                double w2=0,a2=0,d2=0,e2=0;
+                foreach(var m in members)
+                {
+                    if(m.Align!=LineAlign.Baseline)e2=Math.Max(e2,m.Size.Height);
+                    else{var mb=m.Baseline??m.Size.Height/2;a2=Math.Max(a2,mb);d2=Math.Max(d2,m.Size.Height-mb);}
+                    w2+=m.Size.Width;
+                }
+                width=w2+gap*(members.Count-1);ascent=a2;descent=d2;edgeHeight=e2;
             }
             var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;double lineHeight=Math.Max(ascent+descent,edgeHeight);
             foreach(var f in members){double itemY=f.Align switch{LineAlign.Top=>top,LineAlign.Bottom=>top+lineHeight-f.Size.Height,_=>lineBaseline-(f.Baseline??f.Size.Height/2)};var rect=new Rect(x,itemY,f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
