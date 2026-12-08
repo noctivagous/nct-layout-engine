@@ -749,6 +749,9 @@ public static class Cascade
                 else if (property == "flex")
                     foreach (var (longhand, value) in CssShorthand.ExpandFlex(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "flex-flow")
+                    foreach (var (longhand, value) in CssShorthand.ExpandFlexFlow(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property == "grid-template")
                     foreach (var (longhand, value) in CssShorthand.ExpandGridTemplate(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
@@ -1118,7 +1121,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "flex-flow", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
@@ -1138,6 +1141,7 @@ public static class Cascade
                         "border-top" or "border-right" or "border-bottom" or "border-left" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
                         "font" => CssShorthand.ExpandFont(substituted),
                         "flex" => CssShorthand.ExpandFlex(substituted),
+                        "flex-flow" => CssShorthand.ExpandFlexFlow(substituted),
                         "grid-template" => CssShorthand.ExpandGridTemplate(substituted),
                         "grid-area" => CssShorthand.ExpandGridArea(substituted),
                         "grid-row" or "grid-column" => CssShorthand.ExpandGridLine(shorthand, substituted),
@@ -1155,6 +1159,7 @@ public static class Cascade
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
                     "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
+                    "flex-flow" => new[] { "flex-direction", "flex-wrap" },
                     "grid-template" => new[] { "grid-template-rows", "grid-template-columns", "grid-template-areas" },
                     "grid-area" => new[] { "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end" },
                     "grid-row" => new[] { "grid-row-start", "grid-row-end" },
@@ -1223,7 +1228,7 @@ public static class Cascade
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "flex-flow", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
                 var longhands = shorthand switch
@@ -1233,6 +1238,7 @@ public static class Cascade
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
                     "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
+                    "flex-flow" => new[] { "flex-direction", "flex-wrap" },
                     "grid-template" => new[] { "grid-template-rows", "grid-template-columns", "grid-template-areas" },
                     "grid-area" => new[] { "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end" },
                     "grid-row" => new[] { "grid-row-start", "grid-row-end" },

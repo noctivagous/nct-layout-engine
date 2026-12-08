@@ -598,6 +598,39 @@ public static class CssShorthand
         return [("flex-grow", grow ?? "1"), ("flex-shrink", shrink ?? "1"), ("flex-basis", basis ?? "0%")];
     }
 
+    /// <summary>Expands the flex-flow shorthand into flex-direction
+    /// and flex-wrap: the value is a flex-direction keyword and/or a
+    /// flex-wrap keyword, in either order; a group the value omits
+    /// resets to its initial value (row / nowrap), as a shorthand
+    /// resets every longhand it owns. A token from neither group,
+    /// or two tokens from one group, expands to nothing: the
+    /// declaration is invalid and sets no longhand. (Group B
+    /// correction block, section 251: USWDS's how-button list and
+    /// card group switch direction through flex-flow alone, and
+    /// the shorthand reached no expansion at all, so the switch
+    /// never happened and the rows stacked.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandFlexFlow(string source)
+    {
+        var tokens = Tokenize(source);
+        if (tokens.Count is < 1 or > 2) return [];
+        string? direction = null, wrap = null;
+        foreach (var token in tokens)
+        {
+            if (token is "row" or "row-reverse" or "column" or "column-reverse")
+            {
+                if (direction is not null) return [];
+                direction = token;
+            }
+            else if (token is "nowrap" or "wrap" or "wrap-reverse")
+            {
+                if (wrap is not null) return [];
+                wrap = token;
+            }
+            else return [];
+        }
+        return [("flex-direction", direction ?? "row"), ("flex-wrap", wrap ?? "nowrap")];
+    }
+
     /// <summary>Expands the grid-template shorthand into
     /// grid-template-rows, grid-template-columns and
     /// grid-template-areas: the value is a row track list --

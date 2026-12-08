@@ -82,7 +82,35 @@ public sealed class BrowserSelector
         bool Start(char c)=>c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_' or '-';
         bool Continue(char c)=>Start(c)||c is >= '0' and <= '9';
         void Skip(){while(i<source.Length&&Space(source[i]))i++;}
-        string Ident(){int start=i;if(i>=source.Length||!Start(source[i]))throw new FormatException($"Expected identifier at {i}.");i++;while(i<source.Length&&Continue(source[i]))i++;return source[start..i];}
+        // An identifier: the plain run of identifier characters, or
+        // the same with CSS escapes honoured anywhere in it (an
+        // escape may also be the first character). Escapes are the
+        // only way to write class names like USWDS's
+        // "desktop:grid-col-3" (.desktop\:grid-col-3) -- before this,
+        // Ident() stopped at the backslash, the compound loop fell
+        // out, and the whole selector failed to describe the element
+        // (Group B correction block, section 252).
+        string Ident()
+        {
+            if(i>=source.Length||!(Start(source[i])||source[i]=='\\'))
+                throw new FormatException($"Expected identifier at {i}.");
+            if(source.IndexOf('\\',i)<0)
+            {
+                int start=i;i++;
+                while(i<source.Length&&Continue(source[i]))i++;
+                return source[start..i];
+            }
+            var sb=new System.Text.StringBuilder();
+            if(source[i]=='\\')sb.Append(ReadEscape());
+            else sb.Append(source[i++]);
+            while(i<source.Length)
+            {
+                if(source[i]=='\\'){sb.Append(ReadEscape());continue;}
+                if(!Continue(source[i]))break;
+                sb.Append(source[i++]);
+            }
+            return sb.ToString();
+        }
         // One CSS escape at source[i]=='\\': a hex escape (1-6 digits,
         // one optional trailing whitespace) yields that code point;
         // any other escaped character stands for itself.
@@ -150,7 +178,7 @@ public sealed class BrowserSelector
         {
             var tests=new List<Simple>();
             if(source[i]=='*'){tests.Add(new('*',"*"));i++;}
-            else if(Start(source[i])){tests.Add(new('t',Ident()));types++;}
+            else if(Start(source[i])||source[i]=='\\'){tests.Add(new('t',Ident()));types++;}
             while(i<source.Length)
             {
                 char c=source[i];
