@@ -13,7 +13,14 @@ namespace Nct.Layout;
 /// tallest edge-aligned item.</summary>
 public enum LineAlign { Baseline, Top, Bottom }
 
-public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline, bool NoBreakBefore = false);
+/// <summary>Which floats a forced break clears for the line that
+/// follows it (the CSS clear property on a line-break element):
+/// the following line starts below the cleared floats' bottoms
+/// and is broken against the interval found there, not the
+/// float-narrowed interval of the line the break ended.</summary>
+public enum LineClearSide { None, Left, Right, Both }
+
+public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline, bool NoBreakBefore = false, LineClearSide ClearAfter = LineClearSide.None);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
 public sealed record LineBuildResult(IReadOnlyDictionary<string, Rect> Boxes, IReadOnlyList<BuiltLine> Lines, Scaffold Guidelines, double ContentHeight);
@@ -24,7 +31,7 @@ public static class LineBuilder
     // The query returns the first band at or below top fitting requiredWidth, or the
     // last available band for an oversized item. A zero requiredWidth asks for the
     // available interval at precisely top. Coordinates are in the bounds space.
-    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0, double firstLineIndent=0)
+    public static LineBuildResult Layout(Rect bounds, IReadOnlyList<LineItem> items, Func<double,double,double,LineSpace> space, double gap=0, double lineGap=0, double firstLineIndent=0, Func<int,bool,double>? lineIndent=null, bool indentFromRight=false, Func<double,LineClearSide,double>? clearance=null)
     {
         ArgumentNullException.ThrowIfNull(items); ArgumentNullException.ThrowIfNull(space);
         if (!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0) throw new ArgumentException($"Invalid line bounds or spacing. bounds=({bounds.X},{bounds.Y},{bounds.Width}x{bounds.Height}) gap={gap} lineGap={lineGap} items={items.Count}");
@@ -41,8 +48,24 @@ public static class LineBuilder
             return result;
         }
         var output=new Dictionary<string,Rect>(StringComparer.Ordinal);var lines=new List<BuiltLine>();var scaffold=new Scaffold("LineBuilder");var registry=new ElementRegistry();double top=bounds.Y;int index=0;
+        bool prevLineBreak=false;LineClearSide pendingClear=LineClearSide.None;
         while(index<items.Count)
         {
+            if(pendingClear!=LineClearSide.None&&clearance is not null)
+            {
+                // A clearing forced break ended the previous line:
+                // this line starts below the cleared floats, and its
+                // space is queried there, so it re-breaks at the
+                // cleared width instead of the float-narrowed one.
+                top=Math.Max(top,clearance(top,pendingClear));
+                pendingClear=LineClearSide.None;
+            }
+            // The indent at this line's inline-start edge: the
+            // caller's per-line rule when given (its arguments are
+            // the line index and whether the line starts a segment --
+            // the first line, or one after a forced break), else the
+            // plain first-line indent.
+            double lineIndentValue=lineIndent?.Invoke(lines.Count,lines.Count==0||prevLineBreak)??(lines.Count==0?firstLineIndent:0);
             var first=items[index];var band=Query(top,first.Size.Height,first.Size.Width-first.TrailingHang);top=band.Top;
             var members=new List<LineItem>();double width=0,ascent=0,descent=0,edgeHeight=0,left=0,trailingRun=0;
             var memberLefts=new List<double>();
@@ -62,7 +85,7 @@ public static class LineBuilder
                 // to at least their own height.
                 bool edge=f.Align!=LineAlign.Baseline;
                 var nextAscent=edge?ascent:Math.Max(ascent,baseline);var nextDescent=edge?descent:Math.Max(descent,f.Size.Height-baseline);var nextEdge=edge?Math.Max(edgeHeight,f.Size.Height):edgeHeight;
-                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);if(lines.Count==0)candidateLeft+=firstLineIndent;
+                var available=Query(top,Math.Max(nextAscent+nextDescent,nextEdge),0);var candidateLeft=Math.Max(bounds.X,available.Left);var candidateRight=Math.Min(bounds.X+bounds.Width,available.Right);if(lineIndentValue!=0){if(indentFromRight)candidateRight-=lineIndentValue;else candidateLeft+=lineIndentValue;}
                 var nextWidth=width+(members.Count>0?gap:0)+f.Size.Width;
                 // The discount is the hang at the candidate's trailing
                 // edge: the candidate's own hang, extended by the run of
@@ -117,6 +140,8 @@ public static class LineBuilder
             foreach(var f in members){double itemY=f.Align switch{LineAlign.Top=>top,LineAlign.Bottom=>top+lineHeight-f.Size.Height,_=>lineBaseline-(f.Baseline??f.Size.Height/2)};var rect=new Rect(x,itemY,f.Size.Width,f.Size.Height);output.Add(f.Id,rect);registry.RegisterBox(f.Id,rect,baselineOffset:f.Baseline);x+=f.Size.Width+gap;}
             lines.Add(new(lineIndex,new Rect(left,top,width,lineHeight),lineBaseline,members.Select(f=>f.Id).ToArray()));
             scaffold.AddVertical($"line{lineIndex}.left",new(GuidelineUnit.Points,left-bounds.X)).AddVertical($"line{lineIndex}.right",new(GuidelineUnit.Points,left+width-bounds.X)).AddHorizontal($"line{lineIndex}.top",new(GuidelineUnit.Points,top-bounds.Y)).AddHorizontal($"line{lineIndex}.bottom",new(GuidelineUnit.Points,top+lineHeight-bounds.Y)).AddHorizontal($"line{lineIndex}.baseline",new(GuidelineUnit.Points,lineBaseline-bounds.Y));
+            prevLineBreak=members.Count>0&&members[^1].BreakAfter;
+            if(prevLineBreak&&members[^1].ClearAfter!=LineClearSide.None)pendingClear=members[^1].ClearAfter;
             top+=lineHeight+lineGap;
         }
         registry.EmitInto(scaffold,new Point(bounds.X,bounds.Y));return new(output,lines,scaffold,lines.Count==0?0:top-bounds.Y-lineGap);

@@ -948,6 +948,39 @@ public static class DocumentLayout
         private static bool IsWhitespaceOnlyRun(List<TreeDocument<BoxData>.Node> run) =>
             run.Count > 0 && run.All(n => n.Value.Text is { } t && string.IsNullOrWhiteSpace(t));
 
+        /// <summary>Collect the ids of the forced-break elements
+        /// anywhere inside a run's nodes (a break may be nested in
+        /// an inline element), for the block loop's trailing-break
+        /// continuation test.</summary>
+        private static void CollectBreakIds(TreeDocument<BoxData>.Node node, HashSet<string> into)
+        {
+            if (node.Value.ForcedBreak) into.Add(node.Id);
+            foreach (var child in node.Children) CollectBreakIds(child, into);
+        }
+
+        /// <summary>Whether a laid-out run's last line ends at a
+        /// forced break: the break item is the last real fragment
+        /// of the last raw line. Zero-width scaffolding fragments
+        /// (gaps, position markers, inline edges) may trail it;
+        /// any real content after it means the break was not
+        /// line-final.</summary>
+        private static bool RunEndsWithBreak(List<TreeDocument<BoxData>.Node> run, IReadOnlyList<InlineLine> rawLines)
+        {
+            if (rawLines.Count == 0) return false;
+            var breakIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var n in run) CollectBreakIds(n, breakIds);
+            if (breakIds.Count == 0) return false;
+            var lastFrags = rawLines[^1].Fragments;
+            for (int fi = lastFrags.Count - 1; fi >= 0; fi--)
+            {
+                var fid = lastFrags[fi];
+                if (breakIds.Contains(fid)) return true;
+                if (fid.StartsWith("gap#", StringComparison.Ordinal) || fid.EndsWith("#pos", StringComparison.Ordinal) || fid.EndsWith("#edgeL", StringComparison.Ordinal) || fid.EndsWith("#edgeR", StringComparison.Ordinal)) continue;
+                return false;
+            }
+            return false;
+        }
+
         private static ClearSide ClearOf(ComputedStyle? style) => style?.Get("clear") switch
         {
             "left" => ClearSide.Left,
@@ -2286,7 +2319,7 @@ public static class DocumentLayout
                 double em = fontSize;
                 var markerFace = FaceOf(style, FontFace.Default);
                 bool rtl = DirectionOf(box, style) == "rtl";
-                double indent = TextIndentOf(style, fontSize, contentWidth);
+                double indent = TextIndentOf(style, fontSize, contentWidth).IndentFor(0, true);
                 if (box.Value.MarkerGlyph is not ListMarkerGlyph.None)
                 {
                     double side = 0.3 * em;
@@ -2600,16 +2633,26 @@ public static class DocumentLayout
             // intervening block-level or floated child.
             double? lastRunEndX = null;
             double lastRunLineTop = 0;
+            // Cross-run text-indent state (section 259): the
+            // absolute line index the next run starts at, and
+            // whether the previous run ended at a forced break --
+            // a run that follows a break opens a new segment, so
+            // the block's indent rule (each-line, hanging) still
+            // applies to its first line even though the break sits
+            // in an earlier run of the same block.
+            int blockLineBase = 0;
+            bool prevRunBroke = false;
             double? prevBottomMargin = null;
             bool placedAny = false;
-            double firstLineIndentPx = TextIndentOf(StyleOf(box), fontSize, contentWidth);
+            var indentSpec = TextIndentOf(StyleOf(box), fontSize, contentWidth);
             // An inside list marker leads its first line: the
             // line's content shifts by the marker box's width (the
             // marker fragment itself is emitted by LayoutBoxCore
             // at the content edge). Leads backlog block B item 2.
+            double markerFirstLineExtra = 0;
             if (box.Value.MarkerInside && (box.Value.MarkerText is not null || box.Value.MarkerGlyph is not ListMarkerGlyph.None))
-                firstLineIndentPx += MarkerBoxWidth(box.Value, fontSize, FaceOf(StyleOf(box), face ?? FontFace.Default));
-            bool indentPending = firstLineIndentPx != 0;
+                markerFirstLineExtra = MarkerBoxWidth(box.Value, fontSize, FaceOf(StyleOf(box), face ?? FontFace.Default));
+            bool indentPending = indentSpec.Length != 0 || markerFirstLineExtra != 0;
             // When this box collapses through at the top, the leading
             // margin chain was already applied where this box itself
             // was placed: leading children add nothing inside until
@@ -2683,6 +2726,7 @@ public static class DocumentLayout
                     && child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
                     lastRunEndX = null;
+                    prevRunBroke = false;
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
                     var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
                     // A float's margin box can go negative when the
@@ -2711,6 +2755,7 @@ public static class DocumentLayout
                 if (child.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock))
                 {
                     lastRunEndX = null;
+                    prevRunBroke = false;
                     // Any non-inline kind is stacked as a block-level box; this also
                     // covers table-internal kinds appearing outside a table, and
                     // guarantees the loop always consumes the child.
@@ -2923,7 +2968,9 @@ public static class DocumentLayout
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
                 topChainSpent = true;
                 chainHead = false;
-                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, firstLineIndent: indentPending ? firstLineIndentPx : 0);
+                bool passIndentSpec = indentPending || prevRunBroke;
+                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, indentSpec: passIndentSpec ? indentSpec : TextIndentSpec.None, firstLineExtra: indentPending ? markerFirstLineExtra : 0, lineIndexBase: blockLineBase);
+                bool runTrailingBreak = false;
                 fragments.AddRange(runFragments);
                 lines.AddRange(runLines.Select(l => l with { BlockSourceNodeId = box.Value.SourceNodeId }));
                 if (runLines.Count > 0)
@@ -2938,12 +2985,66 @@ public static class DocumentLayout
                     // record's own Y is its first fragment's
                     // top, which sits a half-leading below the
                     // line's top edge -- the edge the static
-                    // position continues from).
+                    // position continues from). The raw line
+                    // record for the same line carries the true
+                    // line-box top with the run's per-line shifts
+                    // (strut growth, clearance) already applied;
+                    // the height sum understates it whenever an
+                    // earlier line grew past its fragments (a
+                    // 10px line in a 20px strut), so the raw
+                    // record wins when present (section 259).
                     double lineTop = runY;
                     for (int li = 0; li < runLines.Count - 1; li++) lineTop += runLines[li].Bounds.Height;
+                    foreach (var raw in rawLines)
+                        if (raw.Index == lastLine.Index) { lineTop = raw.Bounds.Y; break; }
                     lastRunLineTop = lineTop;
+                    // A run whose last line ends at a forced break
+                    // leaves the continuation at the START of the
+                    // line that follows the break, not at the end
+                    // of the broken line: a positioned sibling
+                    // after a <br> -- clearing or not -- statically
+                    // sits at the following line's inline-start
+                    // edge, at that line's top (the run's height
+                    // already extends to it, clearance included:
+                    // the S9-6 trailing-break extension). This is
+                    // the block-loop face of the registrations
+                    // remainder: the run-marker face is the
+                    // lineTopOf repair in LayoutRun. (Section 259.)
+                    runTrailingBreak = RunEndsWithBreak(run, rawLines);
+                    if (runTrailingBreak)
+                    {
+                        double nextIndent = indentSpec.IndentFor(blockLineBase + rawLines.Count, true);
+                        lastRunEndX = DirectionOf(box, StyleOf(box)) == "rtl"
+                            ? contentX + contentWidth - nextIndent
+                            : contentX + nextIndent;
+                        lastRunLineTop = runY + runHeight;
+                    }
                 }
-                else lastRunEndX = null;
+                // A run that produced no lines and no height was
+                // pure collapsible content (a space between two
+                // positioned siblings): it leaves no trace, and
+                // the continuation point of the run before it
+                // stays in force for the next positioned sibling
+                // (section 259). A run that consumed height or
+                // produced fragments (a float) does reset it. A
+                // wordless run can still end at a break (a lone
+                // <br> is its own run): the same following-line
+                // continuation applies.
+                else
+                {
+                    if (runHeight > 0 || runFragments.Count > 0) lastRunEndX = null;
+                    runTrailingBreak = RunEndsWithBreak(run, rawLines);
+                    if (runTrailingBreak)
+                    {
+                        double nextIndent = indentSpec.IndentFor(blockLineBase + rawLines.Count, true);
+                        lastRunEndX = DirectionOf(box, StyleOf(box)) == "rtl"
+                            ? contentX + contentWidth - nextIndent
+                            : contentX + nextIndent;
+                        lastRunLineTop = runY + runHeight;
+                    }
+                }
+                prevRunBroke = runTrailingBreak;
+                blockLineBase += rawLines.Count;
                 if (rawLines.Count > 0) lastBaseline = rawLines[^1].Baseline;
                 if (firstBaseline is null && rawLines.Count > 0) firstBaseline = rawLines[0].Baseline;
                 cursor = runY + runHeight;
@@ -3063,7 +3164,7 @@ public static class DocumentLayout
                 // placement loop, so the measure runs against a
                 // throwaway scope (its positioned descendants
                 // register only in the kept layout).
-                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, contentWidth)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); marginAutos[id] = default; continue; }
+                if (node is null) { flexItems.Add(new(id, column ? LayoutRun(run!, contentWidth, fontSize, scope: new PositionedScope(), color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, indentSpec: TextIndentOf(style, fontSize, contentWidth)).Height : run!.Sum(r => InlineMaxWidth(r, fontSize, FaceOf(style, FontFace.Default))))); margins[id] = new(0, 0, 0, 0); marginAutos[id] = default; continue; }
                 var itemStyle = StyleOf(node);
                 var itemFont = FontSize(itemStyle, fontSize);
                 var itemContext = Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), contentWidth, contentWidth, 0);
@@ -3177,7 +3278,7 @@ public static class DocumentLayout
                     if (entry.Run is not null)
                     {
                         int scopeStart = scope.Items.Count;
-                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, contentWidth));
+                        var (runFragments, runHeight, runLines, rawLines) = LayoutRun(entry.Run, column ? contentWidth : placement.MainSize, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, indentSpec: TextIndentOf(style, fontSize, contentWidth));
                         var runBorder = new Rect(0, 0, column ? contentWidth : placement.MainSize, column ? runHeight : runHeight);
                         // The raw lines include wordless ones (a line
                         // holding only an inline-block or a control);
@@ -3610,7 +3711,7 @@ public static class DocumentLayout
                 int scopeStart = scope.Items.Count;
                 if (e.Run is not null)
                 {
-                    var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, cellW));
+                    var (runFragments, runHeight, _, _) = LayoutRun(e.Run, cellW, fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, indentSpec: TextIndentOf(style, fontSize, cellW));
                     natural[index] = (null, runHeight, runFragments, default, scopeStart, scope.Items.Count - scopeStart);
                 }
                 else
@@ -3722,7 +3823,7 @@ public static class DocumentLayout
                 if (entry.Run is not null)
                 {
                     int runScopeStart = scope.Items.Count;
-                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, firstLineIndent: TextIndentOf(style, fontSize, trackWidths[col]));
+                    var (runFragments, runHeight, _, _) = LayoutRun(entry.Run, trackWidths[col], fontSize, scope: scope, color: style?.Get("color"), face: FaceOf(style, FontFace.Default), direction: DirectionOf(box, style), whiteSpace: style?.Get("white-space"), wordBreak: style?.Get("word-break"), lineBreak: style?.Get("line-break"), cbHeight: definiteContentHeight, indentSpec: TextIndentOf(style, fontSize, trackWidths[col]));
                     laid.Add((index, new Rect(0, 0, trackWidths[col], runHeight), runFragments, 0, 0, 0, 0, runScopeStart, scope.Items.Count - runScopeStart));
                     rowHeights[row] = Math.Max(rowHeights[row], runHeight);
                 }
@@ -3753,19 +3854,58 @@ public static class DocumentLayout
 
         // ----- inline runs -----
 
-        /// <summary>The used text-indent of a block container: a length,
-        /// or a percentage resolved against the basis the caller passes
-        /// (its content width -- the containing block's width whenever
-        /// the block fills its container, the common case). The hanging
-        /// and each-line keywords are not supported; an unparseable
-        /// value is no indent. (Simple-first geometry stage, step 9
-        /// residue S9-4.)</summary>
-        private double TextIndentOf(ComputedStyle? style, double fontSize, double percentBasis)
+        /// <summary>A parsed text-indent: the length (percentages
+        /// already resolved against the basis the caller passed) and
+        /// the hanging / each-line keywords. The first-line set --
+        /// the block's first line, plus lines after a forced break
+        /// when each-line is set -- takes the indent; hanging inverts
+        /// the set, so every other line takes it instead.
+        /// (Simple-first geometry stage, step 9 residue S9-4,
+        /// completed at section 259.)</summary>
+        private readonly record struct TextIndentSpec(double Length, bool Hanging, bool EachLine)
+        {
+            public static readonly TextIndentSpec None = new(0, false, false);
+
+            /// <summary>The indent for one line: segmentStart says
+            /// the line opens a segment (it is the first line, or it
+            /// follows a forced break).</summary>
+            public double IndentFor(int lineIndex, bool segmentStart)
+            {
+                if (Length == 0) return 0;
+                bool inSet = segmentStart && (EachLine || lineIndex == 0);
+                return (Hanging ? !inSet : inSet) ? Length : 0;
+            }
+        }
+
+        /// <summary>The used text-indent of a block container: a
+        /// length, or a percentage resolved against the basis the
+        /// caller passes (its content width at the block-container
+        /// site -- Chrome 158 resolves the percentage against the
+        /// block's own content width too, fixture-verified at
+        /// section 259 against a narrower block in a wider
+        /// container), with the hanging and each-line keywords
+        /// split off before the length is parsed (they may precede
+        /// or follow it). An unparseable length is no indent.
+        /// (Simple-first geometry stage, step 9 residue S9-4.)</summary>
+        private TextIndentSpec TextIndentOf(ComputedStyle? style, double fontSize, double percentBasis)
         {
             var raw = style?.Get("text-indent");
-            if (string.IsNullOrWhiteSpace(raw)) return 0;
-            try { return CssCalc.Parse(raw.Trim()).ResolveLength(new CssLengthContext(fontSize, RootFontSize, percentBasis, viewportWidth, viewportHeight)) ?? 0; }
-            catch (FormatException) { return 0; }
+            if (string.IsNullOrWhiteSpace(raw)) return TextIndentSpec.None;
+            bool hanging = false, eachLine = false;
+            var rest = new List<string>();
+            foreach (var token in raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (token.Equals("hanging", StringComparison.OrdinalIgnoreCase)) hanging = true;
+                else if (token.Equals("each-line", StringComparison.OrdinalIgnoreCase)) eachLine = true;
+                else rest.Add(token);
+            }
+            double length = 0;
+            if (rest.Count > 0)
+            {
+                try { length = CssCalc.Parse(string.Join(" ", rest)).ResolveLength(new CssLengthContext(fontSize, RootFontSize, percentBasis, viewportWidth, viewportHeight)) ?? 0; }
+                catch (FormatException) { return TextIndentSpec.None; }
+            }
+            return new TextIndentSpec(length, hanging, eachLine);
         }
 
         /// <summary>The width of a list marker's box (leads backlog
@@ -3778,9 +3918,21 @@ public static class DocumentLayout
                 ? 0.9 * fontSize + 6.5
                 : measurer.Measure(data.MarkerText ?? "", fontSize, face).Size.Width + measurer.Measure(" ", fontSize, face).Size.Width;
 
-        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null, double firstLineIndent = 0)
+        private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null, TextIndentSpec indentSpec = default, double firstLineExtra = 0, int lineIndexBase = 0)
         {
             var inlineFragments = new List<InlineFragment>();
+            // The run's text-indent as a per-line indent at the
+            // inline-start edge (the spec's first-line set, inverted
+            // under hanging), with an inside list marker's extra
+            // shift riding the first line on top of it. The line
+            // index is the line's absolute index within its block:
+            // a run that follows a forced break in an earlier run
+            // of the same block starts at that base, so the rule
+            // sees the true first line and the true segment starts.
+            // The breakers and the align pass below share this one
+            // rule (section 259).
+            double LineIndent(int lineIndex, bool segmentStart) =>
+                indentSpec.IndentFor(lineIndex + lineIndexBase, segmentStart) + (lineIndex == 0 && lineIndexBase == 0 ? firstLineExtra : 0);
             var words = new Dictionary<string, (TreeDocument<BoxData>.Node Box, string Text, double FontSize, string? Color, FontFace Face, int RunOffset, int SourceOffset)>(StringComparer.Ordinal);
             // The run's full text in document order (what bidi resolution
             // sees) and the segment a following text node could continue:
@@ -4319,7 +4471,7 @@ public static class DocumentLayout
                     // otherwise empty one — takes that height.
                     lastSegmentOpen = false;
                     var strut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
-                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true, NoBreakBefore: BoundaryNb(null, nodeOwner)));
+                    AddItem(new(node.Id, new Size(0, strut.Height), strut.Baseline, 0, true, NoBreakBefore: BoundaryNb(null, nodeOwner), ClearAfter: ClearOf(StyleOf(node))));
                     lastFragOwner = nodeOwner;
                     lastTextChar = null;
                     lastSpaceNowrap = false;
@@ -4386,8 +4538,8 @@ public static class DocumentLayout
                     {
                         var probeBounds = new Rect(absX, absY, width, 0);
                         var probe = floats is not null
-                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
-                            : InlineFormatting.Layout(probeBounds, inlineFragments, firstLineIndent: firstLineIndent);
+                            ? InlineFormatting.LayoutAroundFloats(probeBounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl")
+                            : InlineFormatting.Layout(probeBounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl");
                         if (probe.Lines.Count > 0)
                         {
                             var probeLastLine = probe.Lines[^1];
@@ -4725,8 +4877,8 @@ public static class DocumentLayout
             if (lineClamp is { } clampCount && clampCount >= 1)
             {
                 var firstLayout = floats is not null
-                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
-                    : InlineFormatting.Layout(bounds, inlineFragments, firstLineIndent: firstLineIndent);
+                    ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl")
+                    : InlineFormatting.Layout(bounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl");
                 if (firstLayout.Lines.Count > clampCount) ApplyLineClamp(firstLayout, clampCount);
             }
             // Bidirectional resolution for the whole run: the document
@@ -4745,6 +4897,7 @@ public static class DocumentLayout
             byte baseLevel = bidiResult?.IsRightToLeft == true ? (byte)1 : (byte)0;
             byte LevelOf(int runOffset) => bidiResult is { } r && runOffset >= 0 && runOffset < r.Levels.Length ? r.Levels[runOffset] : baseLevel;
             var hangOf = inlineFragments.ToDictionary(f => f.Id, f => f.TrailingHang, StringComparer.Ordinal);
+            var breakAfterOf = inlineFragments.ToDictionary(f => f.Id, f => f.BreakAfter, StringComparer.Ordinal);
             // Per-word glyph offset inside its advance box, decided by the
             // visual placement below (an RTL word's trailing space lands
             // on its left; a space whose level differs from its word's can
@@ -4752,8 +4905,8 @@ public static class DocumentLayout
             var glyphOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
             double GlyphOffsetOf(string id) => glyphOffsets.TryGetValue(id, out var go) ? go : 0;
             var layout = floats is not null
-                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, firstLineIndent: firstLineIndent)
-                : InlineFormatting.Layout(bounds, inlineFragments, firstLineIndent: firstLineIndent);
+                ? InlineFormatting.LayoutAroundFloats(bounds, inlineFragments, floats, lineIndent: LineIndent, indentFromRight: direction == "rtl" || bidiResult?.IsRightToLeft == true)
+                : InlineFormatting.Layout(bounds, inlineFragments, lineIndent: LineIndent, indentFromRight: direction == "rtl" || bidiResult?.IsRightToLeft == true);
             var positions = new Dictionary<string, Rect>(StringComparer.Ordinal);
             foreach (var (id, rect) in layout.Fragments) positions[id] = rect;
             // Visual ordering (UAX #9 L2): re-place each line's items left
@@ -4856,6 +5009,29 @@ public static class DocumentLayout
             // this line's ascent growth. (Fragment shifts below are
             // align-aware: a top-aligned item rides the line's top and
             // does not move when the baseline sinks.)
+            bool indentFromRightNow = direction == "rtl" || bidiResult?.IsRightToLeft == true;
+            // Whether a line opens a segment for the text-indent
+            // rule: the first line, or a line whose predecessor
+            // ended at a forced break (the break item is the last
+            // non-marker fragment of its line; an inline edge glued
+            // after it does not count, and a word after it means
+            // the break was not line-final).
+            bool SegmentStart(int lineIndex)
+            {
+                if (lineIndex == 0) return true;
+                InlineLine? prev = null;
+                foreach (var l in layout.Lines) if (l.Index == lineIndex - 1) { prev = l; break; }
+                if (prev is null) return false;
+                bool sawBreak = false;
+                for (int fi = prev.Fragments.Count - 1; fi >= 0; fi--)
+                {
+                    var fid = prev.Fragments[fi];
+                    if (words.ContainsKey(fid)) break;
+                    if (markerIds.Contains(fid)) continue;
+                    if (breakAfterOf.TryGetValue(fid, out var ba) && ba) sawBreak = true;
+                }
+                return sawBreak;
+            }
             var lineTopDy = new Dictionary<int, double>();
             var lineBaselineDy = new Dictionary<int, double>();
             double extraY = 0;
@@ -4936,7 +5112,17 @@ public static class DocumentLayout
                         var interval = floats.LineIntervalAt(line.Bounds.Y, line.Bounds.Height);
                         segLeft = Math.Max(absX, interval.Left); segRight = Math.Min(absX + width, interval.Right);
                     }
-                    if (line.Index == 0) segLeft += firstLineIndent;
+                    // The line's text-indent narrows its segment
+                    // at the inline-start edge (the left for LTR,
+                    // the right for an RTL paragraph), for every
+                    // line the indent rule covers -- not just the
+                    // first (section 259).
+                    double segIndent = LineIndent(line.Index, SegmentStart(line.Index));
+                    if (segIndent != 0)
+                    {
+                        if (indentFromRightNow) segRight -= segIndent;
+                        else segLeft += segIndent;
+                    }
                     dx = align == "center" ? (segLeft + segRight - contentLeft - contentRight) / 2 : segRight - contentRight;
                 }
                 foreach (var id in line.Fragments)
@@ -5036,14 +5222,62 @@ public static class DocumentLayout
             // occupied in flow.
             if (positionedInRun.Count > 0)
             {
+                // A registration's static top is its line's top AS
+                // FINALLY PLACED: the raw line bounds predate the
+                // per-line shifts (strut growth, clearance), which
+                // lineTopDy carries -- reading the raw top put a
+                // registration a full growth or clearance behind
+                // its line (section 259).
                 var lineTopOf = new Dictionary<int, double>();
-                foreach (var l in layout.Lines) lineTopOf[l.Index] = l.Bounds.Y;
+                foreach (var l in layout.Lines) lineTopOf[l.Index] = l.Bounds.Y + (lineTopDy.TryGetValue(l.Index, out var ldy) ? ldy : 0);
                 foreach (var (pNode, markerId, pFontSize, pFixed, pTarget) in positionedInRun)
                 {
                     double sx = absX, sy = absY;
                     if (positions.TryGetValue(markerId, out var mRect))
                     {
                         sx = Placed(markerId).X;
+                        // A trailing collapsible space before the
+                        // marker is trimmed from the static X when
+                        // nothing in flow follows the marker on its
+                        // line: the space hangs at the line's end
+                        // and the box continues from the trimmed
+                        // point (the space's advance otherwise
+                        // survives into the registration, section
+                        // 259). When content follows, the space is
+                        // interior and stays. LTR paragraphs only:
+                        // an RTL line's trailing space hangs at the
+                        // visual left, where the marker's X is not
+                        // downstream of it.
+                        if (!indentFromRightNow && lineIndexOf.TryGetValue(markerId, out var mkLine))
+                        {
+                            InlineLine? mkLayoutLine = null;
+                            foreach (var l in layout.Lines) if (l.Index == mkLine) { mkLayoutLine = l; break; }
+                            if (mkLayoutLine is not null)
+                            {
+                                var frags = mkLayoutLine.Fragments;
+                                int mi = -1;
+                                for (int fi = 0; fi < frags.Count; fi++) if (frags[fi] == markerId) { mi = fi; break; }
+                                bool trailing = mi >= 0;
+                                for (int fi = mi + 1; trailing && fi < frags.Count; fi++)
+                                    if (!markerIds.Contains(frags[fi])) trailing = false;
+                                if (trailing)
+                                {
+                                    double trim = 0;
+                                    for (int fi = mi - 1; fi >= 0; fi--)
+                                    {
+                                        var fid = frags[fi];
+                                        if (markerIds.Contains(fid)) continue;
+                                        double fw = positions.TryGetValue(fid, out var fr) ? fr.Width : 0;
+                                        double fh = hangOf.TryGetValue(fid, out var hv) ? hv : 0;
+                                        if (fw <= 0) break;
+                                        if (fh >= fw - 0.001) { trim += fw; continue; }
+                                        trim += fh;
+                                        break;
+                                    }
+                                    sx -= trim;
+                                }
+                            }
+                        }
                         sy = lineIndexOf.TryGetValue(markerId, out var mLine) && lineTopOf.TryGetValue(mLine, out var mTop) ? mTop : mRect.Y;
                     }
                     (pTarget ?? scope)?.Items.Add(new(pNode, sx, sy, pFontSize, pFixed));
