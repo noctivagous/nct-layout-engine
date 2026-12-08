@@ -5,8 +5,13 @@ public sealed record CssDeclaration(string Property, string Value, bool Importan
 public sealed record CssRule(BrowserSelector Selector, IReadOnlyList<CssDeclaration> Declarations, CssMediaCondition? Media = null, string? Layer = null, CssSupportsCondition? Supports = null);
 
 /// <summary>One media query: an optional media type plus and-joined (feature: value) terms.
-/// Negated carries a leading "not" (a leading "only" is a no-op and is dropped at parse).</summary>
-public sealed record CssMediaQuery(string? MediaType, IReadOnlyList<(string Feature, string Value)> Features, bool Negated = false);
+/// Negated carries a leading "not" (a leading "only" is a no-op and is dropped at parse).
+/// Ranges carries the Media Queries 4 range terms (feature, operator,
+/// value) the parser reads out of comparison forms -- (width &gt; 400px),
+/// (400px &lt;= width &lt;= 1200px) -- plus bare-feature boolean terms
+/// ((width), operator "bool"); the classic Features list cannot express
+/// either. (Leads backlog block B item 3.)</summary>
+public sealed record CssMediaQuery(string? MediaType, IReadOnlyList<(string Feature, string Value)> Features, bool Negated = false, IReadOnlyList<(string Feature, string Op, string Value)>? Ranges = null);
 
 /// <summary>A media condition: alternatives are OR-joined (the comma list).</summary>
 public sealed record CssMediaCondition(IReadOnlyList<CssMediaQuery> Alternatives)
@@ -24,7 +29,8 @@ public sealed record CssMediaCondition(IReadOnlyList<CssMediaQuery> Alternatives
             {
                 if (a.Negated || b.Negated) continue;
                 if (a.MediaType is not null && b.MediaType is not null && a.MediaType != b.MediaType) continue;
-                combined.Add(new(a.MediaType ?? b.MediaType, [.. a.Features, .. b.Features]));
+                combined.Add(new(a.MediaType ?? b.MediaType, [.. a.Features, .. b.Features],
+                    Ranges: [.. a.Ranges ?? [], .. b.Ranges ?? []]));
             }
         return new(combined);
     }
@@ -62,6 +68,33 @@ public sealed record CssMediaContext(double ViewportWidth, double ViewportHeight
                 _ => false
             };
             if (!ok) return false;
+        }
+        if (query.Ranges is not null)
+        {
+            foreach (var (feature, op, value) in query.Ranges)
+            {
+                double actual = feature switch
+                {
+                    "width" => ViewportWidth,
+                    "height" => ViewportHeight,
+                    _ => double.NaN,
+                };
+                if (double.IsNaN(actual)) return false;
+                if (op == "bool") { if (actual <= 0) return false; continue; }
+                if (!CssCalc.TryParse(value, out var rangeLength)) return false;
+                var rangeResolved = rangeLength.ResolveLength(new(16, 16, null, ViewportWidth, ViewportHeight));
+                if (rangeResolved is null) return false;
+                bool ok = op switch
+                {
+                    "<" => actual < rangeResolved.Value,
+                    "<=" => actual <= rangeResolved.Value + 0.001,
+                    ">" => actual > rangeResolved.Value,
+                    ">=" => actual >= rangeResolved.Value - 0.001,
+                    "=" => Math.Abs(actual - rangeResolved.Value) < 0.01,
+                    _ => false,
+                };
+                if (!ok) return false;
+            }
         }
         return true;
     }
@@ -231,7 +264,7 @@ public sealed class CssStylesheet
     public static CssStylesheet CreateUserAgent()
     {
         var sheet = new CssStylesheet { Origin = CssOrigin.UserAgent };
-        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "legend", "address", "details", "summary", "dialog" })
+        foreach (var tag in new[] { "html", "body", "div", "p", "section", "article", "header", "footer", "nav", "main", "aside", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "fieldset", "legend", "address", "details", "summary", "dialog" })
             sheet.Add(tag, "display: block");
         // A closed dialog and a datalist generate no rendering:
         // Chrome's UA sheet hides both. (An open dialog is a plain
@@ -305,6 +338,28 @@ public sealed class CssStylesheet
         // inside an li). Author rules still win -- this is UA origin.
         foreach (var nested in new[] { "ul ul", "ul ol", "ol ul", "ol ol" })
             sheet.Add(nested, "margin-top: 0; margin-bottom: 0");
+        // List items and marker types (leads backlog block B
+        // item 2: the sheet carried no list-style-type at all and
+        // li was a plain block, so no marker concept could form).
+        // li is display:list-item; the marker type comes from the
+        // list: disc on ul, decimal on ol, and a nested ul takes
+        // circle with one list ancestor and square with two or
+        // more (the HTML rendering rules' depth counting, which
+        // the descendant selectors express directly -- a deeper
+        // rule wins on specificity).
+        sheet.Add("li", "display: list-item");
+        sheet.Add("ul", "list-style-type: disc");
+        sheet.Add("ol", "list-style-type: decimal");
+        sheet.Add("ul ul", "list-style-type: circle");
+        sheet.Add("ol ul", "list-style-type: circle");
+        sheet.Add("ul ul ul", "list-style-type: square");
+        sheet.Add("ul ol ul", "list-style-type: square");
+        sheet.Add("ol ul ul", "list-style-type: square");
+        sheet.Add("ol ol ul", "list-style-type: square");
+        sheet.Add("menu", "display: block");
+        sheet.Add("menu", "list-style-type: disc");
+        sheet.Add("dir", "display: block");
+        sheet.Add("dir", "list-style-type: disc");
         sheet.Add("blockquote", "margin: 1em 40px");
         sheet.Add("figure", "margin: 1em 40px");
         sheet.Add("pre", "margin: 1em 0");
@@ -322,6 +377,26 @@ public sealed class CssStylesheet
         sheet.Add("strong", "font-weight: bold");
         sheet.Add("i", "font-style: italic");
         sheet.Add("em", "font-style: italic");
+        // Links (Chrome's UA rules, in Chrome's own spelling -- the
+        // selector engine reads :-webkit-any-link as :any-link):
+        // an unvisited link is rgb(0,0,238) and underlined. Without
+        // the rule a bare link painted in the inherited text colour
+        // with no underline at all (the arXiv black-links lead:
+        // (0,0,0) against Chrome's (0,0,238); leads backlog block B
+        // item 1). :visited never matches in this engine (the
+        // privacy model the leads investigation verified), so no
+        // visited rule is carried. The active colour is Chrome's
+        // -webkit-activelink, rgb(255,0,0).
+        sheet.Add("a:-webkit-any-link", "color: rgb(0, 0, 238); text-decoration: underline");
+        sheet.Add("a:-webkit-any-link:active", "color: rgb(255, 0, 0)");
+        // The HTML rendering rules' text-level decorations (also
+        // Chrome's UA sheet): u/ins underline, s/strike/del strike
+        // through. They ride the same text-decoration machinery.
+        sheet.Add("u", "text-decoration: underline");
+        sheet.Add("ins", "text-decoration: underline");
+        sheet.Add("s", "text-decoration: line-through");
+        sheet.Add("strike", "text-decoration: line-through");
+        sheet.Add("del", "text-decoration: line-through");
         sheet.Add("table", "display: table; border-spacing: 2px");
         sheet.Add("col", "display: table-column");
         sheet.Add("colgroup", "display: table-column-group");
@@ -352,7 +427,7 @@ public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values)
 public static class Cascade
 {
     public static readonly IReadOnlySet<string> InheritedProperties = new HashSet<string>(StringComparer.Ordinal)
-    { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "direction", "word-break", "line-break" };
+    { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "list-style-position", "list-style-image", "direction", "word-break", "line-break" };
 
     public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null) =>
         Compute(document, [stylesheet], initialValues, null);
@@ -683,6 +758,21 @@ public static class Cascade
                 else if (property is "grid-row" or "grid-column")
                     foreach (var (longhand, value) in CssShorthand.ExpandGridLine(property, declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "text-decoration")
+                    foreach (var (longhand, value) in CssShorthand.ExpandTextDecoration(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "list-style")
+                    foreach (var (longhand, value) in CssShorthand.ExpandListStyle(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "margin-inline" or "margin-block" or "padding-inline" or "padding-block" or "inset-inline" or "inset-block")
+                    foreach (var (longhand, value) in CssShorthand.ExpandLogicalAxis(property, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "border-inline" or "border-block")
+                    foreach (var (longhand, value) in CssShorthand.ExpandBorderAxis(property["border-".Length..], declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end")
+                    foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
             }
             return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
@@ -801,6 +891,29 @@ public static class Cascade
                 // rules): all maps to both, none to none.
                 if (element.GetAttribute("clear") is { } clearAttr)
                     Hint("clear", clearAttr.Trim().ToLowerInvariant() switch { "all" => "both", "none" => "none", var v => v });
+            }
+            if (tag is "ol" or "ul")
+            {
+                // The type attribute of a list is list-style-type
+                // as a presentational hint (HTML rendering rules):
+                // 1/a/A/i/I on ol, disc/circle/square on ul. (Leads
+                // backlog block B item 2.)
+                if (element.GetAttribute("type") is { } listType)
+                {
+                    var mapped = (tag, listType.Trim()) switch
+                    {
+                        ("ol", "1") => "decimal",
+                        ("ol", "a") => "lower-alpha",
+                        ("ol", "A") => "upper-alpha",
+                        ("ol", "i") => "lower-roman",
+                        ("ol", "I") => "upper-roman",
+                        ("ul", "disc") => "disc",
+                        ("ul", "circle") => "circle",
+                        ("ul", "square") => "square",
+                        _ => null,
+                    };
+                    if (mapped is not null) Hint("list-style-type", mapped);
+                }
             }
             if (element.GetAttribute("bgcolor") is { } bgcolor) Hint("background-color", bgcolor.Trim());
             var inline = element.GetAttribute("style");
@@ -1005,7 +1118,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
@@ -1028,6 +1141,11 @@ public static class Cascade
                         "grid-template" => CssShorthand.ExpandGridTemplate(substituted),
                         "grid-area" => CssShorthand.ExpandGridArea(substituted),
                         "grid-row" or "grid-column" => CssShorthand.ExpandGridLine(shorthand, substituted),
+                        "text-decoration" => CssShorthand.ExpandTextDecoration(substituted),
+                        "list-style" => CssShorthand.ExpandListStyle(substituted),
+                        "margin-inline" or "margin-block" or "padding-inline" or "padding-block" or "inset-inline" or "inset-block" => CssShorthand.ExpandLogicalAxis(shorthand, substituted),
+                        "border-inline" or "border-block" => CssShorthand.ExpandBorderAxis(shorthand["border-".Length..], substituted),
+                        "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
                         _ => CssShorthand.ExpandEdgeShorthand(shorthand, substituted),
                     };
                 var candidates = shorthand switch
@@ -1041,6 +1159,11 @@ public static class Cascade
                     "grid-area" => new[] { "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end" },
                     "grid-row" => new[] { "grid-row-start", "grid-row-end" },
                     "grid-column" => new[] { "grid-column-start", "grid-column-end" },
+                    "text-decoration" => new[] { "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness" },
+                    "list-style" => new[] { "list-style-type", "list-style-position", "list-style-image" },
+                    "margin-inline" or "margin-block" or "padding-inline" or "padding-block" or "inset-inline" or "inset-block" => new[] { shorthand + "-start", shorthand + "-end" },
+                    "border-inline" or "border-block" => new[] { shorthand + "-start-width", shorthand + "-start-style", shorthand + "-start-color", shorthand + "-end-width", shorthand + "-end-style", shorthand + "-end-color" },
+                    "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
                 foreach (var longhand in candidates)
@@ -1100,7 +1223,7 @@ public static class Cascade
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
                 var longhands = shorthand switch
@@ -1114,6 +1237,11 @@ public static class Cascade
                     "grid-area" => new[] { "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end" },
                     "grid-row" => new[] { "grid-row-start", "grid-row-end" },
                     "grid-column" => new[] { "grid-column-start", "grid-column-end" },
+                    "text-decoration" => new[] { "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness" },
+                    "list-style" => new[] { "list-style-type", "list-style-position", "list-style-image" },
+                    "margin-inline" or "margin-block" or "padding-inline" or "padding-block" or "inset-inline" or "inset-block" => new[] { shorthand + "-start", shorthand + "-end" },
+                    "border-inline" or "border-block" => new[] { shorthand + "-start-width", shorthand + "-start-style", shorthand + "-start-color", shorthand + "-end-width", shorthand + "-end-style", shorthand + "-end-color" },
+                    "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
                 values.Remove(shorthand);
@@ -1131,6 +1259,85 @@ public static class Cascade
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
                 if (IsWideKeyword(values[property], out var keyword)) ApplyWideKeyword(property, keyword);
+            }
+            // Logical properties (CSS Logical Properties 1): a
+            // logical longhand's resolved value also lands on the
+            // physical property it maps to under the element's
+            // writing mode and direction, competing by cascade
+            // position -- a physical winner at a stronger position
+            // stands, a weaker one (or none) yields. Only the
+            // horizontal-tb mapping is resolved (inline-start is
+            // left in ltr, right in rtl; block-start is top); a
+            // vertical writing mode leaves the logical values
+            // untranslated (recorded with leads block B item 4).
+            // Layout reads only physical properties, so this pass
+            // is the whole mechanism. The logical entries stay in
+            // the computed style under their own names.
+            {
+                var writingMode = values.TryGetValue("writing-mode", out var wm) ? wm.Trim().ToLowerInvariant() : "horizontal-tb";
+                if (writingMode is "horizontal-tb")
+                {
+                    bool rtl = values.TryGetValue("direction", out var dir) && dir.Trim().Equals("rtl", StringComparison.OrdinalIgnoreCase);
+                    string inlineStart = rtl ? "right" : "left", inlineEnd = rtl ? "left" : "right";
+                    var logicalMap = new List<(string Logical, string Physical)>();
+                    foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
+                    {
+                        logicalMap.Add(($"margin-{axis.Item1}", $"margin-{axis.Item2}"));
+                        logicalMap.Add(($"padding-{axis.Item1}", $"padding-{axis.Item2}"));
+                        logicalMap.Add(($"border-{axis.Item1}-width", $"border-{axis.Item2}-width"));
+                        logicalMap.Add(($"border-{axis.Item1}-style", $"border-{axis.Item2}-style"));
+                        logicalMap.Add(($"border-{axis.Item1}-color", $"border-{axis.Item2}-color"));
+                    }
+                    logicalMap.Add(("inset-inline-start", inlineStart));
+                    logicalMap.Add(("inset-inline-end", inlineEnd));
+                    logicalMap.Add(("inset-block-start", "top"));
+                    logicalMap.Add(("inset-block-end", "bottom"));
+                    logicalMap.Add(("inline-size", "width"));
+                    logicalMap.Add(("block-size", "height"));
+                    logicalMap.Add(("min-inline-size", "min-width"));
+                    logicalMap.Add(("max-inline-size", "max-width"));
+                    logicalMap.Add(("min-block-size", "min-height"));
+                    logicalMap.Add(("max-block-size", "max-height"));
+                    logicalMap.Add(("border-start-start-radius", rtl ? "border-top-right-radius" : "border-top-left-radius"));
+                    logicalMap.Add(("border-start-end-radius", rtl ? "border-top-left-radius" : "border-top-right-radius"));
+                    logicalMap.Add(("border-end-start-radius", rtl ? "border-bottom-right-radius" : "border-bottom-left-radius"));
+                    logicalMap.Add(("border-end-end-radius", rtl ? "border-bottom-left-radius" : "border-bottom-right-radius"));
+                    // The border axis properties (border-inline-width
+                    // and kin, written directly rather than through
+                    // the border-inline shorthand) map to BOTH
+                    // physical sides of their axis.
+                    foreach (var component in new[] { "width", "style", "color" })
+                    {
+                        logicalMap.Add(($"border-inline-{component}", $"border-left-{component}"));
+                        logicalMap.Add(($"border-inline-{component}", $"border-right-{component}"));
+                        logicalMap.Add(($"border-block-{component}", $"border-top-{component}"));
+                        logicalMap.Add(($"border-block-{component}", $"border-bottom-{component}"));
+                    }
+                    foreach (var (logical, physical) in logicalMap)
+                    {
+                        if (!values.TryGetValue(logical, out var logicalValue)) continue;
+                        // The logical entry's cascade position: its
+                        // own winner, or -- for a value the pending
+                        // shorthand pass or the wide-keyword pass
+                        // produced -- the winner of the shorthand it
+                        // expanded from (margin-inline-start from
+                        // margin-inline; border-inline-start-width
+                        // from border-inline-start or border-inline).
+                        (int, int, SelectorSpecificity, int, int)? logicalKey = null;
+                        for (var name = logical; name.Contains('-'); name = name[..name.LastIndexOf('-')])
+                            if (winners.TryGetValue(name, out var chainWinner))
+                            { logicalKey = (chainWinner.Tier, chainWinner.LayerKey, chainWinner.Specificity, chainWinner.Order, chainWinner.Sequence); break; }
+                        if (logicalKey is null && winners.TryGetValue(logical, out var ownWinner))
+                            logicalKey = (ownWinner.Tier, ownWinner.LayerKey, ownWinner.Specificity, ownWinner.Order, ownWinner.Sequence);
+                        if (logicalKey is null) continue;
+                        if (winners.TryGetValue(physical, out var physicalWinner))
+                        {
+                            (int, int, SelectorSpecificity, int, int) physicalKey = (physicalWinner.Tier, physicalWinner.LayerKey, physicalWinner.Specificity, physicalWinner.Order, physicalWinner.Sequence);
+                            if (physicalKey.CompareTo(logicalKey.Value) >= 0) continue;
+                        }
+                        values[physical] = logicalValue;
+                    }
+                }
             }
             // line-height is the one property whose computed value is
             // not its declared value: a length or percentage computes

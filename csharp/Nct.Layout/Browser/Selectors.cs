@@ -223,6 +223,13 @@ public sealed class BrowserSelector
                         }
                     }
                     if(StructuralPseudos.Contains(name)||StatePseudos.Contains(name)||DynamicPseudos.Contains(name)){tests.Add(new(':',name));classes++;continue;}
+                    // The vendor-prefixed spelling of :any-link is
+                    // the same state in Chrome (its UA sheet and a
+                    // large share of author sheets use it), so it
+                    // parses to the any-link test rather than to the
+                    // never-match bucket every other prefixed pseudo
+                    // lands in (leads backlog block B item 1).
+                    if(name=="-webkit-any-link"){tests.Add(new(':',"any-link"));classes++;continue;}
                     if(NeverMatchPseudos.Contains(name)||name.StartsWith('-')){tests.Add(new(':',name));classes++;continue;}
                     throw new FormatException($"Unsupported pseudo-class :{name}.");
                 }

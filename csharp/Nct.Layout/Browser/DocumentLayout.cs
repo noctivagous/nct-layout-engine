@@ -4,7 +4,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None);
 
 /// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
 /// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
@@ -2181,6 +2181,50 @@ public static class DocumentLayout
             var contentBox = new Rect(contentX, contentY, contentWidth, contentHeight);
             var fragments = new List<Fragment> { new(box.Id, box.Value.SourceNodeId, borderBox, contentBox, null, PaddingBox: new Rect(borderX + border.Left, borderY + border.Top, contentWidth + padding.Left + padding.Right, contentHeight + padding.Top + padding.Bottom)) };
             fragments.AddRange(childFragments);
+            if ((box.Value.MarkerText is not null || box.Value.MarkerGlyph is not ListMarkerGlyph.None) && childLines.Count > 0)
+            {
+                // The list marker (leads backlog block B item 2),
+                // placed against the box's first line. An outside
+                // marker hangs off the border box's start edge: a
+                // text marker's box (its advance plus one space)
+                // ends at that edge, and a bullet's ink square
+                // (0.3em) starts 0.6em + 6.5px before it; an inside
+                // marker starts at the content edge (after any
+                // text indent) and the first line's content shifts
+                // by the marker box's width (the extra indent
+                // LayoutBlockChildren applied). The glyph centre
+                // sits 0.3em above the first line's baseline. All
+                // constants measured against Chrome for Testing
+                // across font sizes 10-48px, within a pixel. In an
+                // RTL box the start edge is the right edge.
+                var markerLine = childLines[0];
+                double em = fontSize;
+                var markerFace = FaceOf(style, FontFace.Default);
+                bool rtl = DirectionOf(box, style) == "rtl";
+                double indent = TextIndentOf(style, fontSize, contentWidth);
+                if (box.Value.MarkerGlyph is not ListMarkerGlyph.None)
+                {
+                    double side = 0.3 * em;
+                    double inkLeft = box.Value.MarkerInside
+                        ? rtl ? contentX + contentWidth - indent - side : contentX + indent
+                        : rtl ? borderX + borderWidth + 6.5 + 0.3 * em : borderX - 0.6 * em - 6.5;
+                    var ink = new Rect(inkLeft, markerLine.Baseline - 0.45 * em, side, side);
+                    fragments.Add(new(box.Id, box.Value.SourceNodeId, ink, ink, null, HitTestTransparent: true, MarkerGlyph: box.Value.MarkerGlyph));
+                }
+                else if (box.Value.MarkerText is { } markerText)
+                {
+                    var markerMeasure = measurer.Measure(markerText, fontSize, markerFace);
+                    double markerWidth = MarkerBoxWidth(box.Value, fontSize, markerFace);
+                    double boxLeft = box.Value.MarkerInside
+                        ? rtl ? contentX + contentWidth - indent - markerWidth : contentX + indent
+                        : rtl ? borderX + borderWidth : borderX - markerWidth;
+                    var markerRect = new Rect(boxLeft, markerLine.Baseline - markerMeasure.Baseline, markerWidth, markerMeasure.FragmentHeight);
+                    fragments.Add(new(box.Id, box.Value.SourceNodeId, markerRect, markerRect, markerText,
+                        FontSize: fontSize, Color: style?.Get("color"), FontFamily: style?.Get("font-family"),
+                        FontWeight: markerFace.Weight, FontItalic: markerFace.Italic,
+                        HitTestTransparent: true, MarkerText: markerText));
+                }
+            }
             if (svgRoot) fragments.AddRange(LayoutSvgSubtree(box, contentBox));
 
             double offsetX = 0, offsetY = 0;
@@ -2459,6 +2503,12 @@ public static class DocumentLayout
             double? prevBottomMargin = null;
             bool placedAny = false;
             double firstLineIndentPx = TextIndentOf(StyleOf(box), fontSize, contentWidth);
+            // An inside list marker leads its first line: the
+            // line's content shifts by the marker box's width (the
+            // marker fragment itself is emitted by LayoutBoxCore
+            // at the content edge). Leads backlog block B item 2.
+            if (box.Value.MarkerInside && (box.Value.MarkerText is not null || box.Value.MarkerGlyph is not ListMarkerGlyph.None))
+                firstLineIndentPx += MarkerBoxWidth(box.Value, fontSize, FaceOf(StyleOf(box), face ?? FontFace.Default));
             bool indentPending = firstLineIndentPx != 0;
             // When this box collapses through at the top, the leading
             // margin chain was already applied where this box itself
@@ -3537,6 +3587,16 @@ public static class DocumentLayout
             try { return CssCalc.Parse(raw.Trim()).ResolveLength(new CssLengthContext(fontSize, RootFontSize, percentBasis, viewportWidth, viewportHeight)) ?? 0; }
             catch (FormatException) { return 0; }
         }
+
+        /// <summary>The width of a list marker's box (leads backlog
+        /// block B item 2): for a text marker, its advance plus one
+        /// space advance (Chrome's measured model); for a bullet
+        /// glyph, 0.9em + 6.5px (the measured inside-content shift;
+        /// the ink square itself is 0.3em).</summary>
+        private double MarkerBoxWidth(BoxData data, double fontSize, FontFace face) =>
+            data.MarkerGlyph is not ListMarkerGlyph.None
+                ? 0.9 * fontSize + 6.5
+                : measurer.Measure(data.MarkerText ?? "", fontSize, face).Size.Width + measurer.Measure(" ", fontSize, face).Size.Width;
 
         private (List<Fragment> Fragments, double Height, List<LayoutLine> Lines, IReadOnlyList<InlineLine> RawLines) LayoutRun(List<TreeDocument<BoxData>.Node> run, double width, double fontSize, FloatFormatting? floats = null, double absX = 0, double absY = 0, PositionedScope? scope = null, string? color = null, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? direction = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, double? cbHeight = null, int? lineClamp = null, double firstLineIndent = 0)
         {

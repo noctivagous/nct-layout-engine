@@ -527,6 +527,7 @@ public static class CssStylesheetParser
             else if (query.StartsWith("only ", StringComparison.OrdinalIgnoreCase)) { query = query[5..].Trim(); }
             string? mediaType = null;
             var features = new List<(string, string)>();
+            var ranges = new List<(string, string, string)>();
             bool valid = true;
             foreach (var rawPart in System.Text.RegularExpressions.Regex.Split(query, @"\s+and\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
@@ -534,15 +535,60 @@ public static class CssStylesheetParser
                 if (part.StartsWith('(') && part.EndsWith(')'))
                 {
                     var inner = part[1..^1];
-                    int colon = inner.IndexOf(':');
-                    if (colon < 1) { valid = false; break; }
-                    features.Add((inner[..colon].Trim().ToLowerInvariant(), inner[(colon + 1)..].Trim()));
+                    if (inner.Contains('<') || inner.Contains('>') || inner.Contains('='))
+                    {
+                        // A Media Queries 4 range form: operands
+                        // and comparison operators alternate --
+                        // (width > 400px), (400px < width),
+                        // (400px <= width <= 1200px). A
+                        // value-first comparison flips its
+                        // operator onto the feature. (Leads
+                        // backlog block B item 3: these forms
+                        // previously failed the colon test below
+                        // and the whole condition was dropped, so
+                        // MDN's (width > 1044px) navigation rules
+                        // never applied at any width.)
+                        var pieces = System.Text.RegularExpressions.Regex.Split(inner, @"(<=|>=|<|>|=)")
+                            .Select(p => p.Trim()).Where(p => p.Length > 0).ToArray();
+                        static bool IsOperator(string p) => p is "<" or "<=" or ">" or ">=" or "=";
+                        static bool IsFeatureName(string p) => p.Length > 0 && char.IsLetter(p[0]) && p.All(c => char.IsLetterOrDigit(c) || c == '-');
+                        static string Flip(string op) => op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => "=" };
+                        if (pieces.Length == 3 && IsOperator(pieces[1]))
+                        {
+                            if (IsFeatureName(pieces[0]) && !IsFeatureName(pieces[2]))
+                                ranges.Add((pieces[0].ToLowerInvariant(), pieces[1], pieces[2]));
+                            else if (IsFeatureName(pieces[2]) && !IsFeatureName(pieces[0]))
+                                ranges.Add((pieces[2].ToLowerInvariant(), Flip(pieces[1]), pieces[0]));
+                            else { valid = false; break; }
+                        }
+                        else if (pieces.Length == 5 && IsOperator(pieces[1]) && IsOperator(pieces[3]) && IsFeatureName(pieces[2]))
+                        {
+                            ranges.Add((pieces[2].ToLowerInvariant(), Flip(pieces[1]), pieces[0]));
+                            ranges.Add((pieces[2].ToLowerInvariant(), pieces[3], pieces[4]));
+                        }
+                        else { valid = false; break; }
+                    }
+                    else
+                    {
+                        int colon = inner.IndexOf(':');
+                        if (colon < 1)
+                        {
+                            // A bare feature in parentheses is the
+                            // boolean context: (width) holds when
+                            // the feature's value is not zero.
+                            var bare = inner.Trim().ToLowerInvariant();
+                            if (bare.Length > 0 && bare.All(c => char.IsLetterOrDigit(c) || c == '-'))
+                                ranges.Add((bare, "bool", ""));
+                            else { valid = false; break; }
+                        }
+                        else features.Add((inner[..colon].Trim().ToLowerInvariant(), inner[(colon + 1)..].Trim()));
+                    }
                 }
                 else if (mediaType is null && part.Length > 0 && part.All(c => char.IsLetter(c) || c == '-')) mediaType = part.ToLowerInvariant();
                 else { valid = false; break; }
             }
             if (!valid) { sheet.AddDiagnostic($"media query not understood: '{FirstLine(query)}'"); return null; }
-            alternatives.Add(new(mediaType, features, negated));
+            alternatives.Add(new(mediaType, features, negated, ranges));
         }
         return alternatives.Count == 0 ? null : new(alternatives);
     }

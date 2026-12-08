@@ -7,7 +7,13 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, bool MarkerInside = false);
+
+/// <summary>The geometric list-marker glyphs (CSS Lists): the
+/// bullet shapes layout places as shapes rather than text.
+/// Counter and string list-style-types travel as MarkerText on
+/// the box instead. (Leads backlog block B item 2.)</summary>
+public enum ListMarkerGlyph { None, Disc, Circle, Square }
 
 /// <summary>An &lt;svg&gt; element's viewport data, carried on its box:
 /// the parsed viewBox (null fields when the attribute is absent or
@@ -82,6 +88,45 @@ public interface IImageInfoProvider
 }
 
 public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics);
+
+/// <summary>Formats a list-item ordinal in a counter style (CSS
+/// Counter Styles): decimal, decimal-leading-zero, bijective
+/// base-26 alphabetic, and additive roman numerals. A value
+/// outside the style's range falls back to decimal, as the spec
+/// requires. (Leads backlog block B item 2.)</summary>
+public static class ListCounterFormat
+{
+    public static string Format(int value, string style) => style switch
+    {
+        "decimal" => value.ToString(CultureInfo.InvariantCulture),
+        "decimal-leading-zero" => (value < 0 ? "-" : "") + Math.Abs(value).ToString("00", CultureInfo.InvariantCulture),
+        "lower-alpha" or "lower-latin" => Alpha(value, upper: false),
+        "upper-alpha" or "upper-latin" => Alpha(value, upper: true),
+        "lower-roman" => Roman(value, upper: false),
+        "upper-roman" => Roman(value, upper: true),
+        _ => value.ToString(CultureInfo.InvariantCulture),
+    };
+
+    private static string Alpha(int value, bool upper)
+    {
+        if (value <= 0) return value.ToString(CultureInfo.InvariantCulture);
+        var chars = new List<char>();
+        int v = value;
+        while (v > 0) { v--; chars.Insert(0, (char)((upper ? 'A' : 'a') + v % 26)); v /= 26; }
+        return new string(chars.ToArray());
+    }
+
+    private static string Roman(int value, bool upper)
+    {
+        if (value <= 0 || value > 3999) return value.ToString(CultureInfo.InvariantCulture);
+        (int, string)[] table = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
+        var result = new System.Text.StringBuilder();
+        int v = value;
+        foreach (var (amount, glyph) in table) while (v >= amount) { result.Append(glyph); v -= amount; }
+        var text = result.ToString();
+        return upper ? text.ToUpperInvariant() : text;
+    }
+}
 
 /// <summary>
 /// DOM + computed style -> box tree, riding the generic TreeDocument with box payloads.
@@ -738,10 +783,99 @@ public static class BoxGeneration
             }
         }
 
+        // List markers (leads backlog block B item 2): a box whose
+        // element computes to display:list-item gains its marker
+        // here, where the DOM (for the ordinal) and the computed
+        // style (for the type) are both at hand; layout places
+        // the marker fragment and the painter draws it. A flex or
+        // grid item is blockified and shows no marker (CSS Flexbox:
+        // list-item computes to block on flex/grid items). A
+        // list-style-image url() is not painted in this pass --
+        // the type marker stands in (recorded with the section).
+        static bool IsListItemNode(BrowserDocument.Node node, IReadOnlyDictionary<string, ComputedStyle> styles) =>
+            node.Kind == BrowserNodeKind.Element
+            && styles.TryGetValue(node.Id, out var s) && s.Get("display") == "list-item";
+        void AssignListMarkers()
+        {
+            // The ordinals, computed per sibling group with a
+            // running counter: the counter starts at the nearest
+            // list ancestor's start (ol@start, default 1; a
+            // reversed list without a start counts down from the
+            // group's item count), steps by one per item, and an
+            // li@value reseeds it for that item and the ones after
+            // it. The counter is scoped per parent group, which
+            // covers the flat and nested list shapes; items
+            // scattered through intermediate wrappers count within
+            // their own group (recorded approximation).
+            var ordinals = new Dictionary<string, int>(StringComparer.Ordinal);
+            var groups = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
+            foreach (var box in all)
+            {
+                if (box.Value.SourceNodeId is not { } sid) continue;
+                var src = document.GetById(sid);
+                if (src is null || src.Parent is not { } parent || !IsListItemNode(src, styles)) continue;
+                if (!groups.TryGetValue(parent.Id, out var group)) groups[parent.Id] = group = new();
+                if (!group.Any(n => n.Id == src.Id)) group.Add(src);
+            }
+            foreach (var (parentId, group) in groups)
+            {
+                var parent = document.GetById(parentId);
+                BrowserDocument.Node? list = parent;
+                while (list is not null && !(list.Kind == BrowserNodeKind.Element && list.Name is "ul" or "ol" or "menu" or "dir"))
+                    list = list.Parent;
+                bool reversed = list is not null && list.Name == "ol" && list.GetAttribute("reversed") is not null;
+                int start = 1;
+                if (list is not null && list.Name == "ol")
+                {
+                    if (int.TryParse(list.GetAttribute("start"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStart)) start = parsedStart;
+                    else if (reversed) start = group.Count;
+                }
+                int counter = reversed ? start + 1 : start - 1;
+                foreach (var item in group)
+                {
+                    if (int.TryParse(item.GetAttribute("value"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemValue)) counter = itemValue;
+                    else counter += reversed ? -1 : 1;
+                    ordinals[item.Id] = counter;
+                }
+            }
+            foreach (var box in all)
+            {
+                if (box.Value.SourceNodeId is not { } sourceId) continue;
+                if (box.Parent is { } parentBox && parentBox.Value.Kind is BoxKind.Flex or BoxKind.Grid) continue;
+                var source = document.GetById(sourceId);
+                if (source is null || !IsListItemNode(source, styles)) continue;
+                var style = styles[source.Id];
+                var type = (style.Get("list-style-type") ?? "disc").Trim();
+                if (type.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
+                int ordinal = ordinals.TryGetValue(source.Id, out var computedOrdinal) ? computedOrdinal : 1;
+                ListMarkerGlyph glyph = ListMarkerGlyph.None;
+                string? text = null;
+                var typeLower = type.ToLowerInvariant();
+                switch (typeLower)
+                {
+                    case "disc": glyph = ListMarkerGlyph.Disc; break;
+                    case "circle": glyph = ListMarkerGlyph.Circle; break;
+                    case "square": glyph = ListMarkerGlyph.Square; break;
+                    default:
+                        if (type.Length >= 2 && (type[0] == '"' || type[0] == '\''))
+                            text = type[1..^1];
+                        else text = ListCounterFormat.Format(ordinal, typeLower) + ".";
+                        break;
+                }
+                box.Value = box.Value with
+                {
+                    MarkerText = text,
+                    MarkerGlyph = glyph,
+                    MarkerInside = (style.Get("list-style-position") ?? "outside").Trim().Equals("inside", StringComparison.OrdinalIgnoreCase),
+                };
+            }
+        }
+
         var documentElement = document.DocumentNode.Children.FirstOrDefault(c => c.Kind == BrowserNodeKind.Element);
         if (documentElement is null) { diagnostics.Add("Document has no document element; no box tree was generated."); return new(tree, null, all, diagnostics); }
         var root = Build(documentElement);
         if (root is null) diagnostics.Add("The document element generates no box (display:none).");
+        AssignListMarkers();
         return new(tree, root?.Id, all, diagnostics);
     }
 }

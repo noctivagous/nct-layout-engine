@@ -835,6 +835,143 @@ public static class CssShorthand
             _ => e.Property,
         }, e.Value)).ToArray();
 
+    /// <summary>Expands the text-decoration shorthand into the
+    /// longhands it sets (CSS Text Decoration 4): the line keywords
+    /// (underline / overline / line-through, space-joined, or none),
+    /// the style (solid / double / dotted / dashed / wavy), the
+    /// color, and the thickness (a length, or auto / from-font).
+    /// Every longhand is always emitted -- with its initial value
+    /// where the shorthand omits the component -- because the
+    /// shorthand resets them all. An unparseable token invalidates
+    /// the whole declaration (an empty expansion), as the other
+    /// shorthand expansions treat surplus tokens. (Leads backlog
+    /// block B item 1: the UA link rule and author resets alike
+    /// write the shorthand.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandTextDecoration(string source)
+    {
+        var lines = new List<string>();
+        string? style = null, color = null, thickness = null;
+        bool none = false;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            switch (lower)
+            {
+                case "underline": case "overline": case "line-through": case "blink":
+                    if (none) return [];
+                    lines.Add(lower); break;
+                case "none":
+                    if (lines.Count > 0) return [];
+                    none = true; break;
+                case "solid": case "double": case "dotted": case "dashed": case "wavy":
+                    if (style is not null) return [];
+                    style = lower; break;
+                case "auto": case "from-font":
+                    if (thickness is not null) return [];
+                    thickness = lower; break;
+                default:
+                    if (CssLength.TryParse(token, out _) || CssCalc.TryParse(token, out var calc) && !calc.IsNumber)
+                    { if (thickness is not null) return []; thickness = token; }
+                    else if (CssColor.TryParse(token, out _))
+                    { if (color is not null) return []; color = token; }
+                    else return [];
+                    break;
+            }
+        }
+        if (lines.Count == 0 && !none && style is null && color is null && thickness is null) return [];
+        return [
+            ("text-decoration-line", none || lines.Count == 0 ? "none" : string.Join(" ", lines)),
+            ("text-decoration-style", style ?? "solid"),
+            ("text-decoration-color", color ?? "currentcolor"),
+            ("text-decoration-thickness", thickness ?? "auto"),
+        ];
+    }
+
+    /// <summary>Splits a one- or two-value axis shorthand value
+    /// (margin-inline, padding-block, inset-inline and kin): one
+    /// value sets both ends, two set start then end. Null when the
+    /// value count is neither.</summary>
+    private static (string Start, string End)? SplitAxisValues(string source)
+    {
+        var parts = Tokenize(source);
+        return parts.Count switch
+        {
+            1 => (parts[0], parts[0]),
+            2 => (parts[0], parts[1]),
+            _ => null,
+        };
+    }
+
+    /// <summary>Expands a logical axis shorthand (margin-inline,
+    /// margin-block, padding-inline, padding-block, inset-inline,
+    /// inset-block) into its logical longhands
+    /// (&lt;property&gt;-start / -end). The logical longhands are
+    /// what the cascade carries; ResolveStyle translates them to
+    /// physical properties once the element's direction is known.
+    /// (Leads backlog block B item 4.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandLogicalAxis(string property, string source)
+    {
+        if (SplitAxisValues(source) is not { } axis) return [];
+        return [(property + "-start", axis.Start), (property + "-end", axis.End)];
+    }
+
+    /// <summary>Expands a logical border axis shorthand
+    /// (border-inline, border-block) into its logical longhands:
+    /// the border shorthand's width / style / color, fanned out
+    /// to the axis's start and end sides (border-inline-start-width
+    /// and kin). (Leads backlog block B item 4.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandBorderAxis(string axis, string source)
+    {
+        var result = new List<(string, string)>();
+        foreach (var (property, value) in ExpandBorder(source))
+        {
+            var component = property["border-".Length..];
+            result.Add(($"border-{axis}-start-{component}", value));
+            result.Add(($"border-{axis}-end-{component}", value));
+        }
+        return result;
+    }
+
+    /// <summary>Expands the list-style shorthand into the longhands
+    /// it sets (CSS Lists 3): a type (a counter-style name, a string,
+    /// or none), a position (inside / outside) and an image (a url()
+    /// or none), in any order. Every longhand is always emitted --
+    /// with its initial value where the shorthand omits the
+    /// component -- because the shorthand resets them all. A lone
+    /// none sets the type (the reading authors use to suppress
+    /// markers); none given twice sets type and image both.
+    /// (Leads backlog block B item 2.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandListStyle(string source)
+    {
+        string? type = null, position = null, image = null;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            switch (lower)
+            {
+                case "inside": case "outside":
+                    if (position is not null) return [];
+                    position = lower; break;
+                case "none":
+                    if (type is null) type = "none";
+                    else if (image is null) image = "none";
+                    else return [];
+                    break;
+                default:
+                    if (lower.StartsWith("url(", StringComparison.Ordinal))
+                    { if (image is not null) return []; image = token; }
+                    else { if (type is not null) return []; type = token; }
+                    break;
+            }
+        }
+        if (type is null && position is null && image is null) return [];
+        return [
+            ("list-style-type", type ?? "disc"),
+            ("list-style-position", position ?? "outside"),
+            ("list-style-image", image ?? "none"),
+        ];
+    }
+
     /// <summary>Expands the background shorthand into the longhands it
     /// sets, layer by layer (CSS Backgrounds 3): each comma-separated
     /// layer contributes an image, a position, a size, a repeat, an
