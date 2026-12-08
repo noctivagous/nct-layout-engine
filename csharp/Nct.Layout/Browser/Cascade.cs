@@ -297,19 +297,29 @@ public sealed class CssStylesheet
         // small-control font (13.3333px; monospace for textarea) —
         // and each kind carries its own padding, border width and
         // box-sizing. The host's control metrics are calibrated to
-        // compose with exactly these values.
-        sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; text-align: center");
-        sheet.Add("input", "background-color: #ffffff; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 2px; font-size: 13.3333px; font-family: Arial");
-        sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676; padding: 2px; font-size: 13.3333px; font-family: monospace");
-        sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676; box-sizing: border-box; font-size: 13.3333px; font-family: Arial");
+        // compose with exactly these values. Line-height is normal
+        // on every control: a control's used line height is its own
+        // (an ancestor's line-height never reaches it). The
+        // text-entry kinds carry no box-sizing here: Chrome reads a
+        // specified size on an input or textarea as a content size
+        // in standards mode and as the border box in quirks mode
+        // (measured both ways, section 261); the quirks half is
+        // applied at compute time in ResolveStyle below. The
+        // metrics themselves are converted by layout in their own
+        // terms (section 261), so no sheet value distorts an auto
+        // size.
+        sheet.Add("button", "background-color: #f0f0f0; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 6px; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; text-align: center; line-height: normal");
+        sheet.Add("input", "background-color: #ffffff; border-width: 2px; border-style: solid; border-color: #767676; padding: 1px 2px; font-size: 13.3333px; font-family: Arial; line-height: normal");
+        sheet.Add("textarea", "background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #767676; padding: 2px; font-size: 13.3333px; font-family: monospace; line-height: normal");
+        sheet.Add("select", "background-color: #f0f0f0; border-width: 1px; border-style: solid; border-color: #767676; box-sizing: border-box; font-size: 13.3333px; font-family: Arial; line-height: normal");
         // Checkbox and radio draw their own box inside the content box;
         // the generic input chrome would double-draw around it.
         sheet.Add("input[type=checkbox]", "background-color: transparent; border-width: 0px; padding: 0px; box-sizing: border-box; margin: 3px 3px 3px 4px");
         sheet.Add("input[type=radio]", "background-color: transparent; border-width: 0px; padding: 0px; box-sizing: border-box; margin: 3px 3px 0px 5px");
-        // Button inputs size like <button> (border-box).
-        sheet.Add("input[type=submit]", "box-sizing: border-box");
-        sheet.Add("input[type=reset]", "box-sizing: border-box");
-        sheet.Add("input[type=button]", "box-sizing: border-box");
+        // Button inputs size like <button> (border-box, button padding).
+        sheet.Add("input[type=submit]", "box-sizing: border-box; padding: 1px 6px");
+        sheet.Add("input[type=reset]", "box-sizing: border-box; padding: 1px 6px");
+        sheet.Add("input[type=button]", "box-sizing: border-box; padding: 1px 6px");
         // Range, file and image inputs paint their own content too.
         sheet.Add("input[type=range]", "background-color: transparent; border-width: 0px; padding: 0px; margin: 2px");
         sheet.Add("input[type=file]", "background-color: transparent; border-width: 0px; padding: 0px");
@@ -969,7 +979,10 @@ public static class Cascade
                     ? displayWinner.Value is "table" or "inline-table"
                     : string.Equals(element.Name, "table", StringComparison.OrdinalIgnoreCase);
             }
-            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign);
+            bool quirksTextEntry = document.CompatMode == HtmlCompatMode.Quirks
+                && (string.Equals(element.Name, "input", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
+            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
@@ -1014,7 +1027,8 @@ public static class Cascade
     private static (ComputedStyle Style, double FontPx) ResolveStyle(
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
         ComputedStyle? parentStyle, double parentFontPx, double rootFontPx, CssMediaContext media,
-        IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false)
+        IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
+        bool quirksTextEntry = false)
     {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
@@ -1441,6 +1455,16 @@ public static class Cascade
                 }
                 return bestKey is not null && bestIsUa;
             }
+            // Quirks-mode text entries (section 261): in a quirks
+            // document an input or textarea with no author-supplied
+            // box-sizing computes to border-box, so a specified size
+            // reads as the border box as Chrome reads it there; in
+            // standards mode (and for an author box-sizing of either
+            // value, in either mode) the cascaded value stands.
+            if (quirksTextEntry
+                && !(winners.TryGetValue("box-sizing", out var boxSizingWinner)
+                    && boxSizingWinner.Tier is not (0 or 5)))
+                values["box-sizing"] = "border-box";
             return (new(values,
                 MarginFromUserAgent("margin-top", "margin-block-start"),
                 MarginFromUserAgent("margin-bottom", "margin-block-end")), fontPx);

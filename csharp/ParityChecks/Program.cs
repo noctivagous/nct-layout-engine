@@ -66,7 +66,7 @@ var ctlDoc=new BrowserDocument();var ctlDiv=ctlDoc.CreateElement("div");var ctlI
 var famDoc=new BrowserDocument();var famDiv=famDoc.CreateElement("div");var famCheck=famDoc.CreateElement("input");famDoc.SetAttribute(famCheck,"type","checkbox");var famRadio=famDoc.CreateElement("input");famDoc.SetAttribute(famRadio,"type","radio");var famArea=famDoc.CreateElement("textarea");var famSelect=famDoc.CreateElement("select");var famOption=famDoc.CreateElement("option");famDoc.Insert(famDoc.DocumentNode,famDiv);famDoc.Insert(famDiv,famCheck);famDoc.Insert(famDiv,famRadio);famDoc.Insert(famDiv,famArea);famDoc.Insert(famArea,famDoc.CreateText("prefilled"));famDoc.Insert(famDiv,famSelect);famDoc.Insert(famSelect,famOption);famDoc.Insert(famOption,famDoc.CreateText("One"));var famStyles=Cascade.Compute(famDoc,CssStylesheet.CreateUserAgent());var famBoxes=BoxGeneration.Generate(famDoc,famStyles,null,new FakeControls());ControlKind? FamKind(BrowserDocument.Node n)=>famBoxes.All.First(b=>b.Value.SourceNodeId==n.Id).Value.Control;Check(FamKind(famCheck)==ControlKind.Checkbox&&FamKind(famRadio)==ControlKind.Radio&&FamKind(famArea)==ControlKind.TextArea&&FamKind(famSelect)==ControlKind.Select,"controls: checkbox, radio, textarea and select are classified through the host contract");var famLayout=DocumentLayout.Layout(famBoxes,famStyles,800,new FixedMeasurer());Check(Math.Abs(famLayout.Fragments.First(f=>f.SourceNodeId==famCheck.Id).BorderBox.Width-13)<0.01,"controls: a checkbox takes the host metrics with no UA border added");Check(Math.Abs(famLayout.Fragments.First(f=>f.SourceNodeId==famArea.Id).BorderBox.Width-126)<0.01,"controls: a textarea takes the host metrics plus the UA padding and border");Check(!famLayout.Fragments.Any(f=>f.Text=="prefilled")&&!famLayout.Fragments.Any(f=>f.Text=="One"),"controls: textarea content and select options make no text boxes (the host paints them)");
 var typDoc=new BrowserDocument();var typDiv=typDoc.CreateElement("div");BrowserDocument.Node TypInput(string t){var n=typDoc.CreateElement("input");typDoc.SetAttribute(n,"type",t);typDoc.Insert(typDiv,n);return n;}typDoc.Insert(typDoc.DocumentNode,typDiv);var typRange=TypInput("range");var typColor=TypInput("color");var typFile=TypInput("file");var typImage=TypInput("image");var typHidden=TypInput("hidden");var typDate=TypInput("date");var typStyles=Cascade.Compute(typDoc,CssStylesheet.CreateUserAgent());var typBoxes=BoxGeneration.Generate(typDoc,typStyles,null,new FakeControls());ControlKind? TypKind(BrowserDocument.Node n)=>typBoxes.All.First(b=>b.Value.SourceNodeId==n.Id).Value.Control;Check(TypKind(typRange)==ControlKind.Range&&TypKind(typColor)==ControlKind.Color&&TypKind(typFile)==ControlKind.File&&TypKind(typImage)==ControlKind.ImageButton&&TypKind(typHidden)==ControlKind.Hidden,"controls: range, color, file, image and hidden inputs are classified");Check(TypKind(typDate)==ControlKind.TextInput,"controls: date inputs are text-editable controls in this slice");var typLayout=DocumentLayout.Layout(typBoxes,typStyles,800,new FixedMeasurer());var hiddenFrag=typLayout.Fragments.First(f=>f.SourceNodeId==typHidden.Id);Check(hiddenFrag.BorderBox.Width==0&&hiddenFrag.BorderBox.Height==0,"controls: a hidden input's box is zero-sized");
 var cbDoc=new BrowserDocument();var cbDiv=cbDoc.CreateElement("div");cbDoc.Insert(cbDoc.DocumentNode,cbDiv);var cbBtn=cbDoc.CreateElement("button");cbDoc.Insert(cbDiv,cbBtn);cbDoc.Insert(cbBtn,cbDoc.CreateText("Go"));var cbStyles=Cascade.Compute(cbDoc,CssStylesheet.CreateUserAgent());var cbBoxes=BoxGeneration.Generate(cbDoc,cbStyles,null,new FakeControls());var cbLayout=DocumentLayout.Layout(cbBoxes,cbStyles,800,new FixedMeasurer());var cbBtnF=cbLayout.Fragments.First(f=>f.SourceNodeId==cbBtn.Id);
-Check(Math.Abs(cbLayout.Fragments[0].BorderBox.Height-24)<0.01&&Math.Abs(cbBtnF.BorderBox.Y)<0.01,"controls: a button aligns on its host baseline, so its line takes no strut descent (root h="+cbLayout.Fragments[0].BorderBox.Height+", btn y="+cbBtnF.BorderBox.Y+")");
+Check(Math.Abs(cbLayout.Fragments[0].BorderBox.Height-22)<0.01&&Math.Abs(cbBtnF.BorderBox.Y)<0.01,"controls: a button aligns on its host baseline, so its line takes no strut descent (root h="+cbLayout.Fragments[0].BorderBox.Height+", btn y="+cbBtnF.BorderBox.Y+")");
 // Fieldset/legend: the first legend straddles the top border — its
 // border box tops at the fieldset's border-box top, shrink-to-fit
 // wide; the remaining content stacks from the legend's bottom plus
@@ -478,18 +478,18 @@ sealed class FaceMeasurer : ITextMeasurer
 
 sealed class FakeControls : IControlInfoProvider
 {
-    public ControlMetrics? GetControlMetrics(string sourceNodeId, ControlKind kind, double fontSize, FontFace face) => kind switch
+    public ControlMetrics? GetControlMetrics(string sourceNodeId, ControlKind kind, double fontSize, FontFace face, double? lineHeightPx) => kind switch
     {
         ControlKind.TextInput => new ControlMetrics(100, 22, 16),
-        ControlKind.Checkbox or ControlKind.Radio => new ControlMetrics(13, 13),
+        ControlKind.Checkbox or ControlKind.Radio => new ControlMetrics(13, 13, BorderBox: true),
         ControlKind.TextArea => new ControlMetrics(120, 40, 16),
-        ControlKind.Select => new ControlMetrics(90, 24, 17),
-        ControlKind.Range => new ControlMetrics(120, 20),
-        ControlKind.Color => new ControlMetrics(58, 23),
+        ControlKind.Select => new ControlMetrics(90, 24, 17, BorderBox: true),
+        ControlKind.Range => new ControlMetrics(120, 20, BorderBox: true),
+        ControlKind.Color => new ControlMetrics(58, 23, BorderBox: true),
         ControlKind.File => new ControlMetrics(160, 24, 17),
         ControlKind.ImageButton => new ControlMetrics(24, 24),
         ControlKind.Hidden => new ControlMetrics(0, 0),
-        _ => new ControlMetrics(80, 24, 16),
+        _ => new ControlMetrics(80, 24, 16, BorderBox: true),
     };
 }
 

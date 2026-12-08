@@ -7,7 +7,7 @@ public enum BoxKind { Block, Inline, InlineBlock, Flex, Grid, Table, TableRowGro
 
 /// <summary>One box in the generated box tree. SourceNodeId is null for anonymous boxes; Text carries text-box content.
 /// ReplacedWidth/ReplacedHeight carry a replaced element's intrinsic size (images), when known.</summary>
-public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, bool MarkerInside = false, IReadOnlyList<string>? SplitAncestors = null, bool SplitContinuation = false, bool SplitContinued = false);
+public sealed record BoxData(string? SourceNodeId, BoxKind Kind, bool Anonymous = false, string? Text = null, int ColumnSpan = 1, int RowSpan = 1, double? ReplacedWidth = null, double? ReplacedHeight = null, string? Direction = null, bool ForcedBreak = false, ControlKind? Control = null, double? ControlBaseline = null, bool StraddledLegend = false, bool SvgViewportWidth = false, Rect? SvgBounds = null, AffineTransform? SvgTransform = null, SvgViewportSpec? SvgViewport = null, bool ReplacedRatioOnly = false, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, bool MarkerInside = false, IReadOnlyList<string>? SplitAncestors = null, bool SplitContinuation = false, bool SplitContinued = false, bool ControlMetricsBorderBox = false);
 
 /// <summary>The geometric list-marker glyphs (CSS Lists): the
 /// bullet shapes layout places as shapes rather than text.
@@ -51,14 +51,21 @@ public interface ISvgGeometryProvider
 /// side, keyed by source node id.</summary>
 public enum ControlKind { TextInput, Button, Checkbox, Radio, TextArea, Select, Range, Color, File, ImageButton, Hidden, Progress, Meter }
 
-/// <summary>Host-measured intrinsic size of a form control, with the
-/// same semantics as a replaced element's intrinsic size: it is the
+/// <summary>Host-measured intrinsic size of a form control. The
+/// default semantics are a replaced element's intrinsic size: the
 /// content-box size CSS sizing starts from (padding and border add
-/// on top, as they do for images). Baseline, when the control has
-/// one, is the offset of its text baseline from its content-box top
-/// (a button aligns on its label's baseline, not its bottom edge);
-/// null means the bottom-edge fallback, as for replaced elements.</summary>
-public readonly record struct ControlMetrics(double Width, double Height, double? Baseline = null);
+/// on top, as they do for images). BorderBox changes the terms for
+/// the families whose measured size already includes their UA
+/// chrome (buttons, selects, color, checkbox, radio, range): their
+/// numbers are the border-box total. Layout converts between the
+/// metrics' own terms and the element's box-sizing, so an author
+/// box-sizing never distorts an auto size in either direction;
+/// box-sizing governs only CSS-specified sizes. Baseline, when the
+/// control has one, is the offset of its text baseline from its
+/// content-box top (a button aligns on its label's baseline, not
+/// its bottom edge); null means the bottom-edge fallback, as for
+/// replaced elements.</summary>
+public readonly record struct ControlMetrics(double Width, double Height, double? Baseline = null, bool BorderBox = false);
 
 /// <summary>The control host contract, engine side: box generation
 /// classifies control elements (tag + type attribute) and asks the
@@ -67,7 +74,16 @@ public readonly record struct ControlMetrics(double Width, double Height, double
 /// focus, painting, editing, activation, accessibility records.</summary>
 public interface IControlInfoProvider
 {
-    ControlMetrics? GetControlMetrics(string sourceNodeId, ControlKind kind, double fontSize, FontFace face);
+    /// <summary>The control's intrinsic size at the given font.
+    /// lineHeightPx is the control's used line height in pixels
+    /// when its computed line-height is a definite value (a length,
+    /// a percentage or a number, resolved against its font size);
+    /// null when the computed value is normal, in which case the
+    /// font's natural line height rules. A control's used line
+    /// height is its own: the UA sheet gives controls
+    /// line-height: normal, so an ancestor's line-height never
+    /// reaches a control, as Chrome measures.</summary>
+    ControlMetrics? GetControlMetrics(string sourceNodeId, ControlKind kind, double fontSize, FontFace face, double? lineHeightPx);
 }
 
 /// <summary>Host-supplied intrinsic sizes for replaced elements, keyed by source node id.
@@ -358,6 +374,26 @@ public static class BoxGeneration
             if (!styles.TryGetValue(node.Id, out var style) || style.Get("font-size") is not { } raw) return parent;
             try { return CssCalc.Parse(raw).ResolveLength(new(parent, 16, parent, 0, 0)) ?? parent; }
             catch (FormatException) { return parent; }
+        }
+        // The control's used line height in pixels, or null when its
+        // computed line-height is normal (or absent): a number and a
+        // percentage resolve against the control's own font size, a
+        // length resolves with em against the font size and rem
+        // against 16 -- the StrutFrom computation in DocumentLayout,
+        // in box generation's viewport-free context.
+        double? ResolveLineHeightPx(BrowserDocument.Node node, double fontSize)
+        {
+            if (!styles.TryGetValue(node.Id, out var style) || style.Get("line-height") is not { } raw) return null;
+            var v = raw.Trim();
+            if (v.Length == 0 || v == "normal") return null;
+            if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var factor)) return Math.Max(0, factor * fontSize);
+            try
+            {
+                var c = CssCalc.Parse(v);
+                if (c.IsNumber) return Math.Max(0, c.Number * fontSize);
+                return c.ResolveLength(new(fontSize, 16, fontSize, 0, 0)) is { } px ? Math.Max(0, px) : null;
+            }
+            catch (FormatException) { return null; }
         }
         FontFace FaceOf(BrowserDocument.Node node)
         {
@@ -662,11 +698,13 @@ public static class BoxGeneration
             // host metrics remain the size of the CHILDLESS button.
             var control = ClassifyControl(source);
             double? controlBaseline = null;
+            bool controlMetricsBorderBox = false;
             if (control is { } controlKind)
             {
                 if (display == "inline") kind = BoxKind.InlineBlock;
-                if (controls!.GetControlMetrics(source.Id, controlKind, ResolveFontSize(source, inheritedFontSize), FaceOf(source)) is { } metrics)
-                { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; }
+                var controlFontSize = ResolveFontSize(source, inheritedFontSize);
+                if (controls!.GetControlMetrics(source.Id, controlKind, controlFontSize, FaceOf(source), ResolveLineHeightPx(source, controlFontSize)) is { } metrics)
+                { replacedWidth = metrics.Width; replacedHeight = metrics.Height; controlBaseline = metrics.Baseline; controlMetricsBorderBox = metrics.BorderBox; }
             }
             // The replaced-leaf branches above re-assign InlineBlock
             // for display:inline AFTER the flex/grid blockification
@@ -684,7 +722,7 @@ public static class BoxGeneration
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind == BoxKind.InlineBlock
                 && (replacedLeaf || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
                 kind = BoxKind.Block;
-            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors));
+            var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors, ControlMetricsBorderBox: controlMetricsBorderBox));
             all.Add(box);
             var children = EffectiveChildren(source);
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));

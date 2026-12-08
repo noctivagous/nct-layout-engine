@@ -1131,10 +1131,14 @@ public static class DocumentLayout
             // width (plus padding) whatever its content held, and
             // the distribution then grew that phantom (the HN
             // logo cell: 47.63 for a 24px column).
-            var specified = (box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context))
-                ?? ReplacedTransferredWidth(box, style, context)
-                ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
-            if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+            double? specified = box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context);
+            bool fromMetrics = false;
+            if (specified is null) specified = ReplacedTransferredWidth(box, style, context);
+            if (specified is null && !(box.Value.Control == ControlKind.Button && box.Children.Count > 0))
+            { specified = box.Value.ReplacedWidth; fromMetrics = box.Value.Control is not null; }
+            if (specified is { } w) borderWidth = fromMetrics
+                ? (box.Value.ControlMetricsBorderBox ? Math.Max(0, w) : Math.Max(0, w) + extras)
+                : style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidths)
             {
                 // A table's max-content is its columns' measure,
@@ -1289,10 +1293,14 @@ public static class DocumentLayout
             // width (plus padding) whatever its content held, and
             // the distribution then grew that phantom (the HN
             // logo cell: 47.63 for a 24px column).
-            var specified = (box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context))
-                ?? ReplacedTransferredWidth(box, style, context)
-                ?? (box.Value.Control == ControlKind.Button && box.Children.Count > 0 ? null : box.Value.ReplacedWidth);
-            if (specified is { } w) borderWidth = style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+            double? specifiedMin = box.Value.Kind == BoxKind.TableCell ? null : Length(style, "width", context);
+            bool fromMetricsMin = false;
+            if (specifiedMin is null) specifiedMin = ReplacedTransferredWidth(box, style, context);
+            if (specifiedMin is null && !(box.Value.Control == ControlKind.Button && box.Children.Count > 0))
+            { specifiedMin = box.Value.ReplacedWidth; fromMetricsMin = box.Value.Control is not null; }
+            if (specifiedMin is { } w) borderWidth = fromMetricsMin
+                ? (box.Value.ControlMetricsBorderBox ? Math.Max(0, w) : Math.Max(0, w) + extras)
+                : style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
             else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidthsMin)
             {
                 // The min-content side of section 212's rule.
@@ -1957,7 +1965,23 @@ public static class DocumentLayout
                             : definiteH * effW.Ratio + padding.Left + padding.Right + border.Left + border.Right)
                         : definiteH * effW.Ratio;
                 else if (box.Value.ReplacedRatioOnly) specifiedWidth = cbWidth;
-                else if (box.Value.ReplacedWidth is { } intrinsicWidth) specifiedWidth = intrinsicWidth;
+                else if (box.Value.ReplacedWidth is { } intrinsicWidth)
+                    // Control metrics are stated in their own terms
+                    // (ControlMetricsBorderBox): convert them into
+                    // the element's box-sizing terms so the definite
+                    // path below adds the edges exactly once. An
+                    // author box-sizing: border-box used to collapse
+                    // a text field to its content size with its
+                    // padding and border never added (the Slashdot
+                    // search field under the sheet's universal
+                    // border-box reset, section 261). A non-control
+                    // replaced element's intrinsic size is a content
+                    // size stated in the element's own terms, as
+                    // before.
+                    specifiedWidth = box.Value.Control is null ? intrinsicWidth
+                        : box.Value.ControlMetricsBorderBox
+                            ? (borderBoxSizing ? intrinsicWidth : Math.Max(0, intrinsicWidth - (padding.Left + padding.Right + border.Left + border.Right)))
+                            : (borderBoxSizing ? intrinsicWidth + padding.Left + padding.Right + border.Left + border.Right : intrinsicWidth);
                 else specifiedWidth = 300;
             }
             // Intrinsic sizing: width: min-content / max-content /
@@ -2195,6 +2219,14 @@ public static class DocumentLayout
             else if (heightReplaced && box.Value.ReplacedHeight is { } rh)
                 replacedHeight = box.Value.ReplacedWidth is { } rw && rw > 0 && ratioEligibleH ? rh * (contentWidth / rw) : rh;
             else if (heightReplaced && box.Value.ReplacedWidth is not null) replacedHeight = 150;
+            // A button with content sizes from that content (the
+            // button-grow below), never from the host metrics: the
+            // metrics are the childless button's size, and a button
+            // whose author edges are smaller than the UA's would
+            // otherwise keep the metrics height as a floor
+            // (section 261; the width path excludes it the same way).
+            if (box.Value.Control == ControlKind.Button && box.Children.Count > 0)
+                replacedHeight = null;
             double contentHeight, borderHeight;
             if (specifiedHeight is { } h)
             {
@@ -2220,14 +2252,21 @@ public static class DocumentLayout
                 }
                 else { contentHeight = Math.Max(0, h); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
             }
-            else if (replacedHeight is { } rph && borderBoxSizing && box.Value.Control is not null)
+            else if (replacedHeight is { } rph && box.Value.Control is not null && box.Value.ControlMetricsBorderBox)
             {
-                // A control's intrinsic size is stated in its sizing
-                // box: under border-box sizing the host's metrics
+                // The border-box control families (button, select,
+                // color, checkbox, radio, range): the host's metrics
                 // already include the control's padding and border
                 // (a button's preferred size in a browser is its
-                // border box), unlike an image's natural size, which
-                // is always a content size.
+                // border box), so they are the border height in
+                // either sizing mode. The content families (text
+                // fields, textareas, file, image buttons) fall to
+                // the content path below whatever the element's
+                // box-sizing says: an author border-box reset used
+                // to collapse a text field to its content height
+                // with its padding and border never added (the
+                // Slashdot search field, section 261). An image's
+                // natural size is always a content size.
                 borderHeight = Math.Max(0, rph); contentHeight = Math.Max(0, borderHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
             }
             else { contentHeight = replacedHeight ?? (ratioContentHeight is { } ratioH ? Math.Max(ratioH, naturalHeight) : naturalHeight); borderHeight = contentHeight + padding.Top + padding.Bottom + border.Top + border.Bottom; }
@@ -2949,7 +2988,18 @@ public static class DocumentLayout
                 {
                     var candidate = children[i];
                     var candidateStyle = StyleOf(candidate);
-                    if (candidate.Value.Text is null && IsPositionedOutOfFlow(candidateStyle)) break;
+                    // A positioned candidate with content already
+                    // gathered joins the run whatever its kind:
+                    // Collect emits its zero-size marker and the
+                    // run's registration seats it on the line it
+                    // would have occupied, so the text after it
+                    // continues that line instead of dropping to a
+                    // fresh one (the block-level run-split family,
+                    // section 260). A positioned candidate at an
+                    // empty run still breaks it: the block loop's
+                    // positioned branch seats those, as before.
+                    bool candidatePositioned = candidate.Value.Text is null && IsPositionedOutOfFlow(candidateStyle);
+                    if (candidatePositioned && run.Count == 0) break;
                     // A floated box of ANY kind joins the run:
                     // Collect's float placement is kind-agnostic,
                     // so a floated div after inline content anchors
@@ -2962,7 +3012,7 @@ public static class DocumentLayout
                     // branch above takes it at the cursor, as
                     // before.
                     bool candidateFloats = candidate.Value.Text is null && candidateStyle?.Get("float") is "left" or "right";
-                    if (!candidateFloats && candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
+                    if (!candidateFloats && !candidatePositioned && candidate.Value.Kind is not (BoxKind.Inline or BoxKind.InlineBlock) && !IsInlineLevelAtomic(candidate)) break;
                     run.Add(candidate); i++;
                 }
                 double runY = cursor + (prevBottomMargin is { } p ? BlockFormatting.CollapseMargins([p, 0]) : 0);
@@ -4028,8 +4078,22 @@ public static class DocumentLayout
                 pendingSpace = 0; pendingOwners = []; pendingNoBreak = false;
                 if (inlineFragments.Count == 0) return;
                 var last = inlineFragments[^1];
-                if (breakNodes.ContainsKey(last.Id)) return; // line-leading after a break: trimmed
-                if (last.TrailingHang > 0) return; // a space is already carried: collapse keeps one
+                // A positioned marker is transparent to white-space
+                // collapsing (section 260): the collapse checks look
+                // past any trailing markers to the last content
+                // fragment, so a space on each side of a marker
+                // collapses to one, exactly as if the marker were
+                // not there. The hang itself still attaches to the
+                // last item when no earlier space is carried.
+                var probe = last;
+                for (int pi = inlineFragments.Count - 1; pi >= 0; pi--)
+                {
+                    if (inlineFragments[pi].Id.EndsWith("#pos", StringComparison.Ordinal)) continue;
+                    probe = inlineFragments[pi];
+                    break;
+                }
+                if (breakNodes.ContainsKey(probe.Id)) return; // line-leading after a break: trimmed
+                if (probe.TrailingHang > 0) return; // a space is already carried: collapse keeps one
                 lastGap = (sp, owners);
                 if (inlineEdges.ContainsKey(last.Id))
                 {
@@ -5259,7 +5323,13 @@ public static class DocumentLayout
                                 for (int fi = 0; fi < frags.Count; fi++) if (frags[fi] == markerId) { mi = fi; break; }
                                 bool trailing = mi >= 0;
                                 for (int fi = mi + 1; trailing && fi < frags.Count; fi++)
-                                    if (!markerIds.Contains(frags[fi])) trailing = false;
+                                    // A forced break after the marker
+                                    // is not following content: the
+                                    // line ends at the break, so the
+                                    // space before the marker is the
+                                    // line's trailing hang and trims
+                                    // the same way (section 260).
+                                    if (!markerIds.Contains(frags[fi]) && !breakNodes.ContainsKey(frags[fi])) trailing = false;
                                 if (trailing)
                                 {
                                     double trim = 0;
