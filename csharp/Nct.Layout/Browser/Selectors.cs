@@ -242,6 +242,29 @@ public sealed class BrowserSelector
                                 tests.Add(new(':',name,null,args,null,anchors));
                                 continue;
                             }
+                            case "host": case "host-context":
+                            {
+                                // :host() / :host-context() take one
+                                // compound selector per argument (CSS
+                                // Scoping): a combinator inside is
+                                // rejected here because Parse accepts
+                                // full complex selectors.
+                                var args=new List<BrowserSelector>();
+                                foreach(var piece in SplitTopLevel(arg))
+                                {
+                                    var trimmed=piece.Trim();
+                                    if(trimmed.Length==0)throw new FormatException($"Empty selector in :{name}().");
+                                    var sub=Parse(trimmed,0);
+                                    if(sub.parts.Count!=1)throw new FormatException($":{name}() takes a compound selector.");
+                                    args.Add(sub);
+                                }
+                                if(args.Count==0)throw new FormatException($"Empty selector in :{name}().");
+                                var best=args[0].Specificity;
+                                foreach(var a in args)if(a.Specificity.CompareTo(best)>0)best=a.Specificity;
+                                ids+=best.Ids;classes+=best.Classes+1;types+=best.Types;
+                                tests.Add(new(':',name,null,args));
+                                continue;
+                            }
                             case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type":
                                 tests.Add(new(':',name,null,null,ParseNth(arg,name)));classes++;continue;
                             case "lang": case "dir":
@@ -250,6 +273,9 @@ public sealed class BrowserSelector
                                 throw new FormatException($"Unsupported functional pseudo-class :{name}().");
                         }
                     }
+                    // Bare :host is the host element itself (CSS Scoping);
+                    // bare :host-context stays invalid (functional only).
+                    if(name=="host"){tests.Add(new(':',name));classes++;continue;}
                     if(StructuralPseudos.Contains(name)||StatePseudos.Contains(name)||DynamicPseudos.Contains(name)){tests.Add(new(':',name));classes++;continue;}
                     // The vendor-prefixed spelling of :any-link is
                     // the same state in Chrome (its UA sheet and a
@@ -428,6 +454,14 @@ public sealed class BrowserSelector
     private bool MatchCore(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,out BrowserDocument.Node? leftmost,InteractionState? interaction=null,bool origin=false)
     {
         leftmost=null;
+        // The flat-tree hop: an ancestor walk that reaches the
+        // scope shadow root continues at the host when the part
+        // to match here is a :host/:host-context compound (that
+        // compound names the host position in the flat tree).
+        // Parts without host tests keep the scope boundary, so
+        // document selectors still cannot reach into (or out of)
+        // a shadow tree.
+        if(ReferenceEquals(node,scope)&&parts[index].Tests.Any(static t=>t.Kind==':'&&(t.Name=="host"||t.Name=="host-context"))&&ShadowHostFor(document,scope) is { } hopHost)node=hopHost;
         if(!MatchesPart(document,scope,node,parts[index],interaction,origin&&index==parts.Count-1))return false;
         if(index==0){leftmost=node;return true;}
         if(ReferenceEquals(node,scope))return false;
@@ -625,6 +659,20 @@ public sealed class BrowserSelector
             case "focus-visible": return interaction?.FocusedNodeId is { } visibleId&&node.Id==visibleId;
             case "focus-within": return IsSelfOrAncestor(document,node,interaction?.FocusedNodeId);
             case "target": return interaction?.FragmentId is { Length: > 0 } fragment&&node.GetAttribute("id")==fragment;
+            case "host": case "host-context":
+            {
+                // :host matches the host of the shadow tree under
+                // evaluation; :host() additionally requires the
+                // host itself to match its argument; :host-context()
+                // requires the host or any of its outer ancestors
+                // to match. Outside a shadow context nothing
+                // matches (the document tree has no host).
+                if(ShadowHostFor(document,scope) is not { } hostNode)return false;
+                if(node.Id!=hostNode.Id)return false;
+                if(test.Name=="host")
+                    return test.Args is null||test.Args.Any(a=>a.Matches(document,document.DocumentNode,hostNode,interaction));
+                return test.Args is not null&&test.Args.Any(a=>HostContextMatches(document,hostNode,a,interaction));
+            }
             case "nth-child": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:false).Index);
             case "nth-last-child": { var p=SiblingPosition(node,ofType:false); return NthMatches(test.Nth!.Value,p.Count-p.Index+1); }
             case "nth-of-type": return NthMatches(test.Nth!.Value,SiblingPosition(node,ofType:true).Index);
@@ -677,6 +725,39 @@ public sealed class BrowserSelector
             default: return false; // no interaction state supplied, or a pseudo-class with no state model here
         }
     }
+
+    /// <summary>The shadow host for a selector scope: the host
+    /// when the scope is itself a shadow root, otherwise the host
+    /// of the nearest enclosing shadow tree (a query scope inside
+    /// one). Null in the plain document tree, where :host and
+    /// :host-context never match.</summary>
+    private static BrowserDocument.Node? ShadowHostFor(BrowserDocument document,BrowserDocument.Node scope)
+    {
+        if(document.HostOf(scope) is { } direct)return direct;
+        for(var n=scope.Parent;n is not null;n=n.Parent)
+            if(document.HostOf(n) is { } outer)return outer;
+        return null;
+    }
+
+    /// <summary>:host-context argument test: the host or any of
+    /// its outer ancestors matches the (single-compound)
+    /// argument, evaluated in document scope.</summary>
+    private static bool HostContextMatches(BrowserDocument document,BrowserDocument.Node host,BrowserSelector arg,InteractionState? interaction=null)
+    {
+        for(var n=host;n is not null;n=n.Parent)
+        {
+            if(n.Kind!=BrowserNodeKind.Element)continue;
+            if(arg.Matches(document,document.DocumentNode,n,interaction))return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether any compound carries a :host or
+    /// :host-context test: such a rule can only match the shadow
+    /// host (or, through the scope hop, its outer chain), so the
+    /// scoped cascade evaluates it against the host
+    /// explicitly.</summary>
+    public bool UsesHost=>parts.Any(static p=>p.Tests.Any(static t=>t.Kind==':'&&(t.Name=="host"||t.Name=="host-context")));
 
     /// <summary>True when node is the named element or one of its
     /// ancestors — the shape of :hover, :active and :focus-within,
