@@ -463,7 +463,7 @@ public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values, bo
 public static class Cascade
 {
     public static readonly IReadOnlySet<string> InheritedProperties = new HashSet<string>(StringComparer.Ordinal)
-    { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "list-style-position", "list-style-image", "direction", "word-break", "line-break" };
+    { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "list-style-position", "list-style-image", "direction", "word-break", "line-break", "letter-spacing", "word-spacing" };
 
     public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null) =>
         Compute(document, [stylesheet], initialValues, null);

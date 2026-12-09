@@ -4,7 +4,7 @@ namespace Nct.Layout.Browser;
 
 /// <summary>One painted unit in paint order: a block box's rects, or one inline fragment (a word or an inline-block).
 /// Text fragments also carry their resolved font size and color, since text nodes have no computed style of their own.</summary>
-public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, IReadOnlyList<string>? SplitUnionFor = null);
+public sealed record Fragment(string BoxId, string? SourceNodeId, Rect BorderBox, Rect ContentBox, string? Text, double FontSize = 0, string? Color = null, string? FontFamily = null, int FontWeight = 400, bool FontItalic = false, int SourceOffset = -1, double GlyphOffsetX = 0, bool HitTestTransparent = false, Rect? PaddingBox = null, string? MarkerText = null, ListMarkerGlyph MarkerGlyph = ListMarkerGlyph.None, IReadOnlyList<string>? SplitUnionFor = null, double LetterSpacing = 0, double WordSpacing = 0);
 
 /// <summary>One word fragment of a laid-out line, with its final placed rect and the face it was measured with.
 /// Line fragments are listed in VISUAL order (left to right as displayed); SourceOffset is the fragment's
@@ -808,7 +808,7 @@ public static class DocumentLayout
         /// properties are in the cascade's inherited set, so an element's own
         /// computed style usually carries the final values already; the
         /// inherited face covers text in boxes whose source has no style.</summary>
-        private static FontFace FaceOf(ComputedStyle? style, FontFace inherited)
+        private FontFace FaceOf(ComputedStyle? style, FontFace inherited)
         {
             if (style is null) return inherited;
             var weight = inherited.Weight;
@@ -826,7 +826,12 @@ public static class DocumentLayout
                 "normal" => false,
                 _ => inherited.Italic,
             };
-            return new FontFace(style.Get("font-family") ?? inherited.Family, weight, italic);
+            var letter = FontFace.ParseSpacing(style.Get("letter-spacing"), RootFontSize)
+                ?? (inherited.LetterSpacingPx, inherited.LetterSpacingEm);
+            var word = FontFace.ParseSpacing(style.Get("word-spacing"), RootFontSize)
+                ?? (inherited.WordSpacingPx, inherited.WordSpacingEm);
+            return new FontFace(style.Get("font-family") ?? inherited.Family, weight, italic,
+                letter.Item1, letter.Item2, word.Item1, word.Item2);
         }
 
         private (double Row, double Column) Gaps(ComputedStyle? style, CssLengthContext context)
@@ -2535,7 +2540,8 @@ public static class DocumentLayout
                     fragments.Add(new(box.Id, box.Value.SourceNodeId, markerRect, markerRect, markerText,
                         FontSize: fontSize, Color: style?.Get("color"), FontFamily: style?.Get("font-family"),
                         FontWeight: markerFace.Weight, FontItalic: markerFace.Italic,
-                        HitTestTransparent: true, MarkerText: markerText));
+                        HitTestTransparent: true, MarkerText: markerText,
+                        LetterSpacing: markerFace.LetterSpacingAt(fontSize), WordSpacing: markerFace.WordSpacingAt(fontSize)));
                 }
             }
             if (svgRoot) fragments.AddRange(LayoutSvgSubtree(box, contentBox));
@@ -6118,7 +6124,7 @@ public static class DocumentLayout
                 else if (words.TryGetValue(fragment.Id, out var wv))
                 {
                     var (source, word, wordFontSize, wordColor, wordFace, runOffset, sourceOffset) = wv;
-                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor, wordFace.Family, wordFace.Weight, wordFace.Italic, sourceOffset, GlyphOffsetOf(fragment.Id)));
+                    fragments.Add(new(fragment.Id, source.Value.SourceNodeId, rect, rect, word, wordFontSize, wordColor, wordFace.Family, wordFace.Weight, wordFace.Italic, sourceOffset, GlyphOffsetOf(fragment.Id), LetterSpacing: wordFace.LetterSpacingAt(wordFontSize), WordSpacing: wordFace.WordSpacingAt(wordFontSize)));
                 }
                 else if (breakNodes.TryGetValue(fragment.Id, out var brInfo))
                 {

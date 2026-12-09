@@ -405,7 +405,9 @@ public static class BoxGeneration
                 _ => 400,
             };
             bool italic = style.Get("font-style") is "italic" or "oblique";
-            return new FontFace(style.Get("font-family"), weight, italic);
+            var letter = FontFace.ParseSpacing(style.Get("letter-spacing"), 16) ?? (0.0, 0.0);
+            var word = FontFace.ParseSpacing(style.Get("word-spacing"), 16) ?? (0.0, 0.0);
+            return new FontFace(style.Get("font-family"), weight, italic, letter.Item1, letter.Item2, word.Item1, word.Item2);
         }
         ControlKind? ClassifyControl(BrowserDocument.Node source) =>
             controls is null ? null : ClassifyControlNode(source);
