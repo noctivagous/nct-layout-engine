@@ -1408,6 +1408,194 @@ public static class DocumentLayout
         /// rows that should stack, dropping cell padding and the
         /// spacing: the floated kernel #latest table measured
         /// 305.9 against the algorithm's own 205.</summary>
+        // ----- collapsing borders (section 277) -----
+        // Chrome's measured geometry is exactly the CSS 2.1
+        // section 17.6.2 model reduced to what moves boxes: a
+        // grid line's resolved width is 0 when any adjoining
+        // border is hidden, else the widest adjoining non-none
+        // border (style and source precedence choose which
+        // border PAINTS, never how wide the line is); each cell's
+        // border box carries half of each adjoining line, and
+        // the table's border box ends at the outer lines' halves.
+
+        private static string? ExpandEdgeToken(string shorthand, string side)
+        {
+            var parts = CssShorthand.Tokenize(shorthand);
+            if (parts.Count == 0) return null;
+            return side switch
+            {
+                "top" => parts[0],
+                "right" => parts.Count > 1 ? parts[1] : parts[0],
+                "bottom" => parts.Count > 2 ? parts[2] : parts[0],
+                _ => parts.Count > 3 ? parts[3] : parts.Count > 1 ? parts[1] : parts[0],
+            };
+        }
+
+        private static string? BorderStyleToken(ComputedStyle style, string side)
+        {
+            if (style.Get($"border-{side}-style") is { } longhand) return longhand;
+            if (style.Get("border-style") is { } shorthand) return ExpandEdgeToken(shorthand, side);
+            return null;
+        }
+
+        private static string? BorderWidthToken(ComputedStyle style, string side)
+        {
+            if (style.Get($"border-{side}-width") is { } longhand) return longhand;
+            if (style.Get("border-width") is { } shorthand) return ExpandEdgeToken(shorthand, side);
+            return null;
+        }
+
+        /// <summary>One side of a box's border for the collapsing
+        /// resolution: the width that competes for its grid line
+        /// (0 for a none style) and whether the style is hidden
+        /// (a hidden border suppresses the whole line). The
+        /// keyword widths resolve at their CSS values (thin 1,
+        /// medium 3, thick 5).</summary>
+        private (double Width, bool Hidden) BorderSideOf(TreeDocument<BoxData>.Node node, string side, CssLengthContext context)
+        {
+            var style = StyleOf(node);
+            if (style is null) return (0, false);
+            var styleValue = (BorderStyleToken(style, side) ?? "none").Trim().ToLowerInvariant();
+            if (styleValue == "hidden") return (0, true);
+            if (styleValue == "none") return (0, false);
+            var edges = Edges(style, "border-width", context);
+            double width = side switch
+            {
+                "top" => edges.Top,
+                "right" => edges.Right,
+                "bottom" => edges.Bottom,
+                _ => edges.Left,
+            };
+            if (BorderWidthToken(style, side) is { } raw)
+                width = raw.Trim().ToLowerInvariant() switch
+                {
+                    "thin" => 1,
+                    "medium" => 3,
+                    "thick" => 5,
+                    _ => width,
+                };
+            return (Math.Max(0, width), false);
+        }
+
+        /// <summary>The resolved collapsing-border grid for one
+        /// table: each cell's four half-line insets, and the
+        /// table's four edge allowances (the outer lines' halves,
+        /// which TableFormatting places around the tracks).</summary>
+        private sealed record CollapseGrid(IReadOnlyDictionary<string, (double Left, double Top, double Right, double Bottom)> Halves, double EdgeLeft, double EdgeTop, double EdgeRight, double EdgeBottom);
+
+        private CollapseGrid ComputeCollapseGrid(
+            TreeDocument<BoxData>.Node tableBox,
+            IReadOnlyList<(TreeDocument<BoxData>.Node Row, TreeDocument<BoxData>.Node? Group)> rowEntries,
+            IReadOnlyList<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group)> columnBoxes,
+            IReadOnlyList<(TreeDocument<BoxData>.Node Cell, int Row, int Col)> cells,
+            int rows, int columns, CssLengthContext context)
+        {
+            var occupant = new Dictionary<(int, int), (TreeDocument<BoxData>.Node Cell, int Row, int Col, int RowSpan, int ColSpan)>();
+            foreach (var (cell, r, c) in cells)
+            {
+                int rs = Math.Min(cell.Value.RowSpan, rows - r), cs = cell.Value.ColumnSpan;
+                for (int dr = 0; dr < rs; dr++) for (int dc = 0; dc < cs; dc++) occupant[(r + dr, c + dc)] = (cell, r, c, rs, cs);
+            }
+            // Column element index ranges, by cumulative span.
+            var columnRanges = new List<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group, int Start, int Span)>();
+            {
+                int ci = 0;
+                foreach (var (col, group) in columnBoxes)
+                {
+                    int span = Math.Max(1, col.Value.ColumnSpan);
+                    columnRanges.Add((col, group, ci, span));
+                    ci += span;
+                }
+            }
+            (TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group)? ColumnAt(int index)
+            {
+                foreach (var range in columnRanges)
+                    if (index >= range.Start && index < range.Start + range.Span) return (range.Col, range.Group);
+                return null;
+            }
+            static double ResolveLine(List<(double Width, bool Hidden)> candidates)
+            {
+                double w = 0;
+                foreach (var (width, hidden) in candidates)
+                {
+                    if (hidden) return 0;
+                    if (width > w) w = width;
+                }
+                return w;
+            }
+            // The vertical grid line at column boundary b, in row
+            // r's segment.
+            double VerticalLine(int r, int b)
+            {
+                var candidates = new List<(double, bool)>();
+                if (b > 0 && occupant.TryGetValue((r, b - 1), out var leftCell) && leftCell.Col + leftCell.ColSpan == b)
+                    candidates.Add(BorderSideOf(leftCell.Cell, "right", context));
+                if (b < columns && occupant.TryGetValue((r, b), out var rightCell) && rightCell.Col == b)
+                    candidates.Add(BorderSideOf(rightCell.Cell, "left", context));
+                if (b > 0 && ColumnAt(b - 1) is { } colL) { candidates.Add(BorderSideOf(colL.Col, "right", context)); if (colL.Group is { } gL) candidates.Add(BorderSideOf(gL, "right", context)); }
+                if (b < columns && ColumnAt(b) is { } colR) { candidates.Add(BorderSideOf(colR.Col, "left", context)); if (colR.Group is { } gR) candidates.Add(BorderSideOf(gR, "left", context)); }
+                if (b == 0 || b == columns)
+                {
+                    var side = b == 0 ? "left" : "right";
+                    candidates.Add(BorderSideOf(tableBox, side, context));
+                    if (r >= 0 && r < rowEntries.Count)
+                    {
+                        candidates.Add(BorderSideOf(rowEntries[r].Row, side, context));
+                        if (rowEntries[r].Group is { } rowGroup) candidates.Add(BorderSideOf(rowGroup, side, context));
+                    }
+                }
+                return ResolveLine(candidates);
+            }
+            // The horizontal grid line at row boundary b, in
+            // column c's segment.
+            double HorizontalLine(int b, int c)
+            {
+                var candidates = new List<(double, bool)>();
+                if (b > 0 && occupant.TryGetValue((b - 1, c), out var topCell) && topCell.Row + topCell.RowSpan == b)
+                    candidates.Add(BorderSideOf(topCell.Cell, "bottom", context));
+                if (b < rows && occupant.TryGetValue((b, c), out var bottomCell) && bottomCell.Row == b)
+                    candidates.Add(BorderSideOf(bottomCell.Cell, "top", context));
+                if (b > 0) { candidates.Add(BorderSideOf(rowEntries[b - 1].Row, "bottom", context)); if (rowEntries[b - 1].Group is { } gT) candidates.Add(BorderSideOf(gT, "bottom", context)); }
+                if (b < rows) { candidates.Add(BorderSideOf(rowEntries[b].Row, "top", context)); if (rowEntries[b].Group is { } gB) candidates.Add(BorderSideOf(gB, "top", context)); }
+                if (b == 0 || b == rows)
+                {
+                    var side = b == 0 ? "top" : "bottom";
+                    candidates.Add(BorderSideOf(tableBox, side, context));
+                    if (ColumnAt(c) is { } col) { candidates.Add(BorderSideOf(col.Col, side, context)); if (col.Group is { } colGroup) candidates.Add(BorderSideOf(colGroup, side, context)); }
+                }
+                return ResolveLine(candidates);
+            }
+            var halves = new Dictionary<string, (double, double, double, double)>(StringComparer.Ordinal);
+            foreach (var (cell, r, c) in cells)
+            {
+                int rs = Math.Min(cell.Value.RowSpan, rows - r), cs = cell.Value.ColumnSpan;
+                double hl = 0, hr = 0, ht = 0, hb = 0;
+                for (int rr = r; rr < r + rs; rr++)
+                {
+                    hl = Math.Max(hl, VerticalLine(rr, c) / 2);
+                    hr = Math.Max(hr, VerticalLine(rr, c + cs) / 2);
+                }
+                for (int cc = c; cc < c + cs; cc++)
+                {
+                    ht = Math.Max(ht, HorizontalLine(r, cc) / 2);
+                    hb = Math.Max(hb, HorizontalLine(r + rs, cc) / 2);
+                }
+                halves[cell.Id] = (hl, ht, hr, hb);
+            }
+            double edgeLeft = 0, edgeRight = 0, edgeTop = 0, edgeBottom = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                edgeLeft = Math.Max(edgeLeft, VerticalLine(r, 0) / 2);
+                edgeRight = Math.Max(edgeRight, VerticalLine(r, columns) / 2);
+            }
+            for (int c = 0; c < columns; c++)
+            {
+                edgeTop = Math.Max(edgeTop, HorizontalLine(0, c) / 2);
+                edgeBottom = Math.Max(edgeBottom, HorizontalLine(rows, c) / 2);
+            }
+            return new(halves, edgeLeft, edgeTop, edgeRight, edgeBottom);
+        }
+
         /// <summary>A table cell's specified width in track
         /// (border-box) space: the resolved width plus the cell's
         /// padding and border under content-box sizing (as-is
@@ -1451,17 +1639,20 @@ public static class DocumentLayout
             }
             // The collapsing model has no border-spacing (section
             // 267): the intrinsic measure states none either.
-            if (style?.Get("border-collapse") == "collapse") { columnGap = 0; rowGap = 0; }
+            bool collapse = style?.Get("border-collapse") == "collapse";
+            if (collapse) { columnGap = 0; rowGap = 0; }
             var rowEntries = new List<TreeDocument<BoxData>.Node>();
+            var rowPairs = new List<(TreeDocument<BoxData>.Node Row, TreeDocument<BoxData>.Node? Group)>();
             foreach (var child in box.Children)
             {
-                if (child.Value.Kind == BoxKind.TableRow) rowEntries.Add(child);
+                if (child.Value.Kind == BoxKind.TableRow) { rowEntries.Add(child); rowPairs.Add((child, null)); }
                 else if (child.Value.Kind == BoxKind.TableRowGroup)
-                    foreach (var row in child.Children.Where(c => c.Value.Kind == BoxKind.TableRow)) rowEntries.Add(row);
+                    foreach (var row in child.Children.Where(c => c.Value.Kind == BoxKind.TableRow)) { rowEntries.Add(row); rowPairs.Add((row, child)); }
             }
             int rows = rowEntries.Count;
             var occupied = new HashSet<(int, int)>();
             var cells = new List<TableCell>();
+            var cellNodes = new List<(TreeDocument<BoxData>.Node Cell, int Row, int Col)>();
             int columns = 0;
             for (int r = 0; r < rows; r++)
             {
@@ -1471,26 +1662,53 @@ public static class DocumentLayout
                     while (occupied.Contains((r, c))) c++;
                     int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
                     for (int dr = 0; dr < rs; dr++) for (int dc = 0; dc < cs; dc++) occupied.Add((r + dr, c + dc));
-                    double max = MaxContentOuter(cell, fontSize);
-                    // A specified width raises the cell's
-                    // max-content contribution to at least itself
-                    // (in track space): the table's preferred width
-                    // accounts for what the author asked the column
-                    // to be, as the layout path's desired width does.
-                    if (CellSpecifiedOuterWidth(cell, fontSize, null) is { } specifiedMax) max = Math.Max(max, specifiedMax);
-                    cells.Add(new(cell.Id, r, c, new IntrinsicWidths(Math.Min(MinContentOuter(cell, fontSize), max), max), 0, rs, cs));
+                    cellNodes.Add((cell, r, c));
                     columns = Math.Max(columns, c + cs);
                     c += cs;
                 }
             }
-            if (rows == 0 || columns == 0 || cells.Count == 0) return null;
-            var intrinsic = TableFormatting.Layout(new Point(0, 0), rows, columns, cells, 0, columnGap, rowGap).IntrinsicWidth;
+            if (rows == 0 || columns == 0 || cellNodes.Count == 0) return null;
+            // The collapsing grid (section 277): a cell's
+            // contribution is its outer measure with its own full
+            // borders swapped for its resolved half-lines, and the
+            // grid's edge allowances ride on the result. Column
+            // elements do not take part here (the layout path
+            // resolves them); the intrinsic consumer is an
+            // approximation by design.
+            CollapseGrid? grid = collapse
+                ? ComputeCollapseGrid(box, rowPairs, [], cellNodes, rows, columns, widthContext)
+                : null;
+            foreach (var (cell, r, c) in cellNodes)
+            {
+                int cs = cell.Value.ColumnSpan, rs = Math.Min(cell.Value.RowSpan, rows - r);
+                double max = MaxContentOuter(cell, fontSize);
+                double min = MinContentOuter(cell, fontSize);
+                double? specified = CellSpecifiedOuterWidth(cell, fontSize, null);
+                if (grid is not null)
+                {
+                    var full = Edges(StyleOf(cell), "border-width", widthContext);
+                    var hb = grid.Halves[cell.Id];
+                    double swap = -full.Left - full.Right + hb.Left + hb.Right;
+                    max = Math.Max(0, max + swap);
+                    min = Math.Max(0, min + swap);
+                    if (specified is { } sv) specified = Math.Max(0, sv + swap);
+                }
+                // A specified width raises the cell's
+                // max-content contribution to at least itself
+                // (in track space): the table's preferred width
+                // accounts for what the author asked the column
+                // to be, as the layout path's desired width does.
+                if (specified is { } specifiedMax) max = Math.Max(max, specifiedMax);
+                cells.Add(new(cell.Id, r, c, new IntrinsicWidths(Math.Min(min, max), max), 0, rs, cs));
+            }
+            var intrinsic = TableFormatting.Layout(new Point(0, 0), rows, columns, cells, 0, columnGap, rowGap, 0, false, null, null,
+                grid?.EdgeLeft ?? 0, grid?.EdgeTop ?? 0, grid?.EdgeRight ?? 0, grid?.EdgeBottom ?? 0).IntrinsicWidth;
             return new IntrinsicWidths(intrinsic.MinContent + 2 * columnGap, intrinsic.MaxContent + 2 * columnGap);
         }
 
         private (double Height, double UsedContentWidth, List<Fragment> Fragments) LayoutTableChildren(TreeDocument<BoxData>.Node box, ComputedStyle? style, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope)
         {
-            if (style?.Get("border-collapse") == "collapse") note("border-collapse: collapse -- border conflict resolution is not modelled in this slice; spacing and the table's own padding follow the collapsing model (section 267).");
+            bool collapse = style?.Get("border-collapse") == "collapse";
             var widthContext = Ctx(fontSize, FaceOf(style, FontFace.Default), contentWidth, viewportWidth, viewportHeight);
             double columnGap = 0, rowGap = 0;
             var spacing = style?.Get("border-spacing");
@@ -1565,9 +1783,26 @@ public static class DocumentLayout
                 }
                 return captionFragments.Count > 0 ? (restHeight, contentWidth, captionFragments) : (0, 0, []);
             }
+            // The collapsing grid (section 277): resolved lines,
+            // per-cell half-line insets and the table's edge
+            // allowances. A cell's contributions to the track
+            // sizing swap its own full borders for its half-lines;
+            // SpecOuter states a specified width in the same
+            // swapped terms.
+            CollapseGrid? grid = collapse ? ComputeCollapseGrid(box, rowEntries, columnBoxes, cells, rows, columns, widthContext) : null;
+            double SwapBorders(TreeDocument<BoxData>.Node cell, double outer)
+            {
+                if (grid is null) return outer;
+                var full = Edges(StyleOf(cell), "border-width", widthContext);
+                var hb = grid.Halves[cell.Id];
+                return Math.Max(0, outer - full.Left - full.Right + hb.Left + hb.Right);
+            }
+            double? SpecOuter(TreeDocument<BoxData>.Node cell) =>
+                CellSpecifiedOuterWidth(cell, fontSize, contentWidth) is { } sv ? SwapBorders(cell, sv) : null;
             var intrinsics = cells.ToDictionary(x => x.Cell.Id, x =>
             {
-                double max = MaxContentOuter(x.Cell, fontSize);
+                double max = SwapBorders(x.Cell, MaxContentOuter(x.Cell, fontSize));
+                double min = SwapBorders(x.Cell, MinContentOuter(x.Cell, fontSize));
                 // The specified-width fold, as in
                 // TableIntrinsicWidths: the cell's max-content
                 // contribution is at least its specified width,
@@ -1577,8 +1812,8 @@ public static class DocumentLayout
                 // without the fold the table wrapped at the
                 // content's 9px and the distribution's shrink
                 // branch discarded the specified width entirely).
-                if (CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth) is { } specifiedMax) max = Math.Max(max, specifiedMax);
-                return new IntrinsicWidths(Math.Min(MinContentOuter(x.Cell, fontSize), max), max);
+                if (SpecOuter(x.Cell) is { } specifiedMax) max = Math.Max(max, specifiedMax);
+                return new IntrinsicWidths(Math.Min(min, max), max);
             }, StringComparer.Ordinal);
             int RowSpanOf(TreeDocument<BoxData>.Node cell, int row) => Math.Min(cell.Value.RowSpan, rows - row);
             // A cell's specified width (CSS width, including the width
@@ -1610,7 +1845,7 @@ public static class DocumentLayout
                 if (rowHeight is null || rowHeight == "auto" || rowHeight.EndsWith('%')) continue;
                 try { rowMinHeights[r] = CssCalc.Parse(rowHeight).ResolveLength(widthContext); } catch (FormatException) { }
             }
-            var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth), s.Pct); }).ToList();
+            var proto = cells.Select(x => { var s = SpecifiedOf(x.Cell); return new TableCell(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], 0, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, SpecOuter(x.Cell), s.Pct); }).ToList();
             // The table's own specified width (style or width-attribute
             // hint) makes its columns fill the resolved content width.
             double? exactWidth = style?.Get("width") is { } tableWidth && tableWidth != "auto" ? contentWidth : null;
@@ -1649,19 +1884,41 @@ public static class DocumentLayout
             var trackOrigin = new Point(contentX + columnGap, contentY + captionTopHeight + rowGap);
             double trackAvailable = Math.Max(0, contentWidth - 2 * columnGap);
             double? trackExact = exactWidth is { } ew ? Math.Max(0, ew - 2 * columnGap) : null;
-            var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights).ColumnWidths;
+            var widths = TableFormatting.Layout(trackOrigin, rows, columns, proto, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights,
+                grid?.EdgeLeft ?? 0, grid?.EdgeTop ?? 0, grid?.EdgeRight ?? 0, grid?.EdgeBottom ?? 0).ColumnWidths;
             var laidCells = new List<((TreeDocument<BoxData>.Node Cell, int Row, int Col) X, BoxLayout Laid, int ScopeStart, int ScopeCount)>();
             var finalCells = new List<TableCell>();
             foreach (var x in cells)
             {
                 double spanWidth = widths.Skip(x.Col).Take(x.Cell.Value.ColumnSpan).Sum() + columnGap * (x.Cell.Value.ColumnSpan - 1);
+                // In the collapsing model the cell is laid out at
+                // its full-border width (its own layout knows
+                // nothing of sharing) and the fragment patch below
+                // re-insets it by its half-lines; the height it
+                // contributes to its row swaps the same way
+                // (section 277).
+                double cbWidth = spanWidth, cellHeight = 0;
+                if (grid is not null)
+                {
+                    var full = Edges(StyleOf(x.Cell), "border-width", widthContext);
+                    var hb = grid.Halves[x.Cell.Id];
+                    cbWidth = spanWidth + full.Left + full.Right - hb.Left - hb.Right;
+                }
                 int cellScopeStart = scope.Items.Count;
-                var laid = LayoutBox(x.Cell, 0, 0, spanWidth, fontSize, scope, null);
+                var laid = LayoutBox(x.Cell, 0, 0, cbWidth, fontSize, scope, null);
+                cellHeight = laid.BorderBox.Height;
+                if (grid is not null)
+                {
+                    var full = Edges(StyleOf(x.Cell), "border-width", widthContext);
+                    var hb = grid.Halves[x.Cell.Id];
+                    cellHeight = laid.BorderBox.Height - full.Top - full.Bottom + hb.Top + hb.Bottom;
+                }
                 var fs = SpecifiedOf(x.Cell);
-                finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], laid.BorderBox.Height, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, CellSpecifiedOuterWidth(x.Cell, fontSize, contentWidth), fs.Pct));
+                finalCells.Add(new(x.Cell.Id, x.Row, x.Col, intrinsics[x.Cell.Id], cellHeight, RowSpanOf(x.Cell, x.Row), x.Cell.Value.ColumnSpan, SpecOuter(x.Cell), fs.Pct));
                 laidCells.Add((x, laid, cellScopeStart, scope.Items.Count - cellScopeStart));
             }
-            var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights);
+            var table = TableFormatting.Layout(trackOrigin, rows, columns, finalCells, trackAvailable, columnGap, rowGap, trackExact, fixedLayout, fixedColumns, rowMinHeights,
+                grid?.EdgeLeft ?? 0, grid?.EdgeTop ?? 0, grid?.EdgeRight ?? 0, grid?.EdgeBottom ?? 0);
             var cellsByRow = new Dictionary<int, List<Fragment>>();
             foreach (var (x, laid, cellScopeStart, cellScopeCount) in laidCells)
             {
@@ -1670,7 +1927,35 @@ public static class DocumentLayout
                 var translated = Translate(laid.Fragments, cellDx, cellDy);
                 TranslateScopeRange(scope, cellScopeStart, cellScopeCount, cellDx, cellDy);
                 int own = translated.FindIndex(f => f.BoxId == x.Cell.Id);
-                if (own >= 0)
+                if (own >= 0 && grid is not null)
+                {
+                    // The collapsing re-inset (section 277): the
+                    // cell was laid out with its full borders; its
+                    // content shifts by the difference between its
+                    // half-lines and those borders, and its own
+                    // boxes are stated with the half-lines in place
+                    // of the borders (the border box is the track
+                    // rect, which already carries the halves).
+                    var cellStyle = StyleOf(x.Cell);
+                    var full = Edges(cellStyle, "border-width", widthContext);
+                    var cellPadding = Edges(cellStyle, "padding", widthContext);
+                    var hb = grid.Halves[x.Cell.Id];
+                    double shiftX = hb.Left - full.Left, shiftY = hb.Top - full.Top;
+                    translated = Translate(translated, shiftX, shiftY);
+                    TranslateScopeRange(scope, cellScopeStart, cellScopeCount, shiftX, shiftY);
+                    var f = translated[own];
+                    translated[own] = f with
+                    {
+                        BorderBox = rect,
+                        ContentBox = new Rect(rect.X + hb.Left + cellPadding.Left, rect.Y + hb.Top + cellPadding.Top,
+                            Math.Max(0, rect.Width - hb.Left - hb.Right - cellPadding.Left - cellPadding.Right),
+                            Math.Max(0, rect.Height - hb.Top - hb.Bottom - cellPadding.Top - cellPadding.Bottom)),
+                        PaddingBox = new Rect(rect.X + hb.Left, rect.Y + hb.Top,
+                            Math.Max(0, rect.Width - hb.Left - hb.Right),
+                            Math.Max(0, rect.Height - hb.Top - hb.Bottom)),
+                    };
+                }
+                else if (own >= 0)
                 {
                     var f = translated[own];
                     translated[own] = f with
@@ -1697,7 +1982,7 @@ public static class DocumentLayout
             var fragments = new List<Fragment>();
             var rowY = new double[rows];
             {
-                double yy = table.Bounds.Y;
+                double yy = table.Bounds.Y + table.EdgeTop;
                 for (int r = 0; r < rows; r++) { rowY[r] = yy; yy += table.RowHeights[r] + rowGap; }
             }
             var colRects = new List<(TreeDocument<BoxData>.Node Col, TreeDocument<BoxData>.Node? Group, Rect Rect)>();
@@ -1709,7 +1994,7 @@ public static class DocumentLayout
                     if (ci + span > columns) span = Math.Max(0, columns - ci);
                     if (span > 0)
                     {
-                        double cx = table.Bounds.X;
+                        double cx = table.Bounds.X + table.EdgeLeft;
                         for (int k = 0; k < ci; k++) cx += table.ColumnWidths[k] + columnGap;
                         double cw = 0;
                         for (int k = 0; k < span; k++) cw += table.ColumnWidths[ci + k] + (k > 0 ? columnGap : 0);
@@ -1736,11 +2021,11 @@ public static class DocumentLayout
                 {
                     int last = r;
                     while (last + 1 < rows && ReferenceEquals(rowEntries[last + 1].Group, groupNode)) last++;
-                    var groupRect = new Rect(table.Bounds.X, rowY[r], table.Bounds.Width, rowY[last] + table.RowHeights[last] - rowY[r]);
+                    var groupRect = new Rect(table.Bounds.X + table.EdgeLeft, rowY[r], table.Bounds.Width - table.EdgeLeft - table.EdgeRight, rowY[last] + table.RowHeights[last] - rowY[r]);
                     fragments.Add(Structure(groupNode, groupRect));
                 }
                 if (rowNode.Value.SourceNodeId is not null)
-                    fragments.Add(Structure(rowNode, new Rect(table.Bounds.X, rowY[r], table.Bounds.Width, table.RowHeights[r])));
+                    fragments.Add(Structure(rowNode, new Rect(table.Bounds.X + table.EdgeLeft, rowY[r], table.Bounds.Width - table.EdgeLeft - table.EdgeRight, table.RowHeights[r])));
                 if (cellsByRow.TryGetValue(r, out var rowFragments)) fragments.AddRange(rowFragments);
             }
             double captionBottomHeight = 0;
@@ -2220,30 +2505,63 @@ public static class DocumentLayout
             else if (box.Value.Kind == BoxKind.Table)
             {
                 double tableUsedWidth;
-                // The collapsing border model (section 267): the
-                // table's own padding is not part of the table box
-                // -- Chrome measures a collapsed table at exactly
-                // its grid size, the grid starting at the border
-                // edge -- so the grid is laid out from the border
-                // edge across the border box's inner width, and
-                // the generic height composition's padding term is
-                // taken back off the natural height below. (A
-                // specified height still composes generically; no
-                // fixture evidence covers it.)
+                // The collapsing border model (sections 267 and
+                // 277): the table's border box IS the grid box --
+                // Chrome measures a collapsed table at exactly its
+                // grid size, the grid starting at the border box's
+                // own edge, its outer lines resolved with the
+                // table's own border as one candidate and halved
+                // into the edge allowances. A specified width
+                // states the grid width directly (the width
+                // property is the border-box width in this model,
+                // whatever box-sizing says), so the grid width is
+                // the clamped width value itself; the generic
+                // height composition's padding and border terms
+                // are taken back off the natural height below, and
+                // the used grid width becomes the border-box
+                // width. (A specified height still composes
+                // generically; no fixture evidence covers it.)
                 bool collapse = style?.Get("border-collapse") == "collapse";
-                double gridX = collapse ? borderX + border.Left : contentX;
-                double gridY = collapse ? borderY + border.Top : contentY;
-                double gridWidth = collapse ? contentWidth + padding.Left + padding.Right : contentWidth;
+                double gridX = collapse ? borderX : contentX;
+                double gridY = collapse ? borderY : contentY;
+                double gridWidth = contentWidth;
+                bool gridSpecApplied = false;
+                if (collapse)
+                {
+                    gridWidth = borderWidth;
+                    if (forcedWidth is null && Length(style, "width", widthContext) is { } cssWidth)
+                    {
+                        gridWidth = Math.Max(0, ClampWidth(cssWidth));
+                        gridSpecApplied = true;
+                    }
+                }
                 int tableScopeStart = childScope.Items.Count;
                 (naturalHeight, tableUsedWidth, childFragments) = LayoutTableChildren(box, style, gridX, gridY, gridWidth, fontSize, childScope);
-                if (collapse) naturalHeight = Math.Max(0, naturalHeight - padding.Top - padding.Bottom);
+                if (collapse)
+                {
+                    naturalHeight = Math.Max(0, naturalHeight - padding.Top - padding.Bottom - border.Top - border.Bottom);
+                    // The border box is the grid box: the used
+                    // grid width (the specified grid width, or the
+                    // shrink-wrapped / overflowed grid) becomes
+                    // the border-box width outright.
+                    if (forcedWidth is null && tableUsedWidth > 0)
+                    {
+                        borderWidth = tableUsedWidth;
+                        contentWidth = Math.Max(0, borderWidth - padding.Left - padding.Right - border.Left - border.Right);
+                    }
+                    else if (forcedWidth is null && gridSpecApplied)
+                    {
+                        borderWidth = gridWidth;
+                        contentWidth = Math.Max(0, borderWidth - padding.Left - padding.Right - border.Left - border.Right);
+                    }
+                }
                 // An auto-width table shrink-wraps to its columns: the
                 // box takes the table layout's used width, not the full
                 // containing width it was offered.
-                if (specifiedWidth is null && forcedWidth is null && tableUsedWidth >= 0 && tableUsedWidth < gridWidth)
+                else if (specifiedWidth is null && forcedWidth is null && tableUsedWidth >= 0 && tableUsedWidth < gridWidth)
                 {
                     contentWidth = tableUsedWidth;
-                    borderWidth = contentWidth + (collapse ? 0 : padding.Left + padding.Right) + border.Left + border.Right;
+                    borderWidth = contentWidth + padding.Left + padding.Right + border.Left + border.Right;
                 }
                 // Auto side margins on a shrink-to-fit table resolve
                 // once the used width is known: the table sizes by

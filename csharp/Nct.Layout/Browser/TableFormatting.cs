@@ -4,15 +4,24 @@ namespace Nct.Layout.Browser;
 
 /// <summary>A measured cell; row and column indices are zero-based.</summary>
 public sealed record TableCell(string Id, int Row, int Column, IntrinsicWidths Widths, double Height, int RowSpan = 1, int ColumnSpan = 1, double? SpecifiedWidth = null, double? SpecifiedPercent = null);
-public sealed record TableLayout(IReadOnlyDictionary<string, Rect> Cells, IReadOnlyList<double> ColumnWidths, IReadOnlyList<double> RowHeights, IntrinsicWidths IntrinsicWidth, Rect Bounds, Scaffold Guidelines);
+public sealed record TableLayout(IReadOnlyDictionary<string, Rect> Cells, IReadOnlyList<double> ColumnWidths, IReadOnlyList<double> RowHeights, IntrinsicWidths IntrinsicWidth, Rect Bounds, Scaffold Guidelines, double EdgeLeft = 0, double EdgeTop = 0, double EdgeRight = 0, double EdgeBottom = 0);
 
 /// <summary>A measured, separated-border table grid with auto-sized columns.</summary>
 public static class TableFormatting
 {
-    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null, bool fixedLayout = false, IReadOnlyList<double?>? fixedColumns = null, IReadOnlyList<double?>? rowMinHeights = null)
+    public static TableLayout Layout(Point origin, int rows, int columns, IReadOnlyList<TableCell> cells, double availableWidth, double columnGap = 0, double rowGap = 0, double? exactWidth = null, bool fixedLayout = false, IReadOnlyList<double?>? fixedColumns = null, IReadOnlyList<double?>? rowMinHeights = null, double edgeLeft = 0, double edgeTop = 0, double edgeRight = 0, double edgeBottom = 0)
     {
-        if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || rows < 1 || columns < 1 || !double.IsFinite(availableWidth) || availableWidth < 0 || !double.IsFinite(columnGap) || columnGap < 0 || !double.IsFinite(rowGap) || rowGap < 0)
+        if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || rows < 1 || columns < 1 || !double.IsFinite(availableWidth) || availableWidth < 0 || !double.IsFinite(columnGap) || columnGap < 0 || !double.IsFinite(rowGap) || rowGap < 0
+            || !double.IsFinite(edgeLeft) || edgeLeft < 0 || !double.IsFinite(edgeTop) || edgeTop < 0 || !double.IsFinite(edgeRight) || edgeRight < 0 || !double.IsFinite(edgeBottom) || edgeBottom < 0)
             throw new ArgumentException("Invalid table dimensions or spacing.");
+        // The collapsing model's edge allowances (section 277):
+        // half of each resolved outer grid line sits inside the
+        // table's border box, around the tracks. The distribution
+        // below works in track space, so the edges come off the
+        // available and exact widths at entry; the bounds and the
+        // returned intrinsic widths add them back.
+        availableWidth = Math.Max(0, availableWidth - edgeLeft - edgeRight);
+        exactWidth = exactWidth is { } ex ? Math.Max(0, ex - edgeLeft - edgeRight) : null;
         var occupied = new HashSet<(int, int)>(); var ids = new HashSet<string>(StringComparer.Ordinal);
         var min = new double[columns]; var max = new double[columns]; var heights = new double[rows];
         // A row's own specified height is its minimum height
@@ -43,12 +52,13 @@ public static class TableFormatting
         // origin and pads the table's size for the separated model's
         // edge spacing (border-spacing applies at the table's edges).
         var gaps = columnGap * Math.Max(0, columns - 1);
-        var intrinsic = new IntrinsicWidths(min.Sum() + gaps, max.Sum() + gaps);
+        var trackIntrinsic = new IntrinsicWidths(min.Sum() + gaps, max.Sum() + gaps);
+        var intrinsic = new IntrinsicWidths(trackIntrinsic.MinContent + edgeLeft + edgeRight, trackIntrinsic.MaxContent + edgeLeft + edgeRight);
         // A table with a specified width fills it exactly: its columns
         // take the full width (never below their min-content sum, where
         // the table overflows instead). An auto-width table shrink-wraps
         // to its fit-content size.
-        var target = exactWidth is { } exact ? Math.Max(exact, min.Sum() + gaps) - gaps : intrinsic.FitContent(availableWidth) - gaps;
+        var target = exactWidth is { } exact ? Math.Max(exact, min.Sum() + gaps) - gaps : trackIntrinsic.FitContent(availableWidth) - gaps;
         // Columns carrying a specified width (a cell's CSS width) get a
         // desired width: the larger of max-content and the specified
         // width. A percentage width resolves against the table's own
@@ -240,7 +250,7 @@ public static class TableFormatting
                 else if (extra > 0) for (int i = 0; i < columns; i++) widths[i] += maxSum > 0 ? extra * max[i] / maxSum : extra / columns;
             }
         }
-        var x = new double[columns]; var y = new double[rows]; x[0] = origin.X; y[0] = origin.Y;
+        var x = new double[columns]; var y = new double[rows]; x[0] = origin.X + edgeLeft; y[0] = origin.Y + edgeTop;
         for (int i = 1; i < columns; i++) x[i] = x[i - 1] + widths[i - 1] + columnGap;
         for (int i = 1; i < rows; i++) y[i] = y[i - 1] + heights[i - 1] + rowGap;
         var boxes = new Dictionary<string, Rect>(StringComparer.Ordinal); var registry = new ElementRegistry();
@@ -249,7 +259,7 @@ public static class TableFormatting
             var rect = new Rect(x[cell.Column], y[cell.Row], widths.Skip(cell.Column).Take(cell.ColumnSpan).Sum() + columnGap * (cell.ColumnSpan - 1), heights.Skip(cell.Row).Take(cell.RowSpan).Sum() + rowGap * (cell.RowSpan - 1));
             boxes.Add(cell.Id, rect); registry.RegisterBox(cell.Id, rect);
         }
-        return new(boxes, widths, heights, intrinsic, new Rect(origin.X, origin.Y, widths.Sum() + gaps, heights.Sum() + rowGap * Math.Max(0, rows - 1)), registry.EmitInto(new Scaffold("BrowserTable"), origin));
+        return new(boxes, widths, heights, intrinsic, new Rect(origin.X, origin.Y, widths.Sum() + gaps + edgeLeft + edgeRight, heights.Sum() + rowGap * Math.Max(0, rows - 1) + edgeTop + edgeBottom), registry.EmitInto(new Scaffold("BrowserTable"), origin), edgeLeft, edgeTop, edgeRight, edgeBottom);
     }
 
     private static void GrowTo(double[] tracks, int start, int count, double required)

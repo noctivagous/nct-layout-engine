@@ -160,8 +160,15 @@ public static class ListCounterFormat
 /// become siblings of the pieces in the parent container, and each
 /// hoisted block carries its split ancestors so layout and the
 /// geometry consumers can fold its rect into each ancestor's
-/// reported union. display:contents promotion remains
-/// approximated as inline with a diagnostic.
+/// reported union. display:contents promotion is implemented
+/// (section 277): the element generates no box and its children
+/// and pseudo-elements splice into its parent's child list; the
+/// Inline kind survives only as the fallback for a contents
+/// element reached outside a child list (the document root).
+/// Table fixup runs as one unified pass (section 277): proper
+/// cells and misplaced content share an anonymous row, and
+/// table-internal boxes nested inside block containers are
+/// wrapped in an anonymous table in place.
 /// </summary>
 public static class BoxGeneration
 {
@@ -226,7 +233,7 @@ public static class BoxGeneration
                 case "table-column": return BoxKind.TableColumn;
                 case "table-column-group": return BoxKind.TableColumnGroup;
                 case "table-caption": return BoxKind.TableCaption;
-                case "contents": diagnostics.Add($"display:contents on <{tag}> approximated as inline; child promotion is not implemented."); return BoxKind.Inline;
+                case "contents": return BoxKind.Inline;
                 default:
                     if (display.StartsWith("table-", StringComparison.Ordinal)) { diagnostics.Add($"display:{display} on <{tag}> approximated as block; this table-internal display is not implemented."); return BoxKind.Block; }
                     return BoxKind.Inline;
@@ -266,6 +273,11 @@ public static class BoxGeneration
                 && (childStyle.Get("position") is "absolute" or "fixed"
                     || childStyle.Get("float") is "left" or "right"))
                 return false;
+            // A display:contents child generates no box of its
+            // own: whether it splits an inline parent is decided
+            // by the children it promotes (section 277).
+            if (DisplayOf(child) == "contents")
+                return EffectiveChildren(child).Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && ChildIsBlockLevel(c));
             var ck = EffectiveKind(child);
             if (ck is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup) return true;
             if (!IsBlockLevel(ck)) return false;
@@ -295,6 +307,7 @@ public static class BoxGeneration
         bool NeedsSplit(BrowserDocument.Node node) =>
             node.Kind == BrowserNodeKind.Element
             && DisplayOf(node) != "none"
+            && DisplayOf(node) != "contents"
             && ClassifyControlNode(node) is null
             && KindFor(DisplayOf(node), node.Name ?? "?") == BoxKind.Inline
             && EffectiveKind(node) == BoxKind.Block;
@@ -341,6 +354,53 @@ public static class BoxGeneration
             }
             return false;
         }
+        // The nature of a display:contents element's promoted
+        // stream at its start (end): true when the first (last)
+        // promoted content is inline-level, false when it is
+        // block-level, null when the element promotes nothing at
+        // all. The whitespace neighbour test and the block-sibling
+        // test answer for a boxless element through these, the
+        // same way split elements answer through their edge
+        // segments (section 277).
+        bool? PromotedStart(BrowserDocument.Node node)
+        {
+            foreach (var child in EffectiveChildren(node))
+            {
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    if (string.IsNullOrWhiteSpace(child.Text)) continue;
+                    return true;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (DisplayOf(child) == "contents") { if (PromotedStart(child) is { } inner) return inner; continue; }
+                if (ChildIsBlockLevel(child)) return false;
+                if (NeedsSplit(child)) return SplitStartsInline(child);
+                return true;
+            }
+            return null;
+        }
+        bool? PromotedEnd(BrowserDocument.Node node)
+        {
+            var children = EffectiveChildren(node);
+            for (int i = children.Count - 1; i >= 0; i--)
+            {
+                var child = children[i];
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    if (string.IsNullOrWhiteSpace(child.Text)) continue;
+                    return true;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (DisplayOf(child) == "contents") { if (PromotedEnd(child) is { } inner) return inner; continue; }
+                if (ChildIsBlockLevel(child)) return false;
+                if (NeedsSplit(child)) return SplitEndsInline(child);
+                return true;
+            }
+            return null;
+        }
+
         // The whitespace-only-text neighbour test, generalised over
         // a child list: the sibling in one direction is inline-level
         // content (skipping other whitespace-only text and
@@ -357,6 +417,7 @@ public static class BoxGeneration
                     return true;
                 }
                 if (sib.Kind != BrowserNodeKind.Element || DisplayOf(sib) == "none") continue;
+                if (DisplayOf(sib) == "contents") return (step > 0 ? PromotedStart(sib) : PromotedEnd(sib)) == true;
                 if (NeedsSplit(sib)) return step > 0 ? SplitStartsInline(sib) : SplitEndsInline(sib);
                 return EffectiveKind(sib) is BoxKind.Inline or BoxKind.InlineBlock;
             }
@@ -585,6 +646,19 @@ public static class BoxGeneration
             var text = CssContent.ResolveText(content, name => origin.GetAttribute(name), out var unsupported);
             if (text is null) return;
             if (unsupported) diagnostics.Add($"content on <{origin.Name}>::{pseudo} uses components that are not generated yet (counters, quotes, url images); its text parts were kept.");
+            if (pDisplay == "contents")
+            {
+                // A contents pseudo generates no box of its own:
+                // its text joins the parent's stream directly
+                // (section 277).
+                if (text.Length > 0)
+                {
+                    var contentsText = tree.Add(NewId(), new(key, BoxKind.Inline, false, text));
+                    all.Add(contentsText);
+                    tree.Move(contentsText, parentBox);
+                }
+                return;
+            }
             var pBox = tree.Add(NewId(), new(key, KindFor(pDisplay, pseudo)));
             all.Add(pBox);
             tree.Move(pBox, parentBox);
@@ -614,8 +688,13 @@ public static class BoxGeneration
             if (display == "none") return null;
             var kind = EffectiveKind(source);
             // Flex and grid items are blockified: an inline-level child of a flex or
-            // grid container becomes a block-level item box.
-            if (parentKind is BoxKind.Flex or BoxKind.Grid && kind is BoxKind.Inline or BoxKind.InlineBlock) kind = BoxKind.Block;
+            // grid container becomes a block-level item box. Table-internal
+            // items blockify the same way (CSS Flexbox section 4: the
+            // table-internal display values compute to block on flex and
+            // grid items) -- a table-cell child of a flex container is a
+            // plain block item in a browser, not a cell (section 277).
+            if (parentKind is BoxKind.Flex or BoxKind.Grid && kind is BoxKind.Inline or BoxKind.InlineBlock
+                or BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup or BoxKind.TableColumn or BoxKind.TableColumnGroup or BoxKind.TableCaption) kind = BoxKind.Block;
             int columnSpan = 1, rowSpan = 1;
             if (kind == BoxKind.TableCell)
             {
@@ -727,7 +806,8 @@ public static class BoxGeneration
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors, ControlMetricsBorderBox: controlMetricsBorderBox));
             all.Add(box);
             var children = EffectiveChildren(source);
-            bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none" && IsBlockLevel(EffectiveKind(c)));
+            bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none"
+                && (IsBlockLevel(EffectiveKind(c)) || (DisplayOf(c) == "contents" && ChildIsBlockLevel(c))));
             // Whether the sibling in one direction from a child is
             // inline-level content (skipping other whitespace-only
             // text and display:none elements): a whitespace-only text
@@ -792,6 +872,20 @@ public static class BoxGeneration
                         && child.Kind == BrowserNodeKind.Element
                         && string.Equals(child.Name, "legend", StringComparison.OrdinalIgnoreCase)
                         && DisplayOf(child) != "none";
+                    // display:contents promotion (CSS Display 3,
+                    // section 277): the element generates no box --
+                    // its children and its ::before/::after splice
+                    // into this container's child list in order,
+                    // built with this container's kind as their
+                    // parent kind, so the container's own fixups
+                    // (flex/grid item blockification, the table
+                    // fixup, inline-run wrapping) consume them
+                    // exactly as if they were direct children.
+                    if (!straddle && child.Kind == BrowserNodeKind.Element && DisplayOf(child) == "contents")
+                    {
+                        BuildPromoted(child, box, kind, dir, ResolveFontSize(source, inheritedFontSize));
+                        continue;
+                    }
                     // In-flow block-in-inline splitting (CSS 2.1
                     // 9.2.1.1): in a block-container context, an
                     // inline element holding an in-flow block-level
@@ -821,11 +915,130 @@ public static class BoxGeneration
                 }
                 BuildPseudo(source, box, "after");
             }
+            if (kind is BoxKind.Block or BoxKind.InlineBlock or BoxKind.TableCell or BoxKind.TableCaption) WrapNestedTableInternals(box);
             if (kind is BoxKind.Block or BoxKind.InlineBlock) WrapInlineRuns(box);
-            if (kind is BoxKind.Table) { WrapOrphanCells(box); WrapMisplaced(box, [BoxKind.TableRowGroup, BoxKind.TableRow, BoxKind.TableColumnGroup, BoxKind.TableColumn, BoxKind.TableCaption]); }
-            else if (kind is BoxKind.TableRowGroup) { WrapOrphanCells(box); WrapMisplaced(box, [BoxKind.TableRow]); }
+            if (kind is BoxKind.Table) FixupTableChildren(box, [BoxKind.TableRowGroup, BoxKind.TableRow, BoxKind.TableColumnGroup, BoxKind.TableColumn, BoxKind.TableCaption]);
+            else if (kind is BoxKind.TableRowGroup) FixupTableChildren(box, [BoxKind.TableRow]);
             else if (kind is BoxKind.TableRow) WrapMisplacedInRow(box);
             return box;
+        }
+
+        // The stream of boxes a child list generates in a split
+        // context, in document order: a segment (a list of
+        // inline-level boxes) or a hoisted block box. ownerId is
+        // the element whose id the hoisted blocks carry in their
+        // split-ancestor chain -- a display:contents child
+        // promotes its own children into the stream WITHOUT
+        // joining the chain (it has no box for a reported union
+        // to fold into, section 277).
+        List<object> BuildStream(IReadOnlyList<BrowserDocument.Node> children, BoxKind containerKind, IReadOnlyList<string> ancestors, string ownerId, string? dir, double fontSize)
+        {
+            var stream = new List<object>();
+            var segment = new List<TreeDocument<BoxData>.Node>();
+            void FlushSegment()
+            {
+                if (segment.Count == 0) return;
+                stream.Add(new List<TreeDocument<BoxData>.Node>(segment));
+                segment.Clear();
+            }
+            void AddStream(List<object> nested)
+            {
+                foreach (var item in nested)
+                {
+                    if (item is List<TreeDocument<BoxData>.Node> seg) segment.AddRange(seg);
+                    else { FlushSegment(); stream.Add(item); }
+                }
+            }
+            for (int ci = 0; ci < children.Count; ci++)
+            {
+                var child = children[ci];
+                if (child.Kind == BrowserNodeKind.Comment) continue;
+                if (child.Kind == BrowserNodeKind.Text)
+                {
+                    // The mixed-container whitespace rule, over this
+                    // list itself (its owner has block-level
+                    // children by construction).
+                    if (string.IsNullOrWhiteSpace(child.Text)
+                        && !(InlineSideOf(children, ci, -1) && InlineSideOf(children, ci, +1))) continue;
+                    if (Build(child, BoxKind.Inline, dir, fontSize) is { } textBox) segment.Add(textBox);
+                    continue;
+                }
+                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
+                if (DisplayOf(child) == "contents")
+                {
+                    var childDirAttr = child.GetAttribute("dir");
+                    var childDir = childDirAttr is not null && (childDirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || childDirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? childDirAttr.ToLowerInvariant() : dir;
+                    AddStream(BuildStream(EffectiveChildren(child), containerKind, ancestors, ownerId, childDir, ResolveFontSize(child, fontSize)));
+                    continue;
+                }
+                if (NeedsSplit(child))
+                {
+                    // A nested split element splices its own stream:
+                    // its pieces join the current segment, its blocks
+                    // break it.
+                    foreach (var seqBox in BuildSplitSequence(child, containerKind, [.. ancestors, ownerId], dir, fontSize))
+                    {
+                        if (seqBox.Value.Kind == BoxKind.Inline) segment.Add(seqBox);
+                        else { FlushSegment(); stream.Add(seqBox); }
+                    }
+                    continue;
+                }
+                if (ChildIsBlockLevel(child))
+                {
+                    FlushSegment();
+                    if (Build(child, containerKind, dir, fontSize, false, [.. ancestors, ownerId]) is { } blockBox) stream.Add(blockBox);
+                    continue;
+                }
+                if (Build(child, BoxKind.Inline, dir, fontSize) is { } inlineBox) segment.Add(inlineBox);
+            }
+            FlushSegment();
+            return stream;
+        }
+
+        // The promoted children of a display:contents element,
+        // spliced into its parent's box (parentBox) in order: the
+        // element's ::before, its children (nested contents
+        // elements promote recursively; a split child splices its
+        // split sequence), and its ::after. The children build
+        // with the parent container's kind as their parent kind.
+        // The whitespace rules run over the contents element's own
+        // child list -- the sibling context its text sits in --
+        // while the table-context whitespace drop keys on the
+        // container kind, the parent the text is promoted into
+        // (section 277).
+        void BuildPromoted(BrowserDocument.Node source, TreeDocument<BoxData>.Node parentBox, BoxKind containerKind, string? inheritedDir, double inheritedFontSize)
+        {
+            var dirAttr = source.GetAttribute("dir");
+            var dir = dirAttr is not null && (dirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || dirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? dirAttr.ToLowerInvariant() : inheritedDir;
+            double childFontSize = ResolveFontSize(source, inheritedFontSize);
+            var children = EffectiveChildren(source);
+            bool hasBlock = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none"
+                && (IsBlockLevel(EffectiveKind(c)) || (DisplayOf(c) == "contents" && ChildIsBlockLevel(c))));
+            BuildPseudo(source, parentBox, "before");
+            for (int ci = 0; ci < children.Count; ci++)
+            {
+                var child = children[ci];
+                if (child.Kind == BrowserNodeKind.Text && containerKind is BoxKind.Table or BoxKind.TableRowGroup or BoxKind.TableRow
+                    && string.IsNullOrWhiteSpace(child.Text)) continue;
+                if (child.Kind == BrowserNodeKind.Text && hasBlock && string.IsNullOrWhiteSpace(child.Text)
+                    && !(InlineSideOf(children, ci, -1) && InlineSideOf(children, ci, +1))) continue;
+                if (child.Kind == BrowserNodeKind.Element && DisplayOf(child) == "contents")
+                {
+                    BuildPromoted(child, parentBox, containerKind, dir, childFontSize);
+                    continue;
+                }
+                if (child.Kind == BrowserNodeKind.Element && NeedsSplit(child)
+                    && containerKind is BoxKind.Block or BoxKind.InlineBlock or BoxKind.TableCell or BoxKind.TableCaption
+                        or BoxKind.Table or BoxKind.TableRowGroup or BoxKind.TableRow)
+                {
+                    foreach (var seqBox in BuildSplitSequence(child, containerKind, [], dir, childFontSize))
+                        tree.Move(seqBox, parentBox);
+                    continue;
+                }
+                var childBox = Build(child, containerKind, dir, childFontSize);
+                if (childBox is not null) tree.Move(childBox, parentBox);
+            }
+            BuildPseudo(source, parentBox, "after");
         }
 
         // The box sequence for a split inline element (CSS 2.1
@@ -853,53 +1066,7 @@ public static class BoxGeneration
             var dirAttr = source.GetAttribute("dir");
             var dir = dirAttr is not null && (dirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || dirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? dirAttr.ToLowerInvariant() : inheritedDir;
             double ownFontSize = ResolveFontSize(source, inheritedFontSize);
-            var children = EffectiveChildren(source);
-            // The stream, in document order: a segment (a list of
-            // inline-level boxes) or a hoisted block box.
-            var stream = new List<object>();
-            var segment = new List<TreeDocument<BoxData>.Node>();
-            void FlushSegment()
-            {
-                if (segment.Count == 0) return;
-                stream.Add(new List<TreeDocument<BoxData>.Node>(segment));
-                segment.Clear();
-            }
-            for (int ci = 0; ci < children.Count; ci++)
-            {
-                var child = children[ci];
-                if (child.Kind == BrowserNodeKind.Comment) continue;
-                if (child.Kind == BrowserNodeKind.Text)
-                {
-                    // The mixed-container whitespace rule, over this
-                    // element's own children (it has block-level
-                    // children by definition).
-                    if (string.IsNullOrWhiteSpace(child.Text)
-                        && !(InlineSideOf(children, ci, -1) && InlineSideOf(children, ci, +1))) continue;
-                    if (Build(child, BoxKind.Inline, dir, ownFontSize) is { } textBox) segment.Add(textBox);
-                    continue;
-                }
-                if (child.Kind != BrowserNodeKind.Element || DisplayOf(child) == "none") continue;
-                if (NeedsSplit(child))
-                {
-                    // A nested split element splices its own stream:
-                    // its pieces join the current segment, its blocks
-                    // break it.
-                    foreach (var seqBox in BuildSplitSequence(child, containerKind, [.. ancestors, source.Id], dir, ownFontSize))
-                    {
-                        if (seqBox.Value.Kind == BoxKind.Inline) segment.Add(seqBox);
-                        else { FlushSegment(); stream.Add(seqBox); }
-                    }
-                    continue;
-                }
-                if (ChildIsBlockLevel(child))
-                {
-                    FlushSegment();
-                    if (Build(child, containerKind, dir, ownFontSize, false, [.. ancestors, source.Id]) is { } blockBox) stream.Add(blockBox);
-                    continue;
-                }
-                if (Build(child, BoxKind.Inline, dir, ownFontSize) is { } inlineBox) segment.Add(inlineBox);
-            }
-            FlushSegment();
+            var stream = BuildStream(EffectiveChildren(source), containerKind, ancestors, source.Id, dir, ownFontSize);
             bool PseudoHasContent(string pseudo)
             {
                 if (pseudoStyles is null) return false;
@@ -961,19 +1128,101 @@ public static class BoxGeneration
         // the content renders inside the table instead of being
         // dropped by table layout. Form semantics survive: a form
         // element wrapped this way keeps its box and its controls.
-        void WrapMisplaced(TreeDocument<BoxData>.Node box, BoxKind[] allowed)
+        // The unified table fixup (CSS 2.1 section 17.2.1,
+        // section 277): the children of a table or row group are
+        // reorganised so the container holds only proper
+        // children. A proper child CLOSES the open anonymous row;
+        // a table-cell child JOINS the open anonymous row (created
+        // lazily); any other child is misplaced content and joins
+        // the row inside ONE shared anonymous cell. The single
+        // pass is what puts a misplaced block and a following
+        // proper cell side by side in one row (the gov.uk search
+        // form shape); the previous two passes (orphan cells
+        // wrapped first, misplaced content wrapped separately)
+        // stacked them in two rows.
+        void FixupTableChildren(TreeDocument<BoxData>.Node box, BoxKind[] allowed)
         {
+            var snapshot = box.Children.ToList();
+            var result = new List<TreeDocument<BoxData>.Node>();
+            TreeDocument<BoxData>.Node? anonRow = null;
+            TreeDocument<BoxData>.Node? anonCell = null;
+            foreach (var child in snapshot)
+            {
+                if (allowed.Contains(child.Value.Kind))
+                {
+                    result.Add(child); anonRow = null; anonCell = null;
+                    continue;
+                }
+                if (child.Value.Kind == BoxKind.TableCell)
+                {
+                    if (anonRow is null)
+                    {
+                        anonRow = tree.Add(NewId(), new(null, BoxKind.TableRow, true));
+                        all.Add(anonRow); result.Add(anonRow);
+                    }
+                    tree.Move(child, anonRow);
+                    anonCell = null;
+                    continue;
+                }
+                if (anonRow is null)
+                {
+                    anonRow = tree.Add(NewId(), new(null, BoxKind.TableRow, true));
+                    all.Add(anonRow); result.Add(anonRow);
+                }
+                if (anonCell is null)
+                {
+                    anonCell = tree.Add(NewId(), new(null, BoxKind.TableCell, true), anonRow, anonRow.Children.Count);
+                    all.Add(anonCell);
+                }
+                tree.Move(child, anonCell);
+            }
+            for (int k = 0; k < result.Count; k++) tree.Move(result[k], box, k);
+        }
+
+        // Table-internal boxes nested inside a non-table
+        // container (CSS 2.1 section 17.2.1, section 277): a run
+        // of consecutive table-internal children is wrapped in an
+        // anonymous table box in place, and the unified fixup
+        // then organises the run's interior (cells join one
+        // anonymous row; a misplaced sibling inside the run
+        // shares that row in an anonymous cell). Runs BEFORE the
+        // container's inline-run wrapping, so the wrapper
+        // participates as one block-level box.
+        static bool IsTableInternal(BoxKind kind) => kind is BoxKind.TableCell or BoxKind.TableRow or BoxKind.TableRowGroup
+            or BoxKind.TableColumn or BoxKind.TableColumnGroup or BoxKind.TableCaption;
+
+        void WrapNestedTableInternals(TreeDocument<BoxData>.Node box)
+        {
+            static bool IsWhitespaceText(TreeDocument<BoxData>.Node node) =>
+                node.Value.Text is { } text && string.IsNullOrWhiteSpace(text);
             var snapshot = box.Children.ToList();
             int i = 0;
             while (i < snapshot.Count)
             {
-                if (allowed.Contains(snapshot[i].Value.Kind)) { i++; continue; }
-                int j = i; while (j < snapshot.Count && !allowed.Contains(snapshot[j].Value.Kind)) j++;
-                var anonRow = tree.Add(NewId(), new(null, BoxKind.TableRow, true), box, i);
-                var anonCell = tree.Add(NewId(), new(null, BoxKind.TableCell, true), anonRow, 0);
-                all.Add(anonRow); all.Add(anonCell);
-                for (int k = i; k < j; k++) tree.Move(snapshot[k], anonCell);
-                snapshot.Insert(i, anonRow); snapshot.RemoveRange(i + 1, j - i); i++;
+                if (!IsTableInternal(snapshot[i].Value.Kind)) { i++; continue; }
+                // The run extends over whitespace-only text boxes
+                // between table-internal members: inside generated
+                // table structure CSS 2.1 treats whitespace-only
+                // content as if it were not there, so those boxes
+                // are detached rather than wrapped (a wrapped one
+                // would become a spurious anonymous cell).
+                int j = i;
+                int lastInternal = i;
+                while (j < snapshot.Count && (IsTableInternal(snapshot[j].Value.Kind) || IsWhitespaceText(snapshot[j])))
+                {
+                    if (IsTableInternal(snapshot[j].Value.Kind)) lastInternal = j;
+                    j++;
+                }
+                j = lastInternal + 1;
+                var anonTable = tree.Add(NewId(), new(null, BoxKind.Table, true), box, i);
+                all.Add(anonTable);
+                for (int k = i; k < j; k++)
+                {
+                    if (IsWhitespaceText(snapshot[k])) { tree.Detach(snapshot[k]); continue; }
+                    tree.Move(snapshot[k], anonTable);
+                }
+                FixupTableChildren(anonTable, [BoxKind.TableRowGroup, BoxKind.TableRow, BoxKind.TableColumnGroup, BoxKind.TableColumn, BoxKind.TableCaption]);
+                snapshot.Insert(i, anonTable); snapshot.RemoveRange(i + 1, j - i); i++;
             }
         }
 
@@ -991,23 +1240,6 @@ public static class BoxGeneration
                 all.Add(anonCell);
                 for (int k = i; k < j; k++) tree.Move(snapshot[k], anonCell);
                 snapshot.Insert(i, anonCell); snapshot.RemoveRange(i + 1, j - i); i++;
-            }
-        }
-
-        // Table fixup: cells that are direct children of a table or row group are
-        // wrapped in an anonymous row, as CSS requires.
-        void WrapOrphanCells(TreeDocument<BoxData>.Node box)
-        {
-            var snapshot = box.Children.ToList();
-            int i = 0;
-            while (i < snapshot.Count)
-            {
-                if (snapshot[i].Value.Kind != BoxKind.TableCell) { i++; continue; }
-                int j = i; while (j < snapshot.Count && snapshot[j].Value.Kind == BoxKind.TableCell) j++;
-                var anon = tree.Add(NewId(), new(null, BoxKind.TableRow, true), box, i);
-                all.Add(anon);
-                for (int k = i; k < j; k++) tree.Move(snapshot[k], anon);
-                snapshot.Insert(i, anon); snapshot.RemoveRange(i + 1, j - i); i++;
             }
         }
 
