@@ -389,6 +389,15 @@ public sealed class CssStylesheet
         sheet.Add("pre", "white-space: pre; font-family: monospace");
         sheet.Add("xmp", "display: block; white-space: pre; font-family: monospace; margin: 1em 0");
         sheet.Add("listing", "display: block; white-space: pre; font-family: monospace; margin: 1em 0");
+        // The inline monospace elements (HTML rendering: code,
+        // kbd, samp and tt take the generic family in Chrome's UA
+        // sheet). NCT's sheet had no rule for them, so they
+        // inherited the proportional family outright -- the other
+        // half of the section-278 gap beside the fixed size.
+        sheet.Add("code", "font-family: monospace");
+        sheet.Add("kbd", "font-family: monospace");
+        sheet.Add("samp", "font-family: monospace");
+        sheet.Add("tt", "font-family: monospace");
         sheet.Add("b", "font-weight: bold");
         sheet.Add("strong", "font-weight: bold");
         sheet.Add("i", "font-style: italic");
@@ -568,7 +577,7 @@ public static class Cascade
         return ComputeCore(document, stylesheets, media, initialValues, interaction, shadowRoot, hostStyle, seedFontPx).Elements;
     }
 
-    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null, BrowserDocument.Node? scopeRoot = null, ComputedStyle? seedParentStyle = null, double seedFontPx = 16)
+    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null, BrowserDocument.Node? scopeRoot = null, ComputedStyle? seedParentStyle = null, double seedFontPx = 16, FontSizeAnchor seedAnchor = FontSizeAnchor.Explicit)
     {
         var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
@@ -714,6 +723,7 @@ public static class Cascade
         var inlineDiagnostics = new List<string>();
         Action<string> inlineDiagnostic = inlineDiagnostics.Add;
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
+        var fontSizeAnchor = new Dictionary<string, FontSizeAnchor>(StringComparer.Ordinal);
         // A fresh winner set with its offer functions (shorthand
         // expansion included), for one element or one pseudo-element.
         (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet()
@@ -978,9 +988,10 @@ public static class Cascade
             var parent = element.Parent;
             ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
             double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
+            var parentAnchor = parent is not null && fontSizeAnchor.TryGetValue(parent.Id, out var pfaMain) ? pfaMain : FontSizeAnchor.Standard;
             // Scoped roots have no result entry: the seed stands in.
             if (parentStyle is null && parent is not null && scopeRoot is not null && parent.Id == scopeRoot.Id && seedParentStyle is not null)
-            { parentStyle = seedParentStyle; parentFontPx = seedFontPx; }
+            { parentStyle = seedParentStyle; parentFontPx = seedFontPx; parentAnchor = seedAnchor; }
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
             // The table text-align cut (simple-first geometry stage,
@@ -1010,10 +1021,11 @@ public static class Cascade
                     || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
             bool quirksForm = document.CompatMode == HtmlCompatMode.Quirks
                 && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
-            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
+            var (style, fontPx, anchor) = ResolveStyle(winners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
+            fontSizeAnchor[element.Id] = anchor;
             // The document element (the first element in document
             // scope whose parent is not an element) sets the rem
             // base for everything after it in the walk, including
@@ -1032,7 +1044,7 @@ public static class Cascade
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
-                    var (pStyle, _) = ResolveStyle(pw, style, fontPx, rootFontPx, media, initialValues);
+                    var (pStyle, _, _) = ResolveStyle(pw, style, fontPx, anchor, rootFontPx, media, initialValues);
                     pseudos[element.Id + "::" + pseudo] = pStyle;
                 }
             }
@@ -1046,15 +1058,75 @@ public static class Cascade
     }
 
 
+    /// <summary>Where an element's used font size is anchored, for
+    /// the family-default rule at the font-size computation in
+    /// ResolveStyle (section 278): a size anchored to a family
+    /// default (Standard, 16px, or Fixed, 13px) re-derives to the
+    /// other family's default when an element's primary family
+    /// crosses the standard/fixed class boundary; an Explicit
+    /// size (an absolute length, an absolute keyword, a calc) is
+    /// never re-derived, and neither are its descendants'.
+    /// </summary>
+    private enum FontSizeAnchor : byte { Standard, Fixed, Explicit }
+
+    private static double DefaultSize(FontSizeAnchor anchor) => anchor == FontSizeAnchor.Fixed ? 13 : 16;
+
+    /// <summary>Whether a computed font-family list's PRIMARY family
+    /// is the generic monospace family: the first list entry, when
+    /// it is the unquoted keyword monospace (a quoted 'monospace'
+    /// is a named family, not the generic). Chrome 158 measured
+    /// (section 278): the generic alone carries the fixed default
+    /// size; ui-monospace computes at the standard default, and a
+    /// named first family ('Courier New', monospace) does too.
+    /// </summary>
+    private static bool PrimaryFamilyIsFixed(string? familyList)
+    {
+        if (string.IsNullOrWhiteSpace(familyList)) return false;
+        int end = familyList.Length;
+        char quote = '\0';
+        for (int i = 0; i < familyList.Length; i++)
+        {
+            var c = familyList[i];
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (c == ',') { end = i; break; }
+        }
+        var first = familyList[..end].Trim();
+        if (first.Length == 0 || first[0] is '\'' or '"') return false;
+        return first.Equals("monospace", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether a font-size supply is font-relative (em,
+    /// rem, %, ex, ch, larger, smaller): such a supply resolves
+    /// against the parent's used size, and when the result lands
+    /// exactly on the parent anchor's default the size keeps that
+    /// anchor (Chrome 158 measured, section 278: a 1em parent
+    /// does not stop a monospace child re-deriving to 13px, where
+    /// a 16px parent does). Absolute lengths, viewport units and
+    /// calc() anchor Explicit.</summary>
+    private static bool IsFontRelativeSupply(string raw)
+    {
+        var t = raw.Trim().ToLowerInvariant();
+        if (t is "larger" or "smaller") return true;
+        try
+        {
+            var len = CssLength.Parse(t);
+            return len.Unit is CssLengthUnit.Em or CssLengthUnit.Rem or CssLengthUnit.Percent or CssLengthUnit.Ch or CssLengthUnit.Ex;
+        }
+        catch (FormatException) { return false; }
+    }
+
     /// <summary>Resolves one element's (or pseudo-element's) winning
     /// declarations into a computed style: inheritance from the parent
     /// style, custom-property resolution, var() substitution, the
     /// pending-shorthand pass, and the line-height/font-size
-    /// computation. Returns the style and the element's font size in
-    /// px (the pseudo-element's parent size is its origin's).</summary>
-    private static (ComputedStyle Style, double FontPx) ResolveStyle(
+    /// computation. Returns the style, the element's font size in
+    /// px and the size's anchor (the pseudo-element's parent size
+    /// is its origin's, and its parent anchor the origin's
+    /// anchor).</summary>
+    private static (ComputedStyle Style, double FontPx, FontSizeAnchor Anchor) ResolveStyle(
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
-        ComputedStyle? parentStyle, double parentFontPx, double rootFontPx, CssMediaContext media,
+        ComputedStyle? parentStyle, double parentFontPx, FontSizeAnchor parentAnchor, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
         bool quirksTextEntry = false, bool quirksForm = false)
     {
@@ -1139,6 +1211,17 @@ public static class Cascade
             // shorthand pass, and only when a shorthand winner
             // carries var(): take it lazily there, not per element.
             Dictionary<string, string>? preWinnerValues = null;
+            // The element's own font-size supply, classified at the
+            // font-size computation below (section 278): the winning
+            // declared value after var() substitution (a direct
+            // font-size winner here, a font shorthand's size
+            // component in the pending pass), the wide keyword when
+            // one carries it, or "inherit" when the winning
+            // declaration is invalid at computed-value time (a
+            // failed substitution behaves as unset, which for the
+            // inherited font-size takes the parent's computed
+            // size). Null when the element declares no size at all.
+            string? ownFontSizeRaw = null;
             foreach (var (property, winner) in winners)
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
@@ -1146,7 +1229,11 @@ public static class Cascade
                 if (value.Contains("var(", StringComparison.OrdinalIgnoreCase))
                 {
                     var substituted = SubstituteVars(value, name => customs.TryGetValue(name, out var cv) ? cv : null);
-                    if (substituted is null) continue;
+                    if (substituted is null)
+                    {
+                        if (property == "font-size") ownFontSizeRaw = "inherit";
+                        continue;
+                    }
                     value = substituted;
                 }
                 if (property == "display")
@@ -1164,6 +1251,7 @@ public static class Cascade
                     if (!CssSupports.IsImplementedDisplayValue(value)) continue;
                     value = CssSupports.NormalizeDisplayValue(value);
                 }
+                if (property == "font-size") ownFontSizeRaw = value;
                 values[property] = value;
             }
             foreach (var (key, value) in customs) values[key] = value;
@@ -1241,12 +1329,13 @@ public static class Cascade
                     if (!beats) continue;
                     if (substituted is null)
                     {
+                        if (shorthand == "font" && longhand == "font-size") ownFontSizeRaw = "inherit";
                         if (preWinnerValues.TryGetValue(longhand, out var pre)) values[longhand] = pre;
                         else values.Remove(longhand);
                         continue;
                     }
                     foreach (var (p, v) in expansion)
-                        if (p == longhand) { values[longhand] = v; break; }
+                        if (p == longhand) { values[longhand] = v; if (shorthand == "font" && longhand == "font-size") ownFontSizeRaw = v; break; }
                 }
             }
             // CSS-wide keywords (CSS Cascading 5: a winning value of
@@ -1326,6 +1415,7 @@ public static class Cascade
                     // stronger winner keeps that winner.
                     if (values.TryGetValue(longhand, out var current) && !IsWideKeyword(current, out _)) continue;
                     ApplyWideKeyword(longhand, shorthandKeyword);
+                    if (shorthand == "font" && longhand == "font-size") ownFontSizeRaw = shorthandKeyword;
                 }
             }
             foreach (var property in values.Keys.ToArray())
@@ -1422,21 +1512,79 @@ public static class Cascade
             // the element's font size first becomes known — font
             // sizes resolve down this preorder walk exactly as layout
             // resolves them (em/% against the parent, rem against the root element's computed size, tracked down the walk).
-            double fontPx = parentFontPx;
-            if (values.TryGetValue("font-size", out var fontRaw))
+            // The used font size and its anchor (section 278,
+            // LED-54: the UA-monospace convention, measured on
+            // Chrome 158 before building). Chrome carries two
+            // default sizes -- 16px standard, 13px fixed -- and a
+            // size that still derives from a default takes the
+            // default of the element's own primary-family class:
+            // a default-chain monospace element (a bare <pre>, an
+            // author monospace div, a <code> in an unsized
+            // paragraph) computes 13px, and a serif child of a
+            // monospace parent re-derives to 16px. font-size, like
+            // line-height above, computes to an absolute length:
+            // the declared em/%/keyword resolves against the
+            // PARENT here, and that length -- not the declared
+            // string -- is what descendants inherit (passing the
+            // raw string down compounded the factor per level; an
+            // h2 at 1.1em measured its span at 1.21em and its link
+            // at 1.331em; found on Slashdot's article headers,
+            // 2026-12-02).
+            double fontPx;
+            FontSizeAnchor anchor;
+            bool familyFixed = PrimaryFamilyIsFixed(values.TryGetValue("font-family", out var familyRaw) ? familyRaw : null);
+            if (ownFontSizeRaw is null && parentStyle is not null)
             {
-                fontPx = CssFontSize.Resolve(fontRaw, parentFontPx, rootFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
-                // font-size, like line-height above, computes to an
-                // absolute length: the declared em/%/keyword resolves
-                // against the PARENT here, and that length — not the
-                // declared string — is what descendants inherit.
-                // Passing the raw string down made every descendant
-                // re-resolve it against its own parent, compounding
-                // the factor per level (an h2 at 1.1em measured its
-                // span at 1.21em and its link at 1.331em; found on
-                // Slashdot's article headers, 2026-12-02).
-                values["font-size"] = fontPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                // Pure inheritance: the parent's used size, swapped
+                // for this element's family default when the size
+                // is still anchored to a default and the family
+                // class changes across the boundary.
+                fontPx = parentFontPx;
+                anchor = parentAnchor;
+                if (anchor != FontSizeAnchor.Explicit
+                    && familyFixed != (anchor == FontSizeAnchor.Fixed)
+                    && fontPx == DefaultSize(anchor))
+                {
+                    anchor = familyFixed ? FontSizeAnchor.Fixed : FontSizeAnchor.Standard;
+                    fontPx = DefaultSize(anchor);
+                }
             }
+            else if (ownFontSizeRaw is null)
+            {
+                // A root with no supply of its own: an initial-
+                // values entry resolves as an explicit size;
+                // otherwise the root takes its own family default.
+                if (values.TryGetValue("font-size", out var rootRaw)
+                    && CssFontSize.Resolve(rootRaw, parentFontPx, rootFontPx, media.ViewportWidth, media.ViewportHeight) is { } rootPx)
+                { fontPx = rootPx; anchor = FontSizeAnchor.Explicit; }
+                else { anchor = familyFixed ? FontSizeAnchor.Fixed : FontSizeAnchor.Standard; fontPx = DefaultSize(anchor); }
+            }
+            else
+            {
+                var raw = ownFontSizeRaw.Trim().ToLowerInvariant();
+                if (raw is "inherit" or "unset" or "revert" or "revert-layer")
+                { fontPx = parentFontPx; anchor = parentAnchor; }
+                else if (raw is "initial" or "medium")
+                { anchor = familyFixed ? FontSizeAnchor.Fixed : FontSizeAnchor.Standard; fontPx = DefaultSize(anchor); }
+                else
+                {
+                    fontPx = CssFontSize.Resolve(ownFontSizeRaw, parentFontPx, rootFontPx, media.ViewportWidth, media.ViewportHeight) ?? parentFontPx;
+                    anchor = IsFontRelativeSupply(ownFontSizeRaw)
+                        && parentAnchor != FontSizeAnchor.Explicit
+                        && fontPx == DefaultSize(parentAnchor)
+                        ? parentAnchor : FontSizeAnchor.Explicit;
+                }
+            }
+            // The used size is baked where a value already stands
+            // (an inherited or declared string becomes the used
+            // length, as before) and wherever the used size departs
+            // from the parent's: a default-chain monospace element
+            // in a chain that never declared a size has no string
+            // to inherit, and layout reads the size from this
+            // value -- without the bake it would thread the
+            // parent's 16px through the 13px element.
+            if (values.ContainsKey("font-size") || fontPx != parentFontPx)
+                values["font-size"] = fontPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
             if (values.TryGetValue("line-height", out var lhRaw) && lhRaw != "normal"
                 && !double.TryParse(lhRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
@@ -1539,7 +1687,7 @@ public static class Cascade
                         if (winners.TryGetValue(name, out var chainWinner)) return Supplies(chainWinner);
                 return false;
             }
-            return (new(values, marginTopFromUa, marginBottomFromUa), fontPx);
+            return (new(values, marginTopFromUa, marginBottomFromUa), fontPx, anchor);
     }
 
     /// <summary>Substitutes var(--name) and var(--name, fallback) references.
