@@ -281,7 +281,14 @@ public sealed class CssStylesheet
         // !important -- wins over both). Without the rule,
         // attribute-hidden elements with no author display of
         // their own (the common case) rendered.
-        sheet.Add("[hidden]", "display: none");
+        sheet.Add("[hidden]:not([hidden=until-found i]):not(embed)", "display: none");
+        sheet.Add("[hidden=until-found i]:not(embed)", "content-visibility: hidden");
+        sheet.Add("embed[hidden]", "display: inline; height: 0; width: 0");
+        // R-15.3.1-05 NOT transcribed (gap G-24): input[type=hidden i] display:none
+        // !important removes the hidden input's box (Chrome: none), but the engine
+        // classifies hidden inputs through their box (ParityChecks controls:
+        // TypKind + a zero-size fragment). Hiding them in the cascade breaks
+        // that contract; the coordination belongs in box generation.
         sheet.Add("body", "margin: 8px");
         // Fieldset chrome, measured against Chrome for Testing: a 2px
         // groove border, 2px inline margins, em-based padding (0.35em
@@ -363,7 +370,7 @@ public sealed class CssStylesheet
         // more (the HTML rendering rules' depth counting, which
         // the descendant selectors express directly -- a deeper
         // rule wins on specificity).
-        sheet.Add("li", "display: list-item");
+        sheet.Add("li", "display: list-item; text-align: match-parent");
         sheet.Add("ul", "list-style-type: disc");
         sheet.Add("ol", "list-style-type: decimal");
         sheet.Add("ul ul", "list-style-type: circle");
@@ -439,6 +446,132 @@ public sealed class CssStylesheet
         sheet.Add("th", "font-weight: bold");
 
         foreach (var tag in new[] { "thead", "tbody", "tfoot" }) sheet.Add(tag, "display: table-row-group");
+        // Section 280 (WHATWG HTML rendering 15.3/15.4/15.5.5/15.5.13-16, checklist-ua15.md):
+        // exact-spec transcription of every implementable MISSING row. One Add per
+        // selector (built sheets do not split selector lists, so comma groups are
+        // written as loops or repeated Adds). System-color values (Canvas, LinkText,
+        // ...) are transcribed verbatim but the engine has no system colors, so they
+        // surface unresolved (flagged UNRESOLVABLE in the checklist). Popover-gated
+        // rules, table border magic, quirks-conditional rules, :heading() and the
+        // huge table border-color selector list are recorded gaps (G-01/G-08/G-06/
+        // G-05), not transcribed here.
+        foreach (var tag in new[] { "area", "base", "basefont", "noembed", "noframes", "param", "rp" })
+            sheet.Add(tag, "display: none");
+        sheet.Add("html", "display: block");
+        sheet.Add("hr", "display: block");
+        sheet.Add("plaintext", "display: block; margin: 1em 0; font-family: monospace; white-space: pre");
+        sheet.Add("search", "display: block");
+        sheet.Add("address", "font-style: italic");
+        sheet.Add("dialog", "position: absolute; inset-inline-start: 0; inset-inline-end: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText");
+        sheet.Add("dialog:modal", "position: fixed; overflow: auto; inset-block: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)");
+        sheet.Add("dialog::backdrop", "background: rgba(0, 0, 0, 0.1)");
+        sheet.Add("slot", "display: contents");
+        sheet.Add("cite", "font-style: italic");
+        sheet.Add("dfn", "font-style: italic");
+        sheet.Add("var", "font-style: italic");
+        sheet.Add("big", "font-size: larger");
+        sheet.Add("small", "font-size: smaller");
+        sheet.Add("sub", "vertical-align: sub");
+        sheet.Add("sup", "vertical-align: super");
+        sheet.Add("sub", "line-height: normal; font-size: smaller");
+        sheet.Add("sup", "line-height: normal; font-size: smaller");
+        sheet.Add("ruby", "display: ruby");
+        sheet.Add("rt", "display: ruby-text");
+        sheet.Add(":any-link", "cursor: pointer");
+        sheet.Add(":focus-visible", "outline: auto");
+        sheet.Add("mark", "background: yellow; color: black");
+        sheet.Add("abbr[title]", "text-decoration: dotted underline");
+        sheet.Add("acronym[title]", "text-decoration: dotted underline");
+        sheet.Add("q::before", "content: open-quote");
+        sheet.Add("q::after", "content: close-quote");
+        sheet.Add("br", "display-outside: newline");
+        sheet.Add("nobr", "white-space: nowrap");
+        sheet.Add("wbr", "display-outside: break-opportunity");
+        sheet.Add("nobr wbr", "white-space: normal");
+        sheet.Add("[dir]:dir(ltr)", "direction: ltr");
+        sheet.Add("bdi:dir(ltr)", "direction: ltr");
+        sheet.Add("input[type=tel i]:dir(ltr)", "direction: ltr");
+        sheet.Add("[dir]:dir(rtl)", "direction: rtl");
+        sheet.Add("bdi:dir(rtl)", "direction: rtl");
+        // 15.3.5 isolate list, verbatim except :heading (unparsable, covered by h1-h6 rules).
+        foreach (var tag in new[] { "address", "blockquote", "center", "div", "figure", "figcaption", "footer", "form", "header", "hr", "legend", "listing", "main", "p", "plaintext", "pre", "summary", "xmp", "article", "aside", "hgroup", "nav", "search", "section", "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th", "dir", "dd", "dl", "dt", "menu", "ol", "ul", "li", "bdi", "output", "[dir=ltr i]", "[dir=rtl i]", "[dir=auto i]" })
+            sheet.Add(tag, "unicode-bidi: isolate");
+        sheet.Add("bdo", "unicode-bidi: isolate-override");
+        sheet.Add("bdo[dir]", "unicode-bidi: isolate-override");
+        sheet.Add("input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i])", "unicode-bidi: plaintext");
+        sheet.Add("textarea[dir=auto i]", "unicode-bidi: plaintext");
+        sheet.Add("pre[dir=auto i]", "unicode-bidi: plaintext");
+        sheet.Add("hgroup", "display: block");
+        sheet.Add("menu", "margin-block: 1em; padding-inline-start: 40px");
+        sheet.Add("dir", "margin-block: 1em; padding-inline-start: 40px");
+        sheet.Add("dd", "margin-inline-start: 40px");
+        sheet.Add(":is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul)", "margin-block: 0");
+        sheet.Add("ol", "counter-reset: list-item");
+        sheet.Add("ul", "counter-reset: list-item");
+        sheet.Add("menu", "counter-reset: list-item");
+        foreach (var tag in new[] { "colgroup[hidden]", "col[hidden]", "thead[hidden]", "tbody[hidden]", "tfoot[hidden]", "tr[hidden]" })
+            sheet.Add(tag, "visibility: collapse");
+        sheet.Add("table", "box-sizing: border-box; border-collapse: separate; text-indent: initial");
+        sheet.Add("caption", "text-align: center");
+        sheet.Add("thead", "vertical-align: middle");
+        sheet.Add("tbody", "vertical-align: middle");
+        sheet.Add("tfoot", "vertical-align: middle");
+        sheet.Add("table > tr", "vertical-align: middle");
+        sheet.Add("tr", "vertical-align: inherit");
+        sheet.Add("td", "vertical-align: inherit");
+        sheet.Add("th", "vertical-align: inherit");
+        sheet.Add("thead", "border-color: inherit");
+        sheet.Add("tbody", "border-color: inherit");
+        sheet.Add("tfoot", "border-color: inherit");
+        sheet.Add("tr", "border-color: inherit");
+        // R-15.3.8-26 NOT transcribed (gap G-23): :is(table,thead,tbody,tfoot,tr)>form
+        // display:none !important hides script-inserted table-child forms (Chrome: none),
+        // but the engine's table fixup deliberately keeps them boxed (Checks section 57:
+        // "a form inserted into a table keeps its box"). Hiding them in the cascade
+        // breaks that contract; the coordination belongs in box generation.
+        // 15.3.10 additions (measured control chrome above is kept: deviation D-01).
+        sheet.Add("input", "letter-spacing: initial; word-spacing: initial");
+        sheet.Add("button", "letter-spacing: initial; word-spacing: initial");
+        sheet.Add("textarea", "letter-spacing: initial; word-spacing: initial");
+        sheet.Add("input", "text-transform: initial; text-indent: initial; text-shadow: initial; appearance: auto");
+        sheet.Add("select", "text-transform: initial; text-indent: initial; text-shadow: initial; appearance: auto");
+        sheet.Add("button", "text-transform: initial; text-indent: initial; text-shadow: initial; appearance: auto");
+        sheet.Add("textarea", "text-transform: initial; text-indent: initial; text-shadow: initial; appearance: auto");
+        sheet.Add("input:not([type=range i], [type=checkbox i], [type=radio i])", "overflow: clip !important; overflow-clip-margin: 0 !important");
+        sheet.Add("input[type=image i]", "overflow-clip-margin: content-box !important");
+        sheet.Add("input", "text-align: initial");
+        sheet.Add("select", "text-align: initial");
+        sheet.Add("textarea", "text-align: initial");
+        sheet.Add(":autofill", "field-sizing: fixed !important");
+        sheet.Add("input:is([type=reset i], [type=button i], [type=submit i])", "text-align: center");
+        sheet.Add("button", "text-align: center");
+        sheet.Add("input", "display: inline-block");
+        // No `button` display rule (gap G-10): display:inline-block perturbs the
+        // engine's custom button box (Checks section 162: child margins collapse
+        // through), because the spec's button-layout block (new formatting
+        // context) is unmodelled. Buttons keep their engine-default display.
+        sheet.Add("input[type=hidden i]", "appearance: none");
+        sheet.Add("input[type=file i]", "appearance: none");
+        sheet.Add("input[type=image i]", "appearance: none");
+        sheet.Add("input[type=search i]", "box-sizing: border-box");
+        sheet.Add("textarea", "white-space: pre-wrap");
+        sheet.Add("input:not([type=file i], [type=range i], [type=checkbox i], [type=radio i])", "align-content: unsafe center");
+        sheet.Add("button", "align-content: center");
+        sheet.Add("input:is([type=color i], [type=reset i], [type=button i], [type=submit i])", "align-content: center");
+        sheet.Add("hr", "color: gray; border-style: inset; border-width: 1px; margin-block: 0.5em; margin-inline: auto; overflow: hidden");
+        sheet.Add("legend[align=left i]", "justify-self: left");
+        sheet.Add("legend[align=center i]", "justify-self: center");
+        sheet.Add("legend[align=right i]", "justify-self: right");
+        sheet.Add("video", "object-fit: contain");
+        sheet.Add("img:is([sizes=\"auto\" i], [sizes^=\"auto,\" i])", "contain: size !important; contain-intrinsic-size: 300px 150px");
+        sheet.Add("details > summary:first-of-type", "display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside");
+        sheet.Add("details[open] > summary:first-of-type", "list-style-type: disclosure-open");
+        sheet.Add("marquee", "display: inline-block; text-align: initial; overflow: hidden !important");
+        sheet.Add("meter", "appearance: auto");
+        sheet.Add("progress", "appearance: auto");
+        sheet.Add("option", "display: block");
+        sheet.Add("optgroup", "display: block; font-weight: bolder");
+        sheet.Add("select selectedcontent > option:not(:checked)", "display: none");
         return sheet;
     }
 }
@@ -788,8 +921,18 @@ public static class Cascade
                     foreach (var (longhand, value) in CssShorthand.ExpandBackground(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property == "border")
-                    foreach (var (longhand, value) in CssShorthand.ExpandBorder(declaration.Value))
-                        OfferValue(longhand, value, tier, specificity, order, layer);
+                {
+                    // Section 280: the border shorthand resets every side's
+                    // longhands (CSS Backgrounds 3), so it must expand all
+                    // the way to border-<side>-<component> like the side
+                    // shorthands do. Expanding only to the meta-shorthands
+                    // (border-width/style/color) lets an earlier side
+                    // longhand win over a later `border:none` (Checks 162:
+                    // a borderless button grew 2px UA borders per side).
+                    foreach (var side in new[] { "top", "right", "bottom", "left" })
+                        foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(side, declaration.Value))
+                            OfferValue(longhand, value, tier, specificity, order, layer);
+                }
                 else if (property is "border-top" or "border-right" or "border-bottom" or "border-left")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
@@ -803,6 +946,32 @@ public static class Cascade
                 else if (property is "margin" or "padding")
                     foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "border-style" or "border-width" or "border-color")
+                {
+                    // The border meta-shorthands distribute one to four
+                    // tokens across the four sides (CSS Backgrounds 3),
+                    // like margin/padding but with side-first longhand
+                    // names. Section 280: without this, hr/iframe/button
+                    // borders never materialized as longhands, so
+                    // getComputedStyle().borderTopWidth read "" although
+                    // layout painted the border from the shorthand.
+                    var component = property["border-".Length..];
+                    var tokens = declaration.Value.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length is >= 1 and <= 4)
+                    {
+                        var (top, right, bottom, left) = tokens.Length switch
+                        {
+                            1 => (tokens[0], tokens[0], tokens[0], tokens[0]),
+                            2 => (tokens[0], tokens[1], tokens[0], tokens[1]),
+                            3 => (tokens[0], tokens[1], tokens[2], tokens[1]),
+                            _ => (tokens[0], tokens[1], tokens[2], tokens[3]),
+                        };
+                        OfferValue("border-top-" + component, top, tier, specificity, order, layer);
+                        OfferValue("border-right-" + component, right, tier, specificity, order, layer);
+                        OfferValue("border-bottom-" + component, bottom, tier, specificity, order, layer);
+                        OfferValue("border-left-" + component, left, tier, specificity, order, layer);
+                    }
+                }
                 else if (property == "flex")
                     foreach (var (longhand, value) in CssShorthand.ExpandFlex(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
@@ -863,16 +1032,14 @@ public static class Cascade
                 foreach (var (rule, origin, order) in elementRules)
                     foreach (var declaration in rule.Declarations)
                         Offer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer);
-            // Presentational hints: HTML attributes that map to CSS. They
-            // sit below every author rule — offered at the UA tier with
-            // zero specificity, so UA tag rules still beat them and any
-            // author or inline declaration overrides them.
+            // Presentational hints: HTML attributes that map to CSS (HTML rendering
+            // 15.2). Per CSS Cascade they are author-level rules with zero
+            // specificity: they beat every UA-sheet rule and lose to every
+            // author/inline declaration. Section 280 fixes the tier accordingly
+            // (was UA tier with type specificity, which let specific UA tag
+            // rules such as ul ul beat same-property hints).
             var tag = element.Name?.ToLowerInvariant();
-            // Presentational hints sit between the UA sheet and author
-            // rules in the cascade (the HTML rendering model): they beat
-            // UA defaults — a type selector at a large order — and lose
-            // to every author declaration (tier 1 and up).
-            void Hint(string property, string value) => OfferValue(property, value, 0, new(0, 0, 1), 1_000_000);
+            void Hint(string property, string value) => Offer(new CssDeclaration(property, value), 1, new(0, 0, 0), 1_000_000, null);
             static string? Dimension(string? raw)
             {
                 if (raw is null) return null;
@@ -922,6 +1089,35 @@ public static class Cascade
                 if (Dimension(widthAttr) is { } hintW) Hint("width", hintW);
                 if (Dimension(heightAttr) is { } hintH) Hint("height", hintH);
             }
+            // embed/iframe/object/video and image inputs map width/height the same way (15.2).
+            if (tag is "embed" or "iframe" or "object" or "video" || (tag is "input" && string.Equals(element.GetAttribute("type"), "image", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (Dimension(element.GetAttribute("width")) is { } embW) Hint("width", embW);
+                if (Dimension(element.GetAttribute("height")) is { } embH) Hint("height", embH);
+            }
+            // aspect-ratio from the dimension rules: img/video/image-input with numeric
+            // width+height, canvas with a non-negative-integer pair (15.2).
+            static bool PlainNumber(string? raw, out double value)
+            {
+                value = 0;
+                if (raw is null) return false;
+                raw = raw.Trim();
+                if (raw.Length == 0 || raw.EndsWith('%')) return false;
+                return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+            }
+            if (tag is "img" or "video" || (tag is "input" && string.Equals(element.GetAttribute("type"), "image", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (PlainNumber(element.GetAttribute("width"), out var arW) && PlainNumber(element.GetAttribute("height"), out var arH) && arW > 0 && arH > 0)
+                    Hint("aspect-ratio", "auto " + arW.ToString(System.Globalization.CultureInfo.InvariantCulture) + " / " + arH.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            if (tag is "canvas")
+            {
+                if (element.GetAttribute("width")?.Trim() is { } cw && element.GetAttribute("height")?.Trim() is { } ch
+                    && int.TryParse(cw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var cwN) && cwN >= 0
+                    && int.TryParse(ch, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var chN) && chN >= 0
+                    && (cwN > 0 || chN > 0))
+                    Hint("aspect-ratio", "auto " + cwN + " / " + chN);
+            }
             if (tag is "table")
             {
                 if (Dimension(element.GetAttribute("cellspacing")) is { } cellspacing) Hint("border-spacing", cellspacing);
@@ -934,18 +1130,172 @@ public static class Cascade
                 {
                     if ((ancestor.Name?.ToLowerInvariant() ?? "") != "table") continue;
                     if (Dimension(ancestor.GetAttribute("cellpadding")) is { } cellpadding)
-                        Offer(new CssDeclaration("padding", cellpadding), 0, new(0, 0, 1), 1_000_000, null);
+                        Offer(new CssDeclaration("padding", cellpadding), 1, new(0, 0, 0), 1_000_000, null);
                     break;
                 }
+            }
+            if (tag is "thead" or "tbody" or "tfoot" or "tr")
+            {
+                if (Dimension(element.GetAttribute("height")) is { } sectionH) Hint("height", sectionH);
+                if (element.GetAttribute("valign") is { } sectionValign) Hint("vertical-align", sectionValign.Trim().ToLowerInvariant());
             }
             if (tag is "td" or "th")
             {
                 if (element.GetAttribute("nowrap") is not null) Hint("white-space", "nowrap");
                 if (element.GetAttribute("valign") is { } valign) Hint("vertical-align", valign.Trim().ToLowerInvariant());
             }
-            if (tag is "td" or "th" or "div" or "p" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "caption" or "legend")
+            static string? AlignKeyword(string? raw)
             {
-                if (element.GetAttribute("align") is { } align) Hint("text-align", align.Trim().ToLowerInvariant());
+                if (raw is null) return null;
+                return raw.Trim().ToLowerInvariant() switch
+                {
+                    "middle" or "absmiddle" or "abscenter" => "center",
+                    var v => v,
+                };
+            }
+            if (tag is "td" or "th" or "div" or "p" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "caption" or "legend" or "center" or "thead" or "tbody" or "tfoot" or "tr")
+            {
+                if (AlignKeyword(element.GetAttribute("align")) is { } align) Hint("text-align", align);
+            }
+            if (tag is "table")
+            {
+                // Table align is float/centering, not text-align (HTML rendering 15.3.8 PH).
+                if (element.GetAttribute("align")?.Trim().ToLowerInvariant() is { } tableAlign)
+                {
+                    if (tableAlign is "left") Hint("float", "left");
+                    else if (tableAlign is "right") Hint("float", "right");
+                    else if (tableAlign is "center") { Hint("margin-left", "auto"); Hint("margin-right", "auto"); }
+                }
+                if (element.GetAttribute("background") is { } tableBg && tableBg.Trim() is { } tableBgTrim && tableBgTrim.Length > 0)
+                    Hint("background-image", "url(\"" + tableBgTrim.Replace("\"", "%22") + "\")");
+                if (element.GetAttribute("bordercolor") is { } tableBc && tableBc.Trim() is { } tableBcTrim && tableBcTrim.Length > 0)
+                {
+                    Hint("border-top-color", tableBcTrim); Hint("border-right-color", tableBcTrim);
+                    Hint("border-bottom-color", tableBcTrim); Hint("border-left-color", tableBcTrim);
+                }
+            }
+            if (tag is "caption")
+            {
+                if (element.GetAttribute("align")?.Trim().ToLowerInvariant() is "bottom") Hint("caption-side", "bottom");
+            }
+            if (tag is "thead" or "tbody" or "tfoot" or "tr" or "td" or "th" or "col" or "colgroup" or "caption")
+            {
+                if (element.GetAttribute("bordercolor") is { } bc && bc.Trim() is { } bcTrim && bcTrim.Length > 0)
+                {
+                    Hint("border-top-color", bcTrim); Hint("border-right-color", bcTrim);
+                    Hint("border-bottom-color", bcTrim); Hint("border-left-color", bcTrim);
+                }
+            }
+            // Embedded/img/object alignment, spacing and framing (HTML rendering 15.4.3 PH).
+            if (tag is "embed" or "iframe" or "img" or "object" || (tag is "input" && string.Equals(element.GetAttribute("type"), "image", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (element.GetAttribute("align")?.Trim().ToLowerInvariant() is { } embAlign)
+                {
+                    if (embAlign is "left") Hint("float", "left");
+                    else if (embAlign is "right") Hint("float", "right");
+                    else if (embAlign is "top") Hint("vertical-align", "top");
+                    else if (embAlign is "baseline") Hint("vertical-align", "baseline");
+                    else if (embAlign is "texttop") Hint("vertical-align", "text-top");
+                    else if (embAlign is "absmiddle" or "abscenter") Hint("vertical-align", "middle");
+                    else if (embAlign is "bottom") Hint("vertical-align", "bottom");
+                }
+                if (Dimension(element.GetAttribute("hspace")) is { } hspace) { Hint("margin-left", hspace); Hint("margin-right", hspace); }
+                if (Dimension(element.GetAttribute("vspace")) is { } vspace) { Hint("margin-top", vspace); Hint("margin-bottom", vspace); }
+                if (element.GetAttribute("border")?.Trim() is { } borderRaw && borderRaw.Length > 0
+                    && int.TryParse(borderRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var borderN)
+                    && borderN > 0)
+                {
+                    var bw = borderN + "px";
+                    Hint("border-top-width", bw); Hint("border-right-width", bw);
+                    Hint("border-bottom-width", bw); Hint("border-left-width", bw);
+                    Hint("border-top-style", "solid"); Hint("border-right-style", "solid");
+                    Hint("border-bottom-style", "solid"); Hint("border-left-style", "solid");
+                }
+            }
+            if (tag is "iframe")
+            {
+                // frameborder=0 (or an unparsable value) collapses the border (15.4.3 PH).
+                if (element.GetAttribute("frameborder")?.Trim() is { } fb)
+                {
+                    if (!int.TryParse(fb, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var fbN) || fbN == 0)
+                    {
+                        Hint("border-top-width", "0"); Hint("border-right-width", "0");
+                        Hint("border-bottom-width", "0"); Hint("border-left-width", "0");
+                    }
+                }
+            }
+            if (tag is "body")
+            {
+                // Body margins and colors (HTML rendering 15.2 PH). Container-frame
+                // marginheight/marginwidth need frame plumbing; only the body's own
+                // attributes are mapped here (named simplification).
+                static string MarginAttr(string? raw)
+                {
+                    if (raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= 0)
+                        return n + "px";
+                    return "8px";
+                }
+                var mhRaw = element.GetAttribute("marginheight") ?? element.GetAttribute("topmargin");
+                if (mhRaw is not null)
+                {
+                    var v = MarginAttr(mhRaw); Hint("margin-top", v); Hint("margin-bottom", v);
+                }
+                var mwRaw = element.GetAttribute("marginwidth") ?? element.GetAttribute("leftmargin");
+                if (mwRaw is not null)
+                {
+                    var v = MarginAttr(mwRaw); Hint("margin-left", v); Hint("margin-right", v);
+                }
+                if (element.GetAttribute("background") is { } bg && bg.Trim() is { } bgTrim && bgTrim.Length > 0)
+                    Hint("background-image", "url(\"" + bgTrim.Replace("\"", "%22") + "\")");
+                if (element.GetAttribute("text") is { } text && text.Trim() is { } textTrim && textTrim.Length > 0)
+                    Hint("color", textTrim);
+            }
+            if (tag is "pre")
+            {
+                if (element.GetAttribute("wrap") is not null) Hint("white-space", "pre-wrap");
+            }
+            if (tag is "textarea")
+            {
+                if (element.GetAttribute("wrap")?.Trim().ToLowerInvariant() is "off") Hint("white-space", "pre");
+            }
+            if (tag is "marquee")
+            {
+                if (element.GetAttribute("bgcolor") is { } mbg && mbg.Trim() is { } mbgTrim && mbgTrim.Length > 0) Hint("background-color", mbgTrim);
+                if (Dimension(element.GetAttribute("width")) is { } mw2) Hint("width", mw2);
+                if (Dimension(element.GetAttribute("height")) is { } mh2) Hint("height", mh2);
+                if (Dimension(element.GetAttribute("hspace")) is { } mhs) { Hint("margin-left", mhs); Hint("margin-right", mhs); }
+                if (Dimension(element.GetAttribute("vspace")) is { } mvs) { Hint("margin-top", mvs); Hint("margin-bottom", mvs); }
+            }
+            if (tag is "hr")
+            {
+                if (element.GetAttribute("align")?.Trim().ToLowerInvariant() is { } hrAlign)
+                {
+                    if (hrAlign is "left") { Hint("margin-left", "0"); Hint("margin-right", "auto"); }
+                    else if (hrAlign is "right") { Hint("margin-left", "auto"); Hint("margin-right", "0"); }
+                    else if (hrAlign is "center") { Hint("margin-left", "auto"); Hint("margin-right", "auto"); }
+                }
+                if (Dimension(element.GetAttribute("width")) is { } hrW) Hint("width", hrW);
+                if (element.GetAttribute("color") is { } hrColor && hrColor.Trim() is { } hrColorTrim && hrColorTrim.Length > 0)
+                    Hint("color", hrColorTrim);
+                bool hrSolid = element.GetAttribute("color") is not null || element.GetAttribute("noshade") is not null;
+                if (hrSolid) Hint("border-style", "solid");
+                if (element.GetAttribute("size")?.Trim() is { } hrSize && hrSize.Length > 0)
+                {
+                    if (hrSolid)
+                    {
+                        if (double.TryParse(hrSize, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sizeN))
+                        {
+                            var half = (sizeN / 2).ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                            Hint("border-top-width", half); Hint("border-right-width", half);
+                            Hint("border-bottom-width", half); Hint("border-left-width", half);
+                        }
+                    }
+                    else if (int.TryParse(hrSize, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var sizeI))
+                    {
+                        if (sizeI == 1) Hint("border-bottom-width", "0");
+                        else if (sizeI > 1) Hint("height", (sizeI - 2) + "px");
+                    }
+                }
             }
             if (tag is "br")
             {
@@ -955,30 +1305,59 @@ public static class Cascade
                 if (element.GetAttribute("clear") is { } clearAttr)
                     Hint("clear", clearAttr.Trim().ToLowerInvariant() switch { "all" => "both", "none" => "none", var v => v });
             }
-            if (tag is "ol" or "ul")
+            if (tag is "ol" or "ul" or "li")
             {
                 // The type attribute of a list is list-style-type
                 // as a presentational hint (HTML rendering rules):
-                // 1/a/A/i/I on ol, disc/circle/square on ul. (Leads
-                // backlog block B item 2.)
+                // 1/a/A/i/I on ol, disc/circle/square/none on ul, either
+                // set on li. Matching is case-sensitive (Leads backlog
+                // block B item 2).
                 if (element.GetAttribute("type") is { } listType)
                 {
-                    var mapped = (tag, listType.Trim()) switch
+                    // ol takes the numeric set, ul the disc set, li either (plus none on ul/li).
+                    var t = listType.Trim();
+                    string? mapped = (tag is "ol" or "li", t) switch
                     {
-                        ("ol", "1") => "decimal",
-                        ("ol", "a") => "lower-alpha",
-                        ("ol", "A") => "upper-alpha",
-                        ("ol", "i") => "lower-roman",
-                        ("ol", "I") => "upper-roman",
-                        ("ul", "disc") => "disc",
-                        ("ul", "circle") => "circle",
-                        ("ul", "square") => "square",
+                        (true, "1") => "decimal",
+                        (true, "a") => "lower-alpha",
+                        (true, "A") => "upper-alpha",
+                        (true, "i") => "lower-roman",
+                        (true, "I") => "upper-roman",
                         _ => null,
                     };
+                    if (mapped is null && tag is not "ol")
+                    {
+                        mapped = string.Equals(t, "none", StringComparison.OrdinalIgnoreCase) ? "none" : t switch
+                        {
+                            "disc" => "disc",
+                            "circle" => "circle",
+                            "square" => "square",
+                            _ => null,
+                        };
+                    }
                     if (mapped is not null) Hint("list-style-type", mapped);
                 }
             }
             if (element.GetAttribute("bgcolor") is { } bgcolor) Hint("background-color", bgcolor.Trim());
+            // th whose parent text-align computes to initial is centered (legend-kin UA rule, 15.2).
+            if (tag is "th" && !winners.ContainsKey("text-align"))
+            {
+                string? parentAlign = null;
+                var parNode = element.Parent;
+                if (parNode is not null && result.TryGetValue(parNode.Id, out var parComputed)) parentAlign = parComputed.Get("text-align");
+                if (parentAlign is null or "initial" or "start")
+                    Offer(new CssDeclaration("text-align", "center"), 1, new(0, 0, 0), 1_000_000, null);
+            }
+            // Text-entry inputs with dir=auto take plaintext bidi (15.3.5 prose UA rule).
+            if (tag is "input" && string.Equals(element.GetAttribute("dir"), "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                var inputType = (element.GetAttribute("type") ?? "text").Trim().ToLowerInvariant();
+                if (inputType is "text" or "search" or "tel" or "url" or "email" or "password")
+                    Hint("unicode-bidi", "plaintext");
+            }
+            // Quirks-mode form margin (15.3.3 quirks rule); the quirks flag is already computed below.
+            if (string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase) && document.CompatMode == HtmlCompatMode.Quirks)
+                Hint("margin-block-end", "1em");
             var inline = element.GetAttribute("style");
             if (inline is not null)
             {
