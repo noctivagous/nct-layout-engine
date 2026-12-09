@@ -5057,6 +5057,18 @@ public static class DocumentLayout
                         // section 210.)
                         double xHeight = measurer.XHeight(inheritedFontSize, inheritedFace) ?? inheritedFontSize / 2;
                         ibBaseline = (ibLayout.BorderBox.Height + ibMargin.Top + ibMargin.Bottom) / 2 + xHeight / 2;
+                        // The synthetic baseline can exceed the item's
+                        // height when the margin box is shorter than the
+                        // x-height -- a zero-height atomic (an empty
+                        // inline-block, a replaced element before its
+                        // load) is the extreme case, (width, 0,
+                        // xHeight/2), which the line builder's item
+                        // contract forbids (baseline outside
+                        // [0, Height] threw and aborted the run).
+                        // Re-apply the plain path's containment: the
+                        // item grows to contain its baseline (section
+                        // 268).
+                        ibHeight = Math.Max(ibHeight, ibBaseline);
                     }
                     // Negative margins can make the margin-box advance
                     // negative; line items require a nonnegative footprint.
