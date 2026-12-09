@@ -473,8 +473,8 @@ Check(cpF3.BorderBox==new Rect(0,0,42,29.2),"author padding beats the cellpaddin
 
 
 // Surface 2 (named colours + legacy colour parsing): the full CSS
-// Color 4 §6.1 table — one assertion per keyword against its spec
-// hex — plus the alias pairs, ASCII case-insensitivity, the
+// Color 4 section 6.1 table -- one assertion per keyword against its spec
+// hex -- plus the alias pairs, ASCII case-insensitivity, the
 // transparent/currentcolor boundary, the HTML legacy colour rules
 // with their edge cases, and the bgcolor presentational hint.
 (string, string)[] namedPairs = [("aliceblue", "#f0f8ff"), ("antiquewhite", "#faebd7"), ("aqua", "#00ffff"), ("aquamarine", "#7fffd4"),

@@ -1394,7 +1394,7 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
         static int Hex(char c) => c switch { >= '0' and <= '9' => c - '0', >= 'a' and <= 'f' => c - 'a' + 10, >= 'A' and <= 'F' => c - 'A' + 10, _ => throw new FormatException("Bad hex digit.") };
     }
 
-    // The full CSS Color 4 §6.1 named-color table (148 keywords), in
+    // The full CSS Color 4 section 6.1 named-color table (148 keywords), in
     // spec order. Alias pairs share one value (aqua/cyan,
     // fuchsia/magenta); each gray/grey spelling pair shares one value.
     // currentcolor is not a named color and stays out of this table.
@@ -1493,9 +1493,9 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
     }
 
     /// <summary>Parses a legacy color value per the HTML Standard
-    /// (§2.3.6, rules for parsing a legacy color value): the empty
+    /// (section 2.3.6, rules for parsing a legacy color value): the empty
     /// input fails; ASCII whitespace is stripped; transparent fails;
-    /// named colors resolve; #rgb resolves digit × 17; then non-BMP
+    /// named colors resolve; #rgb resolves digit x 17; then non-BMP
     /// code points become "00", input truncates to 128 code points,
     /// one leading # drops, non-hex becomes "0", the digits pad to a
     /// multiple of three, split into three components, overlong
