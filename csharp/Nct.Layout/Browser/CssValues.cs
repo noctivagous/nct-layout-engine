@@ -766,6 +766,189 @@ public static class CssShorthand
         return [(property + "-start", parts[0]), (property + "-end", parts.Length > 1 ? parts[1] : "auto")];
     }
 
+    /// <summary>Expands the inset shorthand into the four physical offsets
+    /// (top, right, bottom, left) in the 1-to-4-value pattern. An invalid
+    /// token count expands to nothing. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandInset(string source)
+    {
+        var tokens = Tokenize(source);
+        if (tokens.Count is < 1 or > 4) return [];
+        var (top, right, bottom, left) = tokens.Count switch
+        {
+            1 => (tokens[0], tokens[0], tokens[0], tokens[0]),
+            2 => (tokens[0], tokens[1], tokens[0], tokens[1]),
+            3 => (tokens[0], tokens[1], tokens[2], tokens[1]),
+            _ => (tokens[0], tokens[1], tokens[2], tokens[3]),
+        };
+        return [("top", top), ("right", right), ("bottom", bottom), ("left", left)];
+    }
+
+    /// <summary>Splits a one-or-two-value axis shorthand (overflow,
+    /// overscroll-behavior, gap, animation-delay, animation-range,
+    /// contain-intrinsic-size, interest-delay) into its two longhands: one
+    /// value sets both, two set first then second. A comma (a multi-entry
+    /// list) or any other arity expands to nothing: the shorthand is
+    /// stored but sets no longhand. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandAxisPair(string first, string second, string source)
+    {
+        if (source.Contains(',')) return [];
+        var tokens = Tokenize(source);
+        if (tokens.Count == 1) return [(first, tokens[0]), (second, tokens[0])];
+        if (tokens.Count == 2) return [(first, tokens[0]), (second, tokens[1])];
+        return [];
+    }
+
+    /// <summary>Expands a place-* shorthand into its align/justify longhands:
+    /// one token sets both axes (place-content: center sets align-content
+    /// and justify-content), two set the block axis then the inline axis.
+    /// Each token must belong to its axis's keyword set. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandPlace(string alignLonghand, string justifyLonghand, IReadOnlySet<string> alignSet, IReadOnlySet<string> justifySet, string source)
+    {
+        if (source.Contains(',')) return [];
+        var tokens = Tokenize(source).Select(t => t.ToLowerInvariant()).ToArray();
+        if (tokens.Length == 1)
+        {
+            if (!alignSet.Contains(tokens[0]) || !justifySet.Contains(tokens[0])) return [];
+            return [(alignLonghand, tokens[0]), (justifyLonghand, tokens[0])];
+        }
+        if (tokens.Length == 2)
+        {
+            if (!alignSet.Contains(tokens[0]) || !justifySet.Contains(tokens[1])) return [];
+            return [(alignLonghand, tokens[0]), (justifyLonghand, tokens[1])];
+        }
+        return [];
+    }
+
+    /// <summary>Expands text-wrap into text-wrap-mode and text-wrap-style:
+    /// each token belongs to one group (wrap/nowrap are the mode, the rest
+    /// the style); a token from neither group, or two from one group,
+    /// expands to nothing. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandTextWrap(string source)
+    {
+        if (source.Contains(',')) return [];
+        string? mode = null, style = null;
+        foreach (var token in Tokenize(source).Select(t => t.ToLowerInvariant()))
+        {
+            if (token is "wrap" or "nowrap")
+            {
+                if (mode is not null) return [];
+                mode = token;
+            }
+            else if (token is "auto" or "balance" or "pretty" or "stable")
+            {
+                if (style is not null) return [];
+                style = token;
+            }
+            else return [];
+        }
+        if (mode is null && style is null) return [];
+        return [("text-wrap-mode", mode ?? "wrap"), ("text-wrap-style", style ?? "auto")];
+    }
+
+    /// <summary>Expands font-synthesis into its four longhands: none sets
+    /// every longhand to none (the shorthand's reset), otherwise each
+    /// named longhand turns on (auto) and every unnamed one turns off
+    /// (none). Duplicates or unknown tokens expand to nothing.
+    /// (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandFontSynthesis(string source)
+    {
+        if (source.Contains(',')) return [];
+        var tokens = Tokenize(source).Select(t => t.ToLowerInvariant()).ToArray();
+        if (tokens.Length == 1 && tokens[0] == "none")
+            return [("font-synthesis-weight", "none"), ("font-synthesis-style", "none"), ("font-synthesis-small-caps", "none"), ("font-synthesis-position", "none")];
+        bool weight = false, style = false, smallCaps = false, position = false;
+        foreach (var token in tokens)
+        {
+            switch (token)
+            {
+                case "weight": if (weight) return []; weight = true; break;
+                case "style": if (style) return []; style = true; break;
+                case "small-caps": if (smallCaps) return []; smallCaps = true; break;
+                case "position": if (position) return []; position = true; break;
+                default: return [];
+            }
+        }
+        if (!weight && !style && !smallCaps && !position) return [];
+        return [("font-synthesis-weight", weight ? "auto" : "none"), ("font-synthesis-style", style ? "auto" : "none"), ("font-synthesis-small-caps", smallCaps ? "auto" : "none"), ("font-synthesis-position", position ? "auto" : "none")];
+    }
+
+    /// <summary>Expands text-emphasis into text-emphasis-style and
+    /// text-emphasis-color: a style keyword and/or a color, in either
+    /// order. A token that is neither expands to nothing. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandTextEmphasis(string source)
+    {
+        if (source.Contains(',')) return [];
+        string? style = null, color = null;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            if (lower is "none" or "filled" or "open" or "dot" or "circle" or "double-circle" or "triangle" or "sesame")
+            {
+                if (style is not null) return [];
+                style = lower;
+            }
+            else if (CssColor.TryParse(token, out _) || lower is "transparent" or "currentcolor")
+            {
+                if (color is not null) return [];
+                color = token;
+            }
+            else return [];
+        }
+        if (style is null && color is null) return [];
+        return [("text-emphasis-style", style ?? "none"), ("text-emphasis-color", color ?? "currentcolor")];
+    }
+
+    /// <summary>Expands the container shorthand into container-name and
+    /// container-type: a type keyword (normal/size/inline-size) and/or a
+    /// name, in either order. (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandContainer(string source)
+    {
+        if (source.Contains(',')) return [];
+        string? name = null, type = null;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            if (lower is "normal" or "size" or "inline-size")
+            {
+                if (type is not null) return [];
+                type = lower;
+            }
+            else
+            {
+                if (name is not null) return [];
+                name = token;
+            }
+        }
+        if (name is null && type is null) return [];
+        return [("container-name", name ?? "none"), ("container-type", type ?? "normal")];
+    }
+
+    /// <summary>Expands the caret shorthand into caret-color and caret-shape:
+    /// a color (or auto) and/or a shape keyword, in either order.
+    /// (Section 284.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandCaret(string source)
+    {
+        if (source.Contains(',')) return [];
+        string? color = null, shape = null;
+        foreach (var token in Tokenize(source))
+        {
+            var lower = token.ToLowerInvariant();
+            if (lower is "bar" or "block" or "underscore")
+            {
+                if (shape is not null) return [];
+                shape = lower;
+            }
+            else if (lower == "auto" || CssColor.TryParse(token, out _) || lower is "transparent" or "currentcolor")
+            {
+                if (color is not null) return [];
+                color = token;
+            }
+            else return [];
+        }
+        if (color is null && shape is null) return [];
+        return [("caret-color", color ?? "auto"), ("caret-shape", shape ?? "auto")];
+    }
+
     /// <summary>Splits a declaration value into top-level tokens: whitespace
     /// inside parentheses or quotes does not split, so functional values
     /// (rgb(...), light-dark(...)) and quoted family names stay whole.</summary>
