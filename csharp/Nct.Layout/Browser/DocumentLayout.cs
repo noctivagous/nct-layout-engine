@@ -1045,7 +1045,7 @@ public static class DocumentLayout
                 bool trail = text.Length > 0 && text[^1] is ' ' or '\t' or '\r' or '\n' or '\f';
                 return (total, lead ? space : 0, trail ? space : 0, parts.Length > 0);
             }
-            if (node.Value.Kind == BoxKind.InlineBlock) return (MaxContentOuter(node, parentFontSize), 0, 0, true);
+            if (node.Value.Kind == BoxKind.InlineBlock) return (MaxContentOuter(node, parentFontSize, parentFace), 0, 0, true);
             // A forced break (<br>) splits the run into segments; the
             // max-content contribution is the widest segment, not the sum.
             double segment = 0, widest = 0, pend = 0, segLead = 0, segTrail = 0;
@@ -1073,11 +1073,11 @@ public static class DocumentLayout
         }
 
         /// <summary>Outer (margin-inclusive) max-content width of a box, approximating CSS max-content sizing.</summary>
-        private double MaxContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize)
+        private double MaxContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize, FontFace? parentFace = null)
         {
-            if (Profile is null) return MaxContentOuterCore(box, parentFontSize);
+            if (Profile is null) return MaxContentOuterCore(box, parentFontSize, parentFace);
             Profile.EnterIntrinsic(maxContent: true);
-            try { return MaxContentOuterCore(box, parentFontSize); }
+            try { return MaxContentOuterCore(box, parentFontSize, parentFace); }
             finally { Profile.ExitIntrinsic(); }
         }
 
@@ -1114,11 +1114,14 @@ public static class DocumentLayout
                 : definiteH * eff.Ratio;
         }
 
-        private double MaxContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize)
+        private double MaxContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize, FontFace? parentFace)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
-            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
+            // Anonymous boxes have no computed style: carry their inherited
+            // face through intrinsic sizing just as the layout walk does.
+            var face = FaceOf(style, parentFace ?? FontFace.Default);
+            var context = Ctx(fontSize, face, null, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", context);
             var padding = Edges(style, "padding", context);
             var border = Edges(style, "border-width", context);
@@ -1220,19 +1223,19 @@ public static class DocumentLayout
                         && child.Value.Text is null
                         && StyleOf(child)?.Get("float") is "left" or "right")
                     {
-                        floatRun += MaxContentOuter(child, fontSize);
+                        floatRun += MaxContentOuter(child, fontSize, face);
                         continue;
                     }
                     if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
                         content = Math.Max(content, floatRun + inlineBeside); floatRun = 0; inlineBeside = 0;
-                        if (flexRow) inlineSum += MaxContentOuter(child, fontSize);
-                        else content = Math.Max(content, MaxContentOuter(child, fontSize));
+                        if (flexRow) inlineSum += MaxContentOuter(child, fontSize, face);
+                        else content = Math.Max(content, MaxContentOuter(child, fontSize, face));
                     }
-                    else if (flexRow) inlineSum += InlineMaxWidth(child, fontSize, FaceOf(style, FontFace.Default));
+                    else if (flexRow) inlineSum += InlineMaxWidth(child, fontSize, face);
                     else
                     {
-                        var info = InlineInfo(child, fontSize, FaceOf(style, FontFace.Default));
+                        var info = InlineInfo(child, fontSize, face);
                         if (info.Content)
                         {
                             // Inline content that follows a run of
@@ -1289,7 +1292,7 @@ public static class DocumentLayout
                 var parts = text.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries);
                 return parts.Length == 0 ? 0 : parts.Max(p => measurer.Measure(p, fontSize, face).Size.Width);
             }
-            if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize, whiteSpace);
+            if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize, whiteSpace, parentFace);
             // Under nowrap the children form one unbreakable run, so
             // their contributions sum (the element-level twin of the
             // text rule above, section 271: the Commons actions
@@ -1303,15 +1306,15 @@ public static class DocumentLayout
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
-        private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace = null)
+        private double MinContentOuter(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace = null, FontFace? parentFace = null)
         {
-            if (Profile is null) return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace);
+            if (Profile is null) return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace, parentFace);
             Profile.EnterIntrinsic(maxContent: false);
-            try { return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace); }
+            try { return MinContentOuterCore(box, parentFontSize, inheritedWhiteSpace, parentFace); }
             finally { Profile.ExitIntrinsic(); }
         }
 
-        private double MinContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace = null)
+        private double MinContentOuterCore(TreeDocument<BoxData>.Node box, double parentFontSize, string? inheritedWhiteSpace, FontFace? parentFace)
         {
             var style = StyleOf(box);
             // The white-space this box's content measures under:
@@ -1319,7 +1322,8 @@ public static class DocumentLayout
             // intrinsic walk's entry (section 230).
             var effectiveWhiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
             var fontSize = FontSize(style, parentFontSize);
-            var context = Ctx(fontSize, FaceOf(style, FontFace.Default), null, viewportWidth, viewportHeight);
+            var face = FaceOf(style, parentFace ?? FontFace.Default);
+            var context = Ctx(fontSize, face, null, viewportWidth, viewportHeight);
             var margin = Edges(style, "margin", context);
             var padding = Edges(style, "padding", context);
             var border = Edges(style, "border-width", context);
@@ -1370,15 +1374,15 @@ public static class DocumentLayout
                     if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst2 && string.IsNullOrWhiteSpace(wst2)) continue;
                     intrinsicChildren++;
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
-                    if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize, effectiveWhiteSpace) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace);
+                    if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize, effectiveWhiteSpace, face) : InlineMinWidth(child, fontSize, face, effectiveWhiteSpace);
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
                     {
-                        content = Math.Max(content, Math.Max(inlineRun, MinContentOuter(child, fontSize, effectiveWhiteSpace)));
+                        content = Math.Max(content, Math.Max(inlineRun, MinContentOuter(child, fontSize, effectiveWhiteSpace, face)));
                         inlineRun = 0;
                     }
                     else
                     {
-                        var itemMin = InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace);
+                        var itemMin = InlineMinWidth(child, fontSize, face, effectiveWhiteSpace);
                         inlineRun = effectiveWhiteSpace == "nowrap" ? inlineRun + itemMin : Math.Max(inlineRun, itemMin);
                     }
                 }
@@ -2296,8 +2300,8 @@ public static class DocumentLayout
                 stfAvailable -= (Length(style, "left", widthContext) ?? 0) + (Length(style, "right", widthContext) ?? 0);
             if (specifiedWidth is null && box.Value.Control == ControlKind.Button && box.Children.Count > 0)
             {
-                double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize) - margin.Left - margin.Right);
-                double usedBorder = new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right), maxBorder)
+                double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize, inheritedFace) - margin.Left - margin.Right);
+                double usedBorder = new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize, inheritedWhiteSpace, inheritedFace) - margin.Left - margin.Right), maxBorder)
                     .FitContent(Math.Max(0, stfAvailable - margin.Left - margin.Right));
                 specifiedWidth = borderBoxSizing ? usedBorder : Math.Max(0, usedBorder - padding.Left - padding.Right - border.Left - border.Right);
             }
@@ -2370,12 +2374,12 @@ public static class DocumentLayout
                 // filled its header's whole width).
                 if (keyword || box.Value.Kind == BoxKind.InlineBlock || IsInlineLevelAtomic(box) || style?.Get("position") is "absolute" or "fixed" || style?.Get("float") is "left" or "right")
                 {
-                    double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize) - margin.Left - margin.Right);
+                    double maxBorder = Math.Max(0, MaxContentOuter(box, parentFontSize, inheritedFace) - margin.Left - margin.Right);
                     double usedBorder = widthValue switch
                     {
                         "max-content" => maxBorder,
-                        "min-content" => Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right),
-                        _ => new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize) - margin.Left - margin.Right), maxBorder)
+                        "min-content" => Math.Max(0, MinContentOuter(box, parentFontSize, inheritedWhiteSpace, inheritedFace) - margin.Left - margin.Right),
+                        _ => new IntrinsicWidths(Math.Max(0, MinContentOuter(box, parentFontSize, inheritedWhiteSpace, inheritedFace) - margin.Left - margin.Right), maxBorder)
                                 .FitContent(Math.Max(0, stfAvailable - margin.Left - margin.Right)),
                     };
                     specifiedWidth = borderBoxSizing ? usedBorder : Math.Max(0, usedBorder - padding.Left - padding.Right - border.Left - border.Right);
