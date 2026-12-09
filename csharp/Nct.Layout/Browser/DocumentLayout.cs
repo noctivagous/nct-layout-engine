@@ -1139,9 +1139,23 @@ public static class DocumentLayout
             if (specified is null) specified = ReplacedTransferredWidth(box, style, context);
             if (specified is null && !(box.Value.Control == ControlKind.Button && box.Children.Count > 0))
             { specified = box.Value.ReplacedWidth; fromMetrics = box.Value.Control is not null; }
+            // Under border-box sizing a specified width is the
+            // border-box width, but the content box floors at zero:
+            // when padding and border alone exceed the specified
+            // width the border box grows to hold them, exactly as
+            // the used-layout resolution in LayoutBoxCore computes
+            // (there since section 222 for the layout path). The
+            // intrinsic walks took the specified width at face
+            // value, so a border-box inline-block whose padding
+            // exceeded its width (width:12px, padding:0 8px)
+            // measured 4 narrower than it laid out, and the
+            // shrink-to-fit ancestors inherited the deficit: the
+            // Slashdot nav item wrapped its own content inside its
+            // measurement (section 270). The min/max-width clamps
+            // below floor the same way.
             if (specified is { } w) borderWidth = fromMetrics
                 ? (box.Value.ControlMetricsBorderBox ? Math.Max(0, w) : Math.Max(0, w) + extras)
-                : style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+                : style?.Get("box-sizing") == "border-box" ? Math.Max(Math.Max(0, w), extras) : Math.Max(0, w) + extras;
             else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidths)
             {
                 // A table's max-content is its columns' measure,
@@ -1244,8 +1258,8 @@ public static class DocumentLayout
             // min/max-width clamp the intrinsic result too: a box whose
             // content measures below its min-width sizes at the minimum.
             bool borderBox = style?.Get("box-sizing") == "border-box";
-            if (Length(style, "max-width", context) is { } maxW) borderWidth = Math.Min(borderWidth, borderBox ? Math.Max(0, maxW) : Math.Max(0, maxW) + extras);
-            if (Length(style, "min-width", context) is { } minW) borderWidth = Math.Max(borderWidth, borderBox ? Math.Max(0, minW) : Math.Max(0, minW) + extras);
+            if (Length(style, "max-width", context) is { } maxW) borderWidth = Math.Min(borderWidth, borderBox ? Math.Max(Math.Max(0, maxW), extras) : Math.Max(0, maxW) + extras);
+            if (Length(style, "min-width", context) is { } minW) borderWidth = Math.Max(borderWidth, borderBox ? Math.Max(Math.Max(0, minW), extras) : Math.Max(0, minW) + extras);
             return borderWidth + margin.Left + margin.Right;
         }
 
@@ -1316,7 +1330,7 @@ public static class DocumentLayout
             { specifiedMin = box.Value.ReplacedWidth; fromMetricsMin = box.Value.Control is not null; }
             if (specifiedMin is { } w) borderWidth = fromMetricsMin
                 ? (box.Value.ControlMetricsBorderBox ? Math.Max(0, w) : Math.Max(0, w) + extras)
-                : style?.Get("box-sizing") == "border-box" ? Math.Max(0, w) : Math.Max(0, w) + extras;
+                : style?.Get("box-sizing") == "border-box" ? Math.Max(Math.Max(0, w), extras) : Math.Max(0, w) + extras;
             else if (box.Value.Kind == BoxKind.Table && TableIntrinsicWidths(box, fontSize) is { } tableWidthsMin)
             {
                 // The min-content side of section 212's rule, with
@@ -1344,8 +1358,8 @@ public static class DocumentLayout
                 borderWidth = content + extras;
             }
             bool borderBox = style?.Get("box-sizing") == "border-box";
-            if (Length(style, "max-width", context) is { } maxW) borderWidth = Math.Min(borderWidth, borderBox ? Math.Max(0, maxW) : Math.Max(0, maxW) + extras);
-            if (Length(style, "min-width", context) is { } minW) borderWidth = Math.Max(borderWidth, borderBox ? Math.Max(0, minW) : Math.Max(0, minW) + extras);
+            if (Length(style, "max-width", context) is { } maxW) borderWidth = Math.Min(borderWidth, borderBox ? Math.Max(Math.Max(0, maxW), extras) : Math.Max(0, maxW) + extras);
+            if (Length(style, "min-width", context) is { } minW) borderWidth = Math.Max(borderWidth, borderBox ? Math.Max(Math.Max(0, minW), extras) : Math.Max(0, minW) + extras);
             return borderWidth + margin.Left + margin.Right;
         }
 
@@ -2191,6 +2205,7 @@ public static class DocumentLayout
                 double gridX = collapse ? borderX + border.Left : contentX;
                 double gridY = collapse ? borderY + border.Top : contentY;
                 double gridWidth = collapse ? contentWidth + padding.Left + padding.Right : contentWidth;
+                int tableScopeStart = childScope.Items.Count;
                 (naturalHeight, tableUsedWidth, childFragments) = LayoutTableChildren(box, style, gridX, gridY, gridWidth, fontSize, childScope);
                 if (collapse) naturalHeight = Math.Max(0, naturalHeight - padding.Top - padding.Bottom);
                 // An auto-width table shrink-wraps to its columns: the
@@ -2200,6 +2215,43 @@ public static class DocumentLayout
                 {
                     contentWidth = tableUsedWidth;
                     borderWidth = contentWidth + (collapse ? 0 : padding.Left + padding.Right) + border.Left + border.Right;
+                }
+                // Auto side margins on a shrink-to-fit table resolve
+                // once the used width is known: the table sizes by
+                // its columns first, and the block margin rules then
+                // apply to the result (CSS 2.1 sections 10.3.3 and
+                // 17.5). The generic resolution above requires a
+                // specified width, so an auto-width table kept the
+                // unresolved (zero) margins and sat at the containing
+                // block's left edge however its margins were set (the
+                // Slashdot bottom ad table: centred in Chrome, dx
+                // -442 on the live page; section 270). The laid-out
+                // grid and the positioned registrations made during
+                // its layout shift by the resolved left margin.
+                // Floated and positioned tables are excluded (their
+                // auto margins compute to zero / follow the
+                // positioned rules), as is a forced width (a flex or
+                // grid context owns the item's margins).
+                if (specifiedWidth is null && forcedWidth is null
+                    && style?.Get("float") is not ("left" or "right")
+                    && style?.Get("position") is not ("absolute" or "fixed"))
+                {
+                    bool leftAuto = MarginAuto(style, "left"), rightAuto = MarginAuto(style, "right");
+                    if (leftAuto || rightAuto)
+                    {
+                        double leftover = Math.Max(0, cbWidth - borderWidth - (leftAuto ? 0 : margin.Left) - (rightAuto ? 0 : margin.Right));
+                        double newLeft = leftAuto ? (rightAuto ? leftover / 2 : leftover) : margin.Left;
+                        double newRight = rightAuto ? (leftAuto ? leftover / 2 : leftover) : margin.Right;
+                        double dx = newLeft - margin.Left;
+                        if (dx != 0)
+                        {
+                            margin = new(margin.Top, newRight, margin.Bottom, newLeft);
+                            borderX += dx; contentX += dx;
+                            childFragments = Translate(childFragments, dx, 0);
+                            childLines = [.. childLines.Select(l => TranslateLine(l, dx, 0))];
+                            TranslateScopeRange(childScope, tableScopeStart, childScope.Items.Count - tableScopeStart, dx, 0);
+                        }
+                    }
                 }
             }
             else if (box.Children.FirstOrDefault(c => c.Value.StraddledLegend && c.Value.Kind == BoxKind.Block) is { } legendBox)
@@ -5595,8 +5647,45 @@ public static class DocumentLayout
                 // strut nor the specified line-height floor below
                 // (section 264).
                 bool lineIsVoid = line.Fragments.All(id => hiddenItems.Contains(id));
-                double targetAscent = lineIsVoid ? lineAscent : Math.Max(lineAscent, blockStrut.Baseline);
-                double targetDescent = Math.Max(line.Bounds.Height - lineAscent, lineIsVoid ? 0 : blockStrut.Height - blockStrut.Baseline);
+                // The quirks-mode line height calculation quirk
+                // (the Quirks Mode Standard's line-height quirk,
+                // measured against Chrome): in quirks mode a line
+                // that has content of its own -- text, a replaced
+                // element, an inline box -- is sized by that content
+                // alone; the block's strut does not raise it. A line
+                // with no content (an empty line left by a forced
+                // break) keeps the strut, so it does not collapse.
+                // The specified line-height floor below is a
+                // separate term and still applies. (The Hacker News
+                // footer, a quirks document: the 10px spacer image's
+                // line measured the strut's 16 and pushed the whole
+                // footer stack down in steps, +6/+8/+9; section 270.)
+                bool quirksContentLine = QuirksMode && !lineIsVoid
+                    && line.Fragments.Any(id => !hiddenItems.Contains(id) && !breakNodes.ContainsKey(id));
+                double contentAscent = lineAscent;
+                double contentDescent = line.Bounds.Height - lineAscent;
+                if (quirksContentLine)
+                {
+                    // The breaker's bounds union includes the break
+                    // items, which carry the strut's size; the quirk
+                    // sizes the line by its real content, so take the
+                    // extent from the non-break fragments. (Zeroing
+                    // the break item itself instead disturbed the
+                    // clearance path -- a clearing break's line is
+                    // not a content line and keeps the strut terms,
+                    // section 233; section 270.)
+                    double cTop = double.PositiveInfinity, cBottom = double.NegativeInfinity;
+                    foreach (var id in line.Fragments)
+                    {
+                        if (hiddenItems.Contains(id) || breakNodes.ContainsKey(id)) continue;
+                        var r = positions[id];
+                        if (r.Y < cTop) cTop = r.Y;
+                        if (r.Y + r.Height > cBottom) cBottom = r.Y + r.Height;
+                    }
+                    if (cTop <= cBottom) { contentAscent = line.Baseline - cTop; contentDescent = cBottom - line.Baseline; }
+                }
+                double targetAscent = lineIsVoid || quirksContentLine ? contentAscent : Math.Max(lineAscent, blockStrut.Baseline);
+                double targetDescent = Math.Max(contentDescent, lineIsVoid || quirksContentLine ? 0 : blockStrut.Height - blockStrut.Baseline);
                 if (specifiedLineHeight > 0 && !lineIsVoid) targetDescent = Math.Max(targetDescent, specifiedLineHeight - targetAscent);
                 double ascentGrowth = targetAscent - lineAscent;
                 double totalGrowth = ascentGrowth + (targetDescent - (line.Bounds.Height - lineAscent));

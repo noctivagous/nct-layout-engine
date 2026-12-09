@@ -991,7 +991,9 @@ public static class Cascade
             bool quirksTextEntry = document.CompatMode == HtmlCompatMode.Quirks
                 && (string.Equals(element.Name, "input", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
-            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry);
+            bool quirksForm = document.CompatMode == HtmlCompatMode.Quirks
+                && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
+            var (style, fontPx) = ResolveStyle(winners, parentStyle, parentFontPx, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
@@ -1037,7 +1039,7 @@ public static class Cascade
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
         ComputedStyle? parentStyle, double parentFontPx, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
-        bool quirksTextEntry = false)
+        bool quirksTextEntry = false, bool quirksForm = false)
     {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
@@ -1477,9 +1479,42 @@ public static class Cascade
                 && !(winners.TryGetValue("box-sizing", out var boxSizingWinner)
                     && boxSizingWinner.Tier is not (0 or 5)))
                 values["box-sizing"] = "border-box";
-            return (new(values,
-                MarginFromUserAgent("margin-top", "margin-block-start"),
-                MarginFromUserAgent("margin-bottom", "margin-block-end")), fontPx);
+            bool marginTopFromUa = MarginFromUserAgent("margin-top", "margin-block-start");
+            bool marginBottomFromUa = MarginFromUserAgent("margin-bottom", "margin-block-end");
+            // The quirks-mode form margin (section 270): in a
+            // quirks document a form element's margin-bottom
+            // computes to 1em -- of the form's own font-size --
+            // unless an author declaration supplies the margin
+            // (the WHATWG quirks rule, measured against Chrome:
+            // the gap appears between a form and a following
+            // sibling and is contained by a table cell or a
+            // bordered parent; an author margin of 0 removes it;
+            // standards mode has no such margin). The supply is
+            // UA-origin, so the origin flag reports it too. An
+            // author supply is any non-UA, non-wide-keyword winner
+            // for the physical or logical longhand or the margin
+            // shorthand (a var() shorthand counts only when its
+            // substitution succeeds, as in the origin replay).
+            if (quirksForm && !AuthorSuppliesMarginBottom())
+            {
+                values["margin-bottom"] = "1em";
+                marginBottomFromUa = true;
+            }
+            bool AuthorSuppliesMarginBottom()
+            {
+                bool Supplies((int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value) winner)
+                    => !IsWideKeyword(winner.Value, out _) && winner.Tier is not (0 or 5);
+                if (winners.TryGetValue("margin-bottom", out var physicalWinner) && Supplies(physicalWinner)) return true;
+                if (winners.TryGetValue("margin", out var shorthandWinner) && Supplies(shorthandWinner)
+                    && (!shorthandWinner.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)
+                        || SubstituteVars(shorthandWinner.Value, name => customs.TryGetValue(name, out var cv) ? cv : null) is not null)) return true;
+                var writingMode = values.TryGetValue("writing-mode", out var wmRaw2) ? wmRaw2.Trim().ToLowerInvariant() : "horizontal-tb";
+                if (writingMode is "horizontal-tb")
+                    for (var name = "margin-block-end"; name.Contains('-'); name = name[..name.LastIndexOf('-')])
+                        if (winners.TryGetValue(name, out var chainWinner)) return Supplies(chainWinner);
+                return false;
+            }
+            return (new(values, marginTopFromUa, marginBottomFromUa), fontPx);
     }
 
     /// <summary>Substitutes var(--name) and var(--name, fallback) references.
