@@ -372,7 +372,7 @@ public static class BoxGeneration
         double ResolveFontSize(BrowserDocument.Node node, double parent)
         {
             if (!styles.TryGetValue(node.Id, out var style) || style.Get("font-size") is not { } raw) return parent;
-            try { return CssCalc.Parse(raw).ResolveLength(new(parent, 16, parent, 0, 0)) ?? parent; }
+            try { return CssCalc.Parse(raw).ResolveLength(new(parent, 16, parent, 0, 0, OnGrid: false)) ?? parent; }
             catch (FormatException) { return parent; }
         }
         // The control's used line height in pixels, or null when its

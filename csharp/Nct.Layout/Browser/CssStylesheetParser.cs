@@ -515,6 +515,41 @@ public static class CssStylesheetParser
     /// no-op modifier and a leading "not" negates its query.
     /// Returns null (with a diagnostic) when any query is
     /// malformed — the whole block is then dropped.</summary>
+    /// <summary>Splits a media query into its "and"-joined parts
+    /// at parenthesis depth zero. The keyword is an identifier
+    /// token: it may abut a closing parenthesis with no whitespace
+    /// -- "(min-width: 20em)and (min-width: 40.0625em)", the form
+    /// gov.uk's homepage stylesheet uses (section 271) -- which
+    /// the old whitespace-bounded split missed, gluing the two
+    /// conditions into one garbage feature whose rule then never
+    /// matched. An "and" immediately followed by "(" is a
+    /// function token, not the keyword (Chrome rejects "and("
+    /// queries too, measured on the same fixtures), and an "and"
+    /// inside parentheses -- a value such as landscape -- is
+    /// never a join.</summary>
+    private static IEnumerable<string> SplitMediaAnd(string query)
+    {
+        static bool IsIdentChar(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
+        int depth = 0, start = 0;
+        for (int i = 0; i < query.Length; i++)
+        {
+            char c = query[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (depth == 0 && (c is 'a' or 'A')
+                && i + 3 < query.Length
+                && string.Compare(query, i, "and", 0, 3, StringComparison.OrdinalIgnoreCase) == 0
+                && (i == 0 || !IsIdentChar(query[i - 1]))
+                && !IsIdentChar(query[i + 3]) && query[i + 3] != '(')
+            {
+                yield return query[start..i];
+                start = i + 3;
+                i += 2;
+            }
+        }
+        yield return query[start..];
+    }
+
     private static CssMediaCondition? ParseMediaCondition(string source, CssStylesheet sheet)
     {
         var alternatives = new List<CssMediaQuery>();
@@ -529,7 +564,7 @@ public static class CssStylesheetParser
             var features = new List<(string, string)>();
             var ranges = new List<(string, string, string)>();
             bool valid = true;
-            foreach (var rawPart in System.Text.RegularExpressions.Regex.Split(query, @"\s+and\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            foreach (var rawPart in SplitMediaAnd(query))
             {
                 var part = rawPart.Trim();
                 if (part.StartsWith('(') && part.EndsWith(')'))

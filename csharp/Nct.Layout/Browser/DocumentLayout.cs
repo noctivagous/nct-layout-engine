@@ -561,7 +561,7 @@ public static class DocumentLayout
         private static double TransformFontSize(ComputedStyle style, double rootFontSize)
         {
             if (style.Get("font-size") is { } fs && CssCalc.TryParse(fs, out var calc))
-                return calc.ResolveLength(new CssLengthContext(16, rootFontSize, null, 0, 0)) ?? 16;
+                return calc.ResolveLength(new CssLengthContext(16, rootFontSize, null, 0, 0, OnGrid: false)) ?? 16;
             return 16;
         }
 
@@ -1285,7 +1285,16 @@ public static class DocumentLayout
                 return parts.Length == 0 ? 0 : parts.Max(p => measurer.Measure(p, fontSize, face).Size.Width);
             }
             if (node.Value.Kind == BoxKind.InlineBlock) return MinContentOuter(node, parentFontSize, whiteSpace);
-            return node.Children.Where(c => c.Value.Control != ControlKind.Hidden && (c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c)))).Select(c => InlineMinWidth(c, fontSize, face, whiteSpace)).DefaultIfEmpty(0).Max();
+            // Under nowrap the children form one unbreakable run, so
+            // their contributions sum (the element-level twin of the
+            // text rule above, section 271: the Commons actions
+            // cell's nowrap row of inline-blocks measured at its
+            // widest item, 98, instead of its full 426, and the
+            // table distribution starved the column below its
+            // min-content). Otherwise a break opportunity stands
+            // between every pair and the widest unit governs.
+            var childWidths = node.Children.Where(c => c.Value.Control != ControlKind.Hidden && (c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c)))).Select(c => InlineMinWidth(c, fontSize, face, whiteSpace));
+            return whiteSpace == "nowrap" ? childWidths.Sum() : childWidths.DefaultIfEmpty(0).Max();
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
@@ -1341,6 +1350,13 @@ public static class DocumentLayout
             {
                 bool flexRow = box.Value.Kind == BoxKind.Flex && !(style?.Get("flex-direction")?.StartsWith("column", StringComparison.Ordinal) ?? false);
                 double content = 0;
+                // Consecutive inline-level children form one inline
+                // run: its min-content is the widest unbreakable
+                // unit when soft breaks stand between the items,
+                // and the whole run's width under nowrap, where no
+                // break opportunity exists at all (section 271, as
+                // in InlineMinWidth above).
+                double inlineRun = 0;
                 int intrinsicChildren = 0;
                 foreach (var child in box.Children)
                 {
@@ -1351,9 +1367,17 @@ public static class DocumentLayout
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
                     if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize, effectiveWhiteSpace) : InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace);
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
-                        content = Math.Max(content, MinContentOuter(child, fontSize, effectiveWhiteSpace));
-                    else content = Math.Max(content, InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace));
+                    {
+                        content = Math.Max(content, Math.Max(inlineRun, MinContentOuter(child, fontSize, effectiveWhiteSpace)));
+                        inlineRun = 0;
+                    }
+                    else
+                    {
+                        var itemMin = InlineMinWidth(child, fontSize, FaceOf(style, FontFace.Default), effectiveWhiteSpace);
+                        inlineRun = effectiveWhiteSpace == "nowrap" ? inlineRun + itemMin : Math.Max(inlineRun, itemMin);
+                    }
                 }
+                if (!flexRow) content = Math.Max(content, inlineRun);
                 if (flexRow && intrinsicChildren > 1) content += Gaps(style, context).Column * (intrinsicChildren - 1);
                 borderWidth = content + extras;
             }

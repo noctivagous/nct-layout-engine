@@ -10,9 +10,23 @@ public enum CssLengthUnit { Px, Em, Rem, Percent, Vw, Vh, Ch, Pt, Pc, Ex }
 /// x-height (the ex unit). Contexts built without font measurement
 /// carry 0, and a ch or ex length then resolves to null --
 /// the property is treated as unset rather than mis-sized.</summary>
-public readonly record struct CssLengthContext(double FontSize, double RootFontSize, double? PercentBase, double ViewportWidth, double ViewportHeight, double ChSize = 0, double ExSize = 0);
+public readonly record struct CssLengthContext(double FontSize, double RootFontSize, double? PercentBase, double ViewportWidth, double ViewportHeight, double ChSize = 0, double ExSize = 0, bool OnGrid = true);
 
 /// <summary>A CSS length in one of the prototype units. Unitless zero is accepted; other unitless values are rejected.</summary>
+/// <summary>Chrome's layout geometry lives on a 1/64 px fixed-point
+/// grid (LayoutUnit): a CSS length, once resolved against its context,
+/// is rounded to the nearest 1/64 px before it takes part in layout.
+/// Keeping full double precision instead lets individually correct
+/// lengths drift off the grid -- six 16.6667% floats of a 1176 px
+/// container measure 196.000392 px each unrounded but exactly 196 px
+/// in Chrome, so the sixth float no longer fits its row and drops
+/// (section 271).</summary>
+internal static class LayoutGrid
+{
+    public static double Quantize(double value) =>
+        Math.Round(value * 64, MidpointRounding.AwayFromZero) / 64;
+}
+
 public readonly record struct CssLength(double Value, CssLengthUnit Unit)
 {
     public static CssLength Zero => new(0, CssLengthUnit.Px);
@@ -52,7 +66,7 @@ public readonly record struct CssLength(double Value, CssLengthUnit Unit)
         };
         // A non-finite result (overflow, or a percentage of a
         // non-finite base) is not a usable length: unresolvable.
-        return resolved is { } value && double.IsFinite(value) ? value : null;
+        return resolved is { } value && double.IsFinite(value) ? (context.OnGrid ? LayoutGrid.Quantize(value) : value) : null;
     }
 }
 
@@ -139,7 +153,7 @@ public readonly record struct CssCalc
     /// length zero.</summary>
     public double? ResolveLength(CssLengthContext context)
     {
-        if (root is { } node) return node.EvalLength(context);
+        if (root is { } node) return node.EvalLength(context) is { } nodeValue ? (context.OnGrid ? LayoutGrid.Quantize(nodeValue) : nodeValue) : null;
         if (IsNumber) return Number == 0 ? 0 : null;
         double total = 0;
         foreach (var unit in Enum.GetValues<CssLengthUnit>())
@@ -513,7 +527,7 @@ public static class CssFontSize
             case "smaller": return parentPx / 1.2;
             case "larger": return parentPx * 1.2;
         }
-        try { return CssCalc.Parse(raw).ResolveLength(new(parentPx, rootPx, parentPx, viewportWidth, viewportHeight)); }
+        try { return CssCalc.Parse(raw).ResolveLength(new(parentPx, rootPx, parentPx, viewportWidth, viewportHeight, OnGrid: false)); }
         catch (FormatException) { return null; }
     }
 }

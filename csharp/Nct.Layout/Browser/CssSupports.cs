@@ -161,6 +161,102 @@ public static class CssSupports
         };
     }
 
+    /// <summary>The keyword sets of the properties whose grammar is
+    /// a closed keyword list (single-keyword form). A declaration
+    /// for one of these properties whose value is a single bare
+    /// identifier outside the set is an INVALID value -- a
+    /// vendor-era keyword such as -moz-pre-wrap, or a keyword
+    /// belonging to another property -- and CSS error handling
+    /// drops the declaration. Properties whose values can also be
+    /// lengths, numbers, strings or custom identifiers
+    /// (vertical-align, font-weight, list-style-type) are
+    /// deliberately not tabled: their bare identifiers are not
+    /// decidable here.</summary>
+    private static readonly Dictionary<string, HashSet<string>> KeywordProperties = new(StringComparer.Ordinal)
+    {
+        ["white-space"] = new(StringComparer.Ordinal) { "normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces" },
+        ["position"] = new(StringComparer.Ordinal) { "static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky" },
+        ["float"] = new(StringComparer.Ordinal) { "none", "left", "right", "inline-start", "inline-end" },
+        ["clear"] = new(StringComparer.Ordinal) { "none", "left", "right", "both", "inline-start", "inline-end" },
+        ["overflow"] = new(StringComparer.Ordinal) { "visible", "hidden", "clip", "scroll", "auto" },
+        ["overflow-x"] = new(StringComparer.Ordinal) { "visible", "hidden", "clip", "scroll", "auto" },
+        ["overflow-y"] = new(StringComparer.Ordinal) { "visible", "hidden", "clip", "scroll", "auto" },
+        ["visibility"] = new(StringComparer.Ordinal) { "visible", "hidden", "collapse" },
+        ["box-sizing"] = new(StringComparer.Ordinal) { "content-box", "border-box" },
+        ["border-collapse"] = new(StringComparer.Ordinal) { "separate", "collapse" },
+        ["table-layout"] = new(StringComparer.Ordinal) { "auto", "fixed" },
+        ["text-align"] = new(StringComparer.Ordinal) { "left", "right", "center", "justify", "start", "end", "justify-all", "match-parent", "-webkit-left", "-webkit-right", "-webkit-center" },
+        ["flex-direction"] = new(StringComparer.Ordinal) { "row", "row-reverse", "column", "column-reverse" },
+        ["flex-wrap"] = new(StringComparer.Ordinal) { "nowrap", "wrap", "wrap-reverse" },
+        ["flex-flow"] = new(StringComparer.Ordinal) { "row", "row-reverse", "column", "column-reverse", "nowrap", "wrap", "wrap-reverse" },
+        ["font-style"] = new(StringComparer.Ordinal) { "normal", "italic", "oblique" },
+        ["text-transform"] = new(StringComparer.Ordinal) { "none", "capitalize", "uppercase", "lowercase", "full-width", "full-size-kana" },
+        ["direction"] = new(StringComparer.Ordinal) { "ltr", "rtl" },
+        ["unicode-bidi"] = new(StringComparer.Ordinal) { "normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext" },
+        ["word-break"] = new(StringComparer.Ordinal) { "normal", "break-all", "keep-all", "break-word" },
+        ["overflow-wrap"] = new(StringComparer.Ordinal) { "normal", "break-word", "anywhere" },
+        ["word-wrap"] = new(StringComparer.Ordinal) { "normal", "break-word", "anywhere" },
+        ["line-break"] = new(StringComparer.Ordinal) { "auto", "loose", "normal", "strict", "anywhere" },
+        ["hyphens"] = new(StringComparer.Ordinal) { "none", "manual", "auto" },
+        ["caption-side"] = new(StringComparer.Ordinal) { "top", "bottom", "inline-start", "inline-end" },
+        ["empty-cells"] = new(StringComparer.Ordinal) { "show", "hide" },
+        ["list-style-position"] = new(StringComparer.Ordinal) { "inside", "outside" },
+        ["object-fit"] = new(StringComparer.Ordinal) { "fill", "contain", "cover", "none", "scale-down" },
+        ["resize"] = new(StringComparer.Ordinal) { "none", "both", "horizontal", "vertical" },
+        ["writing-mode"] = new(StringComparer.Ordinal) { "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr" },
+        ["text-orientation"] = new(StringComparer.Ordinal) { "mixed", "upright", "sideways" },
+        ["border-style"] = new(StringComparer.Ordinal) { "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" },
+        ["outline-style"] = new(StringComparer.Ordinal) { "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" },
+        ["column-rule-style"] = new(StringComparer.Ordinal) { "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" },
+        ["align-items"] = new(StringComparer.Ordinal) { "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" },
+        ["align-self"] = new(StringComparer.Ordinal) { "auto", "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" },
+        ["justify-items"] = new(StringComparer.Ordinal) { "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "legacy", "anchor-center" },
+        ["justify-self"] = new(StringComparer.Ordinal) { "auto", "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" },
+        ["justify-content"] = new(StringComparer.Ordinal) { "normal", "center", "start", "end", "flex-start", "flex-end", "space-between", "space-around", "space-evenly", "stretch", "left", "right", "baseline" },
+        ["align-content"] = new(StringComparer.Ordinal) { "normal", "center", "start", "end", "flex-start", "flex-end", "space-between", "space-around", "space-evenly", "stretch", "left", "right", "baseline" },
+        ["text-decoration-style"] = new(StringComparer.Ordinal) { "solid", "double", "dotted", "dashed", "wavy" },
+        ["mix-blend-mode"] = new(StringComparer.Ordinal) { "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-darker", "plus-lighter" },
+        ["isolation"] = new(StringComparer.Ordinal) { "auto", "isolate" },
+        ["transform-style"] = new(StringComparer.Ordinal) { "flat", "preserve-3d" },
+        ["backface-visibility"] = new(StringComparer.Ordinal) { "visible", "hidden" },
+        ["scroll-behavior"] = new(StringComparer.Ordinal) { "auto", "smooth" },
+        ["pointer-events"] = new(StringComparer.Ordinal) { "auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all" },
+        ["user-select"] = new(StringComparer.Ordinal) { "none", "auto", "text", "all", "contain" },
+        ["cursor"] = new(StringComparer.Ordinal) { "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out" },
+        ["image-rendering"] = new(StringComparer.Ordinal) { "auto", "smooth", "high-quality", "crisp-edges", "pixelated" },
+    };
+
+    private static readonly HashSet<string> CssWideKeywords = new(StringComparer.Ordinal)
+    {
+        "inherit", "initial", "unset", "revert", "revert-layer",
+    };
+
+    /// <summary>Whether a declaration's value may stand for a
+    /// keyword-grammar property. Only a value that is a single bare
+    /// identifier is decidable here: lengths, numbers, functions
+    /// (var() included), strings and multi-token values pass
+    /// untouched, as do the CSS-wide keywords. Before this filter
+    /// an invalid keyword value won the cascade and the layout
+    /// readers defaulted it to the property's initial behaviour,
+    /// silently discarding every valid declaration behind it --
+    /// python.org's "white-space: -moz-pre-wrap !important" beat
+    /// both the same rule's pre-wrap and the UA sheet's pre, and
+    /// the text walker read the unknown keyword as normal flow, so
+    /// the pre's lines merged into wrapped prose and its height
+    /// halved (section 271).</summary>
+    public static bool IsValidKeywordValue(string property, string value)
+    {
+        if (!KeywordProperties.TryGetValue(property, out var set)) return true;
+        var text = (value ?? "").Trim().ToLowerInvariant();
+        if (text.Length == 0) return true;
+        int i = text[0] == '-' ? 1 : 0;
+        if (i >= text.Length || !(char.IsLetter(text[i]) || text[i] == '_')) return true;
+        for (int k = i + 1; k < text.Length; k++)
+            if (!(char.IsLetterOrDigit(text[k]) || text[k] is '-' or '_')) return true;
+        if (CssWideKeywords.Contains(text)) return true;
+        return set.Contains(text);
+    }
+
     /// <summary>Whether a display value is one box generation
     /// implements, judged after two-value normalization. CSS-wide
     /// keywords pass (the cascade resolves them at computed-value

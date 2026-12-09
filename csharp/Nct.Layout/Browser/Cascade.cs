@@ -737,6 +737,13 @@ public static class Cascade
                     if (!CssSupports.IsImplementedDisplayValue(value)) return;
                     value = CssSupports.NormalizeDisplayValue(value);
                 }
+                // A keyword-grammar property carrying an invalid
+                // keyword value (a vendor-era keyword, a keyword of
+                // another property) is an invalid declaration: it
+                // is never offered, and the next declaration in the
+                // cascade decides, exactly as for display above
+                // (the section 271 rule; python.org's pre).
+                if (property != "display" && !CssSupports.IsValidKeywordValue(property, value)) return;
                 var seq = sequence++;
                 var layerKey = LayerKeyOf(tier, layer);
                 (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
