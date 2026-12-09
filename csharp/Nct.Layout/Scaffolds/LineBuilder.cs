@@ -20,6 +20,12 @@ public enum LineAlign { Baseline, Top, Bottom }
 /// float-narrowed interval of the line the break ended.</summary>
 public enum LineClearSide { None, Left, Right, Both }
 
+/// <summary>An item's Baseline is its baseline's offset from the item's
+/// top; it may lie outside [0, Size.Height] when the item's line-height
+/// is tighter than its natural height (negative leading): the line
+/// height still comes from the ascent/descent maxima over the kept
+/// members, so such an item overflows its line box instead of
+/// stretching it (section 279).</summary>
 public sealed record LineItem(string Id, Size Size, double? Baseline = null, double TrailingHang = 0, bool BreakAfter = false, LineAlign Align = LineAlign.Baseline, bool NoBreakBefore = false, LineClearSide ClearAfter = LineClearSide.None);
 public readonly record struct LineSpace(double Top, double Left, double Right);
 public sealed record BuiltLine(int Index, Rect Bounds, double Baseline, IReadOnlyList<string> Items);
@@ -36,7 +42,7 @@ public static class LineBuilder
         ArgumentNullException.ThrowIfNull(items); ArgumentNullException.ThrowIfNull(space);
         if (!double.IsFinite(bounds.X)||!double.IsFinite(bounds.Y)||!double.IsFinite(bounds.Width)||!double.IsFinite(bounds.Height)||bounds.Width<0||bounds.Height<0||!double.IsFinite(gap)||gap<0||!double.IsFinite(lineGap)||lineGap<0) throw new ArgumentException($"Invalid line bounds or spacing. bounds=({bounds.X},{bounds.Y},{bounds.Width}x{bounds.Height}) gap={gap} lineGap={lineGap} items={items.Count}");
         var ids=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var f in items) if(f is null||string.IsNullOrWhiteSpace(f.Id)||!ids.Add(f.Id)||!double.IsFinite(f.Size.Width)||!double.IsFinite(f.Size.Height)||f.Size.Width<0||f.Size.Height<0||!double.IsFinite(f.TrailingHang)||f.TrailingHang<0||f.TrailingHang>f.Size.Width||f.Baseline is double b&&(!double.IsFinite(b)||b<0||b>f.Size.Height)) throw new ArgumentException($"Invalid or duplicate line item: id={f?.Id}, size={f?.Size}, baseline={f?.Baseline}, trailingHang={f?.TrailingHang}.");
+        foreach(var f in items) if(f is null||string.IsNullOrWhiteSpace(f.Id)||!ids.Add(f.Id)||!double.IsFinite(f.Size.Width)||!double.IsFinite(f.Size.Height)||f.Size.Width<0||f.Size.Height<0||!double.IsFinite(f.TrailingHang)||f.TrailingHang<0||f.TrailingHang>f.Size.Width||f.Baseline is double b&&!double.IsFinite(b)) throw new ArgumentException($"Invalid or duplicate line item: id={f?.Id}, size={f?.Size}, baseline={f?.Baseline}, trailingHang={f?.TrailingHang}.");
         LineSpace Query(double top,double height,double required)
         {
             var result=space(top,height,required);
@@ -67,7 +73,7 @@ public static class LineBuilder
             // plain first-line indent.
             double lineIndentValue=lineIndent?.Invoke(lines.Count,lines.Count==0||prevLineBreak)??(lines.Count==0?firstLineIndent:0);
             var first=items[index];var band=Query(top,Math.Max(first.Size.Height,minBandHeight),first.Size.Width-first.TrailingHang);top=band.Top;
-            var members=new List<LineItem>();double width=0,ascent=0,descent=0,edgeHeight=0,left=0,trailingRun=0;
+            var members=new List<LineItem>();double width=0,ascent=double.NegativeInfinity,descent=double.NegativeInfinity,edgeHeight=0,left=0,trailingRun=0;
             var memberLefts=new List<double>();
             // The member count at the last permitted break opportunity
             // on this line. When a later item cannot fit but its own
@@ -127,13 +133,14 @@ public static class LineBuilder
             if(memberLefts.Count>0)left=memberLefts[^1];
             if(members.Count>0)
             {
-                double w2=0,a2=0,d2=0,e2=0;
+                double w2=0,a2=double.NegativeInfinity,d2=double.NegativeInfinity,e2=0;
                 foreach(var m in members)
                 {
                     if(m.Align!=LineAlign.Baseline)e2=Math.Max(e2,m.Size.Height);
                     else{var mb=m.Baseline??m.Size.Height/2;a2=Math.Max(a2,mb);d2=Math.Max(d2,m.Size.Height-mb);}
                     w2+=m.Size.Width;
                 }
+                if(a2==double.NegativeInfinity){a2=0;d2=0;}
                 width=w2+gap*(members.Count-1);ascent=a2;descent=d2;edgeHeight=e2;
             }
             var x=left;var lineIndex=lines.Count;var lineBaseline=top+ascent;double lineHeight=Math.Max(ascent+descent,edgeHeight);
