@@ -447,7 +447,14 @@ public sealed class CssStylesheet
 public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values, bool marginTopFromUserAgent = false, bool marginBottomFromUserAgent = false)
 {
     public IReadOnlyDictionary<string, string> Values => values;
-    public string? Get(string property) => values.TryGetValue(CssStylesheet.NormalizeProperty(property), out var value) ? value : null;
+    public string? Get(string property)
+    {
+        var key = CssStylesheet.NormalizeProperty(property);
+        if (values.TryGetValue(key, out var value)) return value;
+        // Section 284: the tail's spec initial values are the unset default.
+        // Properties outside the tail keep the pre-existing absence contract.
+        return CssPropertyTail.Initials.TryGetValue(key, out var initial) ? initial : null;
+    }
 
     /// <summary>Whether the used margin-top value was supplied by a
     /// user-agent-sheet declaration, tracked through ResolveStyle
@@ -471,8 +478,30 @@ public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values, bo
 /// </summary>
 public static class Cascade
 {
-    public static readonly IReadOnlySet<string> InheritedProperties = new HashSet<string>(StringComparer.Ordinal)
-    { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "list-style-position", "list-style-image", "direction", "word-break", "line-break", "letter-spacing", "word-spacing" };
+    public static readonly IReadOnlySet<string> InheritedProperties = BuildInheritedProperties();
+
+    private static HashSet<string> BuildInheritedProperties()
+    {
+        // Section 284: the tail's per-spec inherited flags ride the same set.
+        var set = new HashSet<string>(StringComparer.Ordinal)
+        { "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align", "text-indent", "visibility", "white-space", "cursor", "list-style-type", "list-style-position", "list-style-image", "direction", "word-break", "line-break", "letter-spacing", "word-spacing" };
+        set.UnionWith(CssPropertyTail.InheritedNames);
+        return set;
+    }
+
+    // Section 284: the place-* axis membership sets for shorthand expansion.
+    private static readonly IReadOnlySet<string> PlaceAlignContent = new HashSet<string>(StringComparer.Ordinal)
+    { "normal", "center", "start", "end", "flex-start", "flex-end", "space-between", "space-around", "space-evenly", "stretch", "left", "right", "baseline", "anchor-center" };
+    private static readonly IReadOnlySet<string> PlaceJustifyContent = new HashSet<string>(StringComparer.Ordinal)
+    { "normal", "center", "start", "end", "flex-start", "flex-end", "space-between", "space-around", "space-evenly", "stretch", "left", "right", "baseline" };
+    private static readonly IReadOnlySet<string> PlaceAlignItems = new HashSet<string>(StringComparer.Ordinal)
+    { "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" };
+    private static readonly IReadOnlySet<string> PlaceJustifyItems = new HashSet<string>(StringComparer.Ordinal)
+    { "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "legacy", "anchor-center" };
+    private static readonly IReadOnlySet<string> PlaceAlignSelf = new HashSet<string>(StringComparer.Ordinal)
+    { "auto", "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" };
+    private static readonly IReadOnlySet<string> PlaceJustifySelf = new HashSet<string>(StringComparer.Ordinal)
+    { "auto", "normal", "stretch", "center", "start", "end", "flex-start", "flex-end", "self-start", "self-end", "baseline", "left", "right", "anchor-center" };
 
     public static IReadOnlyDictionary<string, ComputedStyle> Compute(BrowserDocument document, CssStylesheet stylesheet, IReadOnlyDictionary<string, string>? initialValues = null) =>
         Compute(document, [stylesheet], initialValues, null);
@@ -760,6 +789,9 @@ public static class Cascade
                 // cascade decides, exactly as for display above
                 // (the section 271 rule; python.org's pre).
                 if (property != "display" && !CssSupports.IsValidKeywordValue(property, value)) return;
+                // Section 284: the tail's per-grammar check (closed keywords
+                // and value classes); anything the tail does not cover passes.
+                if (!CssPropertyTail.IsValidTailValue(property, value)) return;
                 var seq = sequence++;
                 var layerKey = LayerKeyOf(tier, layer);
                 (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
@@ -835,6 +867,76 @@ public static class Cascade
                         OfferValue(longhand, value, tier, specificity, order, layer);
                 else if (property is "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                // Section 284 (tail shorthands): parse-to-longhands in the
+                // same idiom. inset fans out to the four physical offsets;
+                // overflow/overscroll-behavior split into x/y; gap (and its
+                // obsolete grid-gap alias) into row/column-gap; grid-row-gap
+                // and grid-column-gap are single-longhand aliases; the
+                // scroll-margin/padding families fan out to physical sides
+                // (or axis start/end); overflow-clip-margin fans out to its
+                // four sides; place-*/text-wrap/font-synthesis/text-emphasis/
+                // container/caret classify their components; animation-delay,
+                // animation-range, contain-intrinsic-size and interest-delay
+                // split into start/end (or width/height).
+                else if (property == "inset")
+                    foreach (var (longhand, value) in CssShorthand.ExpandInset(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "overflow")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("overflow-x", "overflow-y", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "overscroll-behavior")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("overscroll-behavior-x", "overscroll-behavior-y", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "gap" or "grid-gap")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("row-gap", "column-gap", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "grid-row-gap") OfferValue("row-gap", declaration.Value, tier, specificity, order, layer);
+                else if (property == "grid-column-gap") OfferValue("column-gap", declaration.Value, tier, specificity, order, layer);
+                else if (property is "scroll-margin" or "scroll-padding")
+                    foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property is "scroll-margin-block" or "scroll-margin-inline" or "scroll-padding-block" or "scroll-padding-inline")
+                    foreach (var (longhand, value) in CssShorthand.ExpandLogicalAxis(property, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "overflow-clip-margin")
+                    foreach (var (longhand, value) in CssShorthand.ExpandEdgeShorthand(property, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "place-content")
+                    foreach (var (longhand, value) in CssShorthand.ExpandPlace("align-content", "justify-content", PlaceAlignContent, PlaceJustifyContent, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "place-items")
+                    foreach (var (longhand, value) in CssShorthand.ExpandPlace("align-items", "justify-items", PlaceAlignItems, PlaceJustifyItems, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "place-self")
+                    foreach (var (longhand, value) in CssShorthand.ExpandPlace("align-self", "justify-self", PlaceAlignSelf, PlaceJustifySelf, declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "text-wrap")
+                    foreach (var (longhand, value) in CssShorthand.ExpandTextWrap(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "font-synthesis")
+                    foreach (var (longhand, value) in CssShorthand.ExpandFontSynthesis(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "text-emphasis")
+                    foreach (var (longhand, value) in CssShorthand.ExpandTextEmphasis(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "container")
+                    foreach (var (longhand, value) in CssShorthand.ExpandContainer(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "caret")
+                    foreach (var (longhand, value) in CssShorthand.ExpandCaret(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "animation-delay")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("animation-delay-start", "animation-delay-end", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "animation-range")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("animation-range-start", "animation-range-end", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "contain-intrinsic-size")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("contain-intrinsic-width", "contain-intrinsic-height", declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "interest-delay")
+                    foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("interest-delay-start", "interest-delay-end", declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
             }
             return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
@@ -1275,7 +1377,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end", "inset", "overflow", "overscroll-behavior", "gap", "grid-gap", "scroll-margin", "scroll-padding", "scroll-margin-block", "scroll-margin-inline", "scroll-padding-block", "scroll-padding-inline", "overflow-clip-margin", "place-content", "place-items", "place-self", "text-wrap", "font-synthesis", "text-emphasis", "container", "caret", "animation-delay", "animation-range", "contain-intrinsic-size", "interest-delay" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
 
@@ -1308,10 +1410,45 @@ public static class Cascade
                         "margin-inline" or "margin-block" or "padding-inline" or "padding-block" or "inset-inline" or "inset-block" => CssShorthand.ExpandLogicalAxis(shorthand, substituted),
                         "border-inline" or "border-block" => CssShorthand.ExpandBorderAxis(shorthand["border-".Length..], substituted),
                         "border-inline-start" or "border-inline-end" or "border-block-start" or "border-block-end" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
+                        "inset" => CssShorthand.ExpandInset(substituted),
+                        "overflow" => CssShorthand.ExpandAxisPair("overflow-x", "overflow-y", substituted),
+                        "overscroll-behavior" => CssShorthand.ExpandAxisPair("overscroll-behavior-x", "overscroll-behavior-y", substituted),
+                        "gap" or "grid-gap" => CssShorthand.ExpandAxisPair("row-gap", "column-gap", substituted),
+                        "scroll-margin-block" or "scroll-margin-inline" or "scroll-padding-block" or "scroll-padding-inline" => CssShorthand.ExpandLogicalAxis(shorthand, substituted),
+                        "place-content" => CssShorthand.ExpandPlace("align-content", "justify-content", PlaceAlignContent, PlaceJustifyContent, substituted),
+                        "place-items" => CssShorthand.ExpandPlace("align-items", "justify-items", PlaceAlignItems, PlaceJustifyItems, substituted),
+                        "place-self" => CssShorthand.ExpandPlace("align-self", "justify-self", PlaceAlignSelf, PlaceJustifySelf, substituted),
+                        "text-wrap" => CssShorthand.ExpandTextWrap(substituted),
+                        "font-synthesis" => CssShorthand.ExpandFontSynthesis(substituted),
+                        "text-emphasis" => CssShorthand.ExpandTextEmphasis(substituted),
+                        "container" => CssShorthand.ExpandContainer(substituted),
+                        "caret" => CssShorthand.ExpandCaret(substituted),
+                        "animation-delay" => CssShorthand.ExpandAxisPair("animation-delay-start", "animation-delay-end", substituted),
+                        "animation-range" => CssShorthand.ExpandAxisPair("animation-range-start", "animation-range-end", substituted),
+                        "contain-intrinsic-size" => CssShorthand.ExpandAxisPair("contain-intrinsic-width", "contain-intrinsic-height", substituted),
+                        "interest-delay" => CssShorthand.ExpandAxisPair("interest-delay-start", "interest-delay-end", substituted),
                         _ => CssShorthand.ExpandEdgeShorthand(shorthand, substituted),
                     };
                 var candidates = shorthand switch
                 {
+                    // Section 284 tail candidates mirror the Offer branches above.
+                    "inset" => new[] { "top", "right", "bottom", "left" },
+                    "overflow" => new[] { "overflow-x", "overflow-y" },
+                    "overscroll-behavior" => new[] { "overscroll-behavior-x", "overscroll-behavior-y" },
+                    "gap" or "grid-gap" => new[] { "row-gap", "column-gap" },
+                    "scroll-margin-block" or "scroll-margin-inline" or "scroll-padding-block" or "scroll-padding-inline" => new[] { shorthand + "-start", shorthand + "-end" },
+                    "place-content" => new[] { "align-content", "justify-content" },
+                    "place-items" => new[] { "align-items", "justify-items" },
+                    "place-self" => new[] { "align-self", "justify-self" },
+                    "text-wrap" => new[] { "text-wrap-mode", "text-wrap-style" },
+                    "font-synthesis" => new[] { "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position" },
+                    "text-emphasis" => new[] { "text-emphasis-style", "text-emphasis-color" },
+                    "container" => new[] { "container-name", "container-type" },
+                    "caret" => new[] { "caret-color", "caret-shape" },
+                    "animation-delay" => new[] { "animation-delay-start", "animation-delay-end" },
+                    "animation-range" => new[] { "animation-range-start", "animation-range-end" },
+                    "contain-intrinsic-size" => new[] { "contain-intrinsic-width", "contain-intrinsic-height" },
+                    "interest-delay" => new[] { "interest-delay-start", "interest-delay-end" },
                     "background" => new[] { "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
@@ -1385,17 +1522,38 @@ public static class Cascade
                 if (takeParent && parentStyle is not null) resolved = parentStyle.Get(property);
                 if (resolved is null && initialValues is not null
                     && initialValues.TryGetValue(property, out var initial)) resolved = initial;
+                // Section 284: the tail's spec initial for the `initial`
+                // (and non-inheriting `unset`) keyword path.
+                if (resolved is null && CssPropertyTail.Initials.TryGetValue(property, out var tailInitial)) resolved = tailInitial;
                 if (resolved is null) values.Remove(property);
                 else values[property] = resolved;
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end", "inset", "overflow", "overscroll-behavior", "gap", "grid-gap", "scroll-margin", "scroll-padding", "scroll-margin-block", "scroll-margin-inline", "scroll-padding-block", "scroll-padding-inline", "overflow-clip-margin", "place-content", "place-items", "place-self", "text-wrap", "font-synthesis", "text-emphasis", "container", "caret", "animation-delay", "animation-range", "contain-intrinsic-size", "interest-delay" })
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
 
                 var longhands = shorthand switch
                 {
+                    // Section 284 tail longhands mirror the Offer branches above.
+                    "inset" => new[] { "top", "right", "bottom", "left" },
+                    "overflow" => new[] { "overflow-x", "overflow-y" },
+                    "overscroll-behavior" => new[] { "overscroll-behavior-x", "overscroll-behavior-y" },
+                    "gap" or "grid-gap" => new[] { "row-gap", "column-gap" },
+                    "scroll-margin-block" or "scroll-margin-inline" or "scroll-padding-block" or "scroll-padding-inline" => new[] { shorthand + "-start", shorthand + "-end" },
+                    "place-content" => new[] { "align-content", "justify-content" },
+                    "place-items" => new[] { "align-items", "justify-items" },
+                    "place-self" => new[] { "align-self", "justify-self" },
+                    "text-wrap" => new[] { "text-wrap-mode", "text-wrap-style" },
+                    "font-synthesis" => new[] { "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position" },
+                    "text-emphasis" => new[] { "text-emphasis-style", "text-emphasis-color" },
+                    "container" => new[] { "container-name", "container-type" },
+                    "caret" => new[] { "caret-color", "caret-shape" },
+                    "animation-delay" => new[] { "animation-delay-start", "animation-delay-end" },
+                    "animation-range" => new[] { "animation-range-start", "animation-range-end" },
+                    "contain-intrinsic-size" => new[] { "contain-intrinsic-width", "contain-intrinsic-height" },
+                    "interest-delay" => new[] { "interest-delay-start", "interest-delay-end" },
                     "background" => new[] { "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
@@ -1486,6 +1644,28 @@ public static class Cascade
                         logicalMap.Add(($"border-block-{component}", $"border-top-{component}"));
                         logicalMap.Add(($"border-block-{component}", $"border-bottom-{component}"));
                     }
+                    // Section 284: the tail's logical longhands ride the
+                    // same horizontal-tb mapping. The scroll-margin and
+                    // scroll-padding axes fan out to both physical sides;
+                    // background-position/repeat-inline are direction-blind
+                    // here (an rtl approximation, recorded with the map).
+                    foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
+                    {
+                        logicalMap.Add(($"scroll-margin-{axis.Item1}", $"scroll-margin-{axis.Item2}"));
+                        logicalMap.Add(($"scroll-padding-{axis.Item1}", $"scroll-padding-{axis.Item2}"));
+                    }
+                    logicalMap.Add(("overflow-block", "overflow-y"));
+                    logicalMap.Add(("overflow-inline", "overflow-x"));
+                    logicalMap.Add(("overscroll-behavior-block", "overscroll-behavior-y"));
+                    logicalMap.Add(("overscroll-behavior-inline", "overscroll-behavior-x"));
+                    logicalMap.Add(("overscroll-behavior-block-start", "overscroll-behavior-y"));
+                    logicalMap.Add(("overscroll-behavior-block-end", "overscroll-behavior-y"));
+                    logicalMap.Add(("overscroll-behavior-inline-start", "overscroll-behavior-x"));
+                    logicalMap.Add(("overscroll-behavior-inline-end", "overscroll-behavior-x"));
+                    logicalMap.Add(("background-position-inline", "background-position-x"));
+                    logicalMap.Add(("background-position-block", "background-position-y"));
+                    logicalMap.Add(("background-repeat-inline", "background-repeat-x"));
+                    logicalMap.Add(("background-repeat-block", "background-repeat-y"));
                     foreach (var (logical, physical) in logicalMap)
                     {
                         if (!values.TryGetValue(logical, out var logicalValue)) continue;

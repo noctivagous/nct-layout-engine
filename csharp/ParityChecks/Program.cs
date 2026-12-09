@@ -547,6 +547,139 @@ Check(bgcStyles4[bgcBody.Id].Get("background-color") is null,"bgcolor transparen
 var bgcSheet=CssStylesheetParser.Parse("body { background-color: blue }");
 var bgcStyles5=Cascade.Compute(bgcDoc,[CssStylesheet.CreateUserAgent(),bgcSheet]);
 Check(bgcStyles5[bgcBody.Id].Get("background-color")=="blue","an author background-color still beats the bgcolor hint");
+// Section 284 (CSS property long tail): every tail table row parses via
+// stylesheet, stores its spec computed form, reports its initial when unset,
+// inherits per its spec flag, and drops invalid values to the initial.
+// The loop is exhaustive over CssPropertyTail.Rows; the shorthand,
+// wide-keyword, logical-map and var() pins below cover the expansion idiom.
+string TailProbe284(string property, string initial, string keywords, char typed)
+{
+    if (typed == 'L') return "10px";
+    if (typed == 'I') return "3";
+    if (typed == 'N') return "0.5";
+    if (typed == 'C') return "red";
+    if (keywords.Length > 0) { foreach (var kw in keywords.Split('|')) if (kw != initial) return kw; return keywords.Split('|')[0]; }
+    return "tail-probe";
+}
+string TailBad284(string keywords, char typed)
+{
+    if (keywords.Length > 0) return "not-a-tail-keyword";
+    return typed switch { 'L' => "red", 'I' => "2.5", 'N' => "red", 'C' => "not-a-color", _ => "" };
+}
+int tailCount = 0;
+foreach (var (tProperty, tInitial, tInherited, tKeywords, tTyped) in CssPropertyTail.Rows)
+{
+    var tSpecified = TailProbe284(tProperty, tInitial, tKeywords, tTyped);
+    var tDoc = new BrowserDocument();
+    var tRoot = tDoc.CreateElement("div"); tDoc.Insert(tDoc.DocumentNode, tRoot); tDoc.SetAttribute(tRoot, "id", "tp");
+    var tKid = tDoc.CreateElement("span"); tDoc.Insert(tRoot, tKid);
+    var tPlain = tDoc.CreateElement("div"); tDoc.Insert(tDoc.DocumentNode, tPlain); tDoc.SetAttribute(tPlain, "id", "tu");
+    var tBadEl = tDoc.CreateElement("div"); tDoc.Insert(tDoc.DocumentNode, tBadEl); tDoc.SetAttribute(tBadEl, "id", "tb");
+    var tBad = TailBad284(tKeywords, tTyped);
+    var tSheet = CssStylesheetParser.Parse($"#tp {{ {tProperty}: {tSpecified} }} #tb {{ {tProperty}: {tBad} }}");
+    var tStyles = Cascade.Compute(tDoc, [tSheet]);
+    Check(tStyles[tRoot.Id].Get(tProperty) == tSpecified, $"284: {tProperty} stores its specified value ({tSpecified}, got {tStyles[tRoot.Id].Get(tProperty)})");
+    string? tExpectUnset = tInitial.Length > 0 ? tInitial : null;
+    Check(tStyles[tPlain.Id].Get(tProperty) == tExpectUnset, $"284: {tProperty} reports its initial when unset ({tExpectUnset ?? "absent"})");
+    string? tExpectKid = tInherited ? tSpecified : tExpectUnset;
+    Check(tStyles[tKid.Id].Get(tProperty) == tExpectKid, $"284: {tProperty} {(tInherited ? "inherits" : "does not inherit")} (kid got {tStyles[tKid.Id].Get(tProperty) ?? "absent"})");
+    if (tBad.Length > 0) Check(tStyles[tBadEl.Id].Get(tProperty) == tExpectUnset, $"284: {tProperty} drops an invalid value to the initial ({tBad} -> {tStyles[tBadEl.Id].Get(tProperty) ?? "absent"})");
+    tailCount++;
+}
+Check(tailCount == CssPropertyTail.Rows.Length && tailCount > 590, $"284: the tail loop covers every table row (n={tailCount})");
+Console.WriteLine("CSS property-tail row checks passed");
+// Section 284 hand pins: tail shorthand expansion, wide keywords, logical mapping, var() pending.
+ComputedStyle TailStyle284(string css)
+{
+    var d = new BrowserDocument();
+    var r = d.CreateElement("div"); d.Insert(d.DocumentNode, r); d.SetAttribute(r, "id", "t");
+    return Cascade.Compute(d, [CssStylesheetParser.Parse(css)])[r.Id];
+}
+var tInset = TailStyle284("#t { inset: 1px 2px }");
+Check(tInset.Get("top") == "1px" && tInset.Get("right") == "2px" && tInset.Get("bottom") == "1px" && tInset.Get("left") == "2px" && tInset.Get("inset") == "1px 2px", "284: inset fans out to the four physical offsets");
+var tInset1 = TailStyle284("#t { inset: 5px }");
+Check(tInset1.Get("top") == "5px" && tInset1.Get("right") == "5px" && tInset1.Get("bottom") == "5px" && tInset1.Get("left") == "5px", "284: inset with one value sets all four sides");
+var tOver = TailStyle284("#t { overflow: hidden visible }");
+Check(tOver.Get("overflow-x") == "hidden" && tOver.Get("overflow-y") == "visible", "284: overflow splits into x and y");
+var tOver1 = TailStyle284("#t { overflow: clip }");
+Check(tOver1.Get("overflow-x") == "clip" && tOver1.Get("overflow-y") == "clip", "284: a single overflow value sets both axes");
+var tOverBad = TailStyle284("#t { overflow: banana }");
+Check(tOverBad.Get("overflow") is null && tOverBad.Get("overflow-x") is null, "284: an invalid overflow keyword drops the whole declaration");
+var tOver2 = TailStyle284("#t { overflow: hidden; overflow-x: scroll }");
+Check(tOver2.Get("overflow-x") == "scroll" && tOver2.Get("overflow-y") == "hidden", "284: a later longhand beats the shorthand's reset");
+var tOverScr = TailStyle284("#t { overflow-x: scroll }");
+Check(tOverScr.Get("overflow-x") == "scroll" && tOverScr.Get("overflow") is null, "284: a bare longhand does not conjure the shorthand");
+var tOs = TailStyle284("#t { overscroll-behavior: contain }");
+Check(tOs.Get("overscroll-behavior-x") == "contain" && tOs.Get("overscroll-behavior-y") == "contain", "284: overscroll-behavior splits into x and y");
+var tGap = TailStyle284("#t { gap: 10px 20px }");
+Check(tGap.Get("row-gap") == "10px" && tGap.Get("column-gap") == "20px", "284: gap splits into row-gap and column-gap");
+var tGap1 = TailStyle284("#t { gap: normal }");
+Check(tGap1.Get("row-gap") == "normal" && tGap1.Get("column-gap") == "normal", "284: gap normal resets both gaps");
+var tGridGap = TailStyle284("#t { grid-gap: 3px }");
+Check(tGridGap.Get("row-gap") == "3px" && tGridGap.Get("column-gap") == "3px", "284: grid-gap aliases gap");
+var tGridRowGap = TailStyle284("#t { grid-row-gap: 4px } #t { grid-column-gap: 5px }");
+Check(tGridRowGap.Get("row-gap") == "4px" && tGridRowGap.Get("column-gap") == "5px", "284: grid-row-gap and grid-column-gap map singly");
+var tSm = TailStyle284("#t { scroll-margin: 1px 2px 3px 4px }");
+Check(tSm.Get("scroll-margin-top") == "1px" && tSm.Get("scroll-margin-right") == "2px" && tSm.Get("scroll-margin-bottom") == "3px" && tSm.Get("scroll-margin-left") == "4px", "284: scroll-margin fans out to physical sides");
+var tSp = TailStyle284("#t { scroll-padding: 1px 2px }");
+Check(tSp.Get("scroll-padding-top") == "1px" && tSp.Get("scroll-padding-right") == "2px" && tSp.Get("scroll-padding-bottom") == "1px" && tSp.Get("scroll-padding-left") == "2px", "284: scroll-padding fans out to physical sides");
+var tSmB = TailStyle284("#t { scroll-margin-block: 5px }");
+Check(tSmB.Get("scroll-margin-block-start") == "5px" && tSmB.Get("scroll-margin-block-end") == "5px", "284: scroll-margin-block splits start and end");
+var tOcm = TailStyle284("#t { overflow-clip-margin: 5px }");
+Check(tOcm.Get("overflow-clip-margin-top") == "5px" && tOcm.Get("overflow-clip-margin-right") == "5px" && tOcm.Get("overflow-clip-margin-bottom") == "5px" && tOcm.Get("overflow-clip-margin-left") == "5px", "284: overflow-clip-margin fans out");
+var tPc = TailStyle284("#t { place-content: space-between center }");
+Check(tPc.Get("align-content") == "space-between" && tPc.Get("justify-content") == "center", "284: place-content classifies block then inline axis");
+var tPi = TailStyle284("#t { place-items: center }");
+Check(tPi.Get("align-items") == "center" && tPi.Get("justify-items") == "center", "284: a single place-items value sets both axes");
+var tPs = TailStyle284("#t { place-self: start end }");
+Check(tPs.Get("align-self") == "start" && tPs.Get("justify-self") == "end", "284: place-self classifies block then inline axis");
+var tTw = TailStyle284("#t { text-wrap: balance }");
+Check(tTw.Get("text-wrap-mode") == "wrap" && tTw.Get("text-wrap-style") == "balance", "284: text-wrap splits mode and style with the mode default");
+var tFs = TailStyle284("#t { font-synthesis: weight style }");
+Check(tFs.Get("font-synthesis-weight") == "auto" && tFs.Get("font-synthesis-style") == "auto" && tFs.Get("font-synthesis-small-caps") == "none" && tFs.Get("font-synthesis-position") == "none", "284: font-synthesis turns named longhands on and the rest off");
+var tTe = TailStyle284("#t { text-emphasis: filled red }");
+Check(tTe.Get("text-emphasis-style") == "filled" && tTe.Get("text-emphasis-color") == "red", "284: text-emphasis splits style and color");
+var tCont = TailStyle284("#t { container: myapp size }");
+Check(tCont.Get("container-name") == "myapp" && tCont.Get("container-type") == "size", "284: container splits name and type");
+var tCaret = TailStyle284("#t { caret: red bar }");
+Check(tCaret.Get("caret-color") == "red" && tCaret.Get("caret-shape") == "bar", "284: caret splits color and shape");
+var tAd = TailStyle284("#t { animation-delay: 1s 2s }");
+Check(tAd.Get("animation-delay-start") == "1s" && tAd.Get("animation-delay-end") == "2s", "284: animation-delay splits start and end");
+var tAr = TailStyle284("#t { animation-range: entry 50% }");
+Check(tAr.Get("animation-range-start") == "entry" && tAr.Get("animation-range-end") == "50%", "284: animation-range splits start and end");
+var tCis = TailStyle284("#t { contain-intrinsic-size: auto 100px }");
+Check(tCis.Get("contain-intrinsic-width") == "auto" && tCis.Get("contain-intrinsic-height") == "100px", "284: contain-intrinsic-size splits width and height");
+var tId = TailStyle284("#t { interest-delay: 0.3s }");
+Check(tId.Get("interest-delay-start") == "0.3s" && tId.Get("interest-delay-end") == "0.3s", "284: interest-delay sets both ends");
+var tLog1 = TailStyle284("#t { overflow-block: hidden }");
+Check(tLog1.Get("overflow-y") == "hidden", "284: overflow-block maps to overflow-y under horizontal-tb");
+var tLog2 = TailStyle284("#t { scroll-margin-block-start: 7px }");
+Check(tLog2.Get("scroll-margin-top") == "7px", "284: scroll-margin-block-start maps to scroll-margin-top");
+var tLog3 = TailStyle284("#t { background-position-inline: 20% }");
+Check(tLog3.Get("background-position-x") == "20%", "284: background-position-inline maps to background-position-x");
+var tLogRtlDoc = new BrowserDocument();
+var tLogRtlRoot = tLogRtlDoc.CreateElement("div"); tLogRtlDoc.Insert(tLogRtlDoc.DocumentNode, tLogRtlRoot); tLogRtlDoc.SetAttribute(tLogRtlRoot, "id", "t");
+var tLogRtlStyles = Cascade.Compute(tLogRtlDoc, [CssStylesheetParser.Parse("#t { direction: rtl; scroll-margin-inline-start: 9px }")]);
+Check(tLogRtlStyles[tLogRtlRoot.Id].Get("scroll-margin-right") == "9px", "284: scroll-margin-inline-start maps to the right in rtl");
+var tVarDoc = new BrowserDocument();
+var tVarRoot = tVarDoc.CreateElement("div"); tVarDoc.Insert(tVarDoc.DocumentNode, tVarRoot); tVarDoc.SetAttribute(tVarRoot, "id", "t");
+var tVarStyles = Cascade.Compute(tVarDoc, [CssStylesheetParser.Parse("#t { --o: hidden visible; overflow: var(--o) }")]);
+Check(tVarStyles[tVarRoot.Id].Get("overflow-x") == "hidden" && tVarStyles[tVarRoot.Id].Get("overflow-y") == "visible", "284: a var()-valued overflow expands after substitution");
+var tVarTDoc = new BrowserDocument();
+var tVarTRoot = tVarTDoc.CreateElement("div"); tVarTDoc.Insert(tVarTDoc.DocumentNode, tVarTRoot); tVarTDoc.SetAttribute(tVarTRoot, "id", "t");
+var tVarTStyles = Cascade.Compute(tVarTDoc, [CssStylesheetParser.Parse("#t { --x: 8px; scroll-margin-top: var(--x); z-index: var(--z, 4) }")]);
+Check(tVarTStyles[tVarTRoot.Id].Get("scroll-margin-top") == "8px" && tVarTStyles[tVarTRoot.Id].Get("z-index") == "4", "284: var() on typed tail longhands substitutes instead of dropping");
+var tInhDoc = new BrowserDocument();
+var tInhRoot = tInhDoc.CreateElement("div"); tInhDoc.Insert(tInhDoc.DocumentNode, tInhRoot); tInhDoc.SetAttribute(tInhRoot, "id", "t");
+var tInhKid = tInhDoc.CreateElement("span"); tInhDoc.Insert(tInhRoot, tInhKid);
+var tInhStyles = Cascade.Compute(tInhDoc, [CssStylesheetParser.Parse("#t { inset: inherit; ruby-align: space-between; z-index: 5 }")]);
+Check(tInhStyles[tInhRoot.Id].Get("top") is null, "284: inset inherit with no parent value removes the longhand");
+Check(tInhStyles[tInhKid.Id].Get("ruby-align") == "space-between" && tInhStyles[tInhKid.Id].Get("z-index") == "auto", "284: an inherited tail property copies the parent; z-index does not");
+var tInitDoc = new BrowserDocument();
+var tInitRoot = tInitDoc.CreateElement("div"); tInitDoc.Insert(tInitDoc.DocumentNode, tInitRoot); tInitDoc.SetAttribute(tInitRoot, "id", "t");
+var tInitStyles = Cascade.Compute(tInitDoc, [CssStylesheetParser.Parse("#t { z-index: initial; scroll-snap-stop: unset; ruby-align: initial }")]);
+Check(tInitStyles[tInitRoot.Id].Get("z-index") == "auto" && tInitStyles[tInitRoot.Id].Get("scroll-snap-stop") == "normal" && tInitStyles[tInitRoot.Id].Get("ruby-align") == "start", "284: initial and unset resolve through the tail initial table");
+Console.WriteLine("CSS property-tail expansion checks passed");
 
 sealed class FaceMeasurer : ITextMeasurer
 {
