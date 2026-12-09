@@ -978,7 +978,17 @@ public static class Cascade
                     if (mapped is not null) Hint("list-style-type", mapped);
                 }
             }
-            if (element.GetAttribute("bgcolor") is { } bgcolor) Hint("background-color", bgcolor.Trim());
+            // bgcolor is a presentational hint parsed with the HTML
+            // legacy color rules; a value those rules reject (empty,
+            // transparent) maps to nothing, leaving the property to
+            // CSS. The hint carries the parsed color normalized to
+            // #rrggbb so every plain-CSS consumer resolves it.
+            if (element.GetAttribute("bgcolor") is { } bgcolor
+                && CssColor.TryParseLegacyColor(bgcolor, out var legacy))
+            {
+                static byte Chan(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
+                Hint("background-color", $"#{Chan(legacy.R):x2}{Chan(legacy.G):x2}{Chan(legacy.B):x2}");
+            }
             var inline = element.GetAttribute("style");
             if (inline is not null)
             {
