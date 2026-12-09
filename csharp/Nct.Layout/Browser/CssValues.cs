@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace Nct.Layout.Browser;
 
@@ -1338,7 +1339,7 @@ public static class CssContent
     }
 }
 
-/// <summary>An sRGB color with channels in 0..1. Supports #rgb, #rrggbb, #rrggbbaa, rgb()/rgba() and a small named set.</summary>
+/// <summary>An sRGB color with channels in 0..1. Supports #rgb, #rrggbb, #rrggbbaa, rgb()/rgba(), the full CSS Color 4 named set, and the HTML legacy colour rules.</summary>
 public readonly record struct CssColor(double R, double G, double B, double A = 1)
 {
     public static bool TryParse(string source, out CssColor color)
@@ -1384,15 +1385,186 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
             throw new FormatException($"Invalid CSS color '{source}'.");
         }
         if (source.Contains('(')) return ParseFunctionColor(source);
-        return source.ToLowerInvariant() switch
-        {
-            "black" => new(0, 0, 0), "white" => new(1, 1, 1), "red" => new(1, 0, 0), "green" => new(0, 128 / 255.0, 0),
-            "blue" => new(0, 0, 1), "yellow" => new(1, 1, 0), "gray" or "grey" => new(128 / 255.0, 128 / 255.0, 128 / 255.0),
-            "silver" => new(192 / 255.0, 192 / 255.0, 192 / 255.0), "maroon" => new(128 / 255.0, 0, 0), "purple" => new(128 / 255.0, 0, 128 / 255.0),
-            "orange" => new(1, 165 / 255.0, 0), "transparent" => new(0, 0, 0, 0),
-            _ => throw new FormatException($"Unknown CSS color '{source}'.")
-        };
+        var keyword = source.ToLowerInvariant();
+        // transparent is a separate keyword, not a named color: keep its
+        // existing handling (alpha zero) and keep it out of the table.
+        if (keyword == "transparent") return new(0, 0, 0, 0);
+        if (NamedColors.TryGetValue(keyword, out var named)) return named;
+        throw new FormatException($"Unknown CSS color '{source}'.");
         static int Hex(char c) => c switch { >= '0' and <= '9' => c - '0', >= 'a' and <= 'f' => c - 'a' + 10, >= 'A' and <= 'F' => c - 'A' + 10, _ => throw new FormatException("Bad hex digit.") };
+    }
+
+    // The full CSS Color 4 §6.1 named-color table (148 keywords), in
+    // spec order. Alias pairs share one value (aqua/cyan,
+    // fuchsia/magenta); each gray/grey spelling pair shares one value.
+    // currentcolor is not a named color and stays out of this table.
+    private static CssColor Packed(int hex) =>
+        new(((hex >> 16) & 0xFF) / 255.0, ((hex >> 8) & 0xFF) / 255.0, (hex & 0xFF) / 255.0);
+
+    private static readonly Dictionary<string, CssColor> NamedColors = new(StringComparer.Ordinal)
+    {
+        ["aliceblue"] = Packed(0xF0F8FF), ["antiquewhite"] = Packed(0xFAEBD7),
+        ["aqua"] = Packed(0x00FFFF), ["aquamarine"] = Packed(0x7FFFD4),
+        ["azure"] = Packed(0xF0FFFF), ["beige"] = Packed(0xF5F5DC),
+        ["bisque"] = Packed(0xFFE4C4), ["black"] = Packed(0x000000),
+        ["blanchedalmond"] = Packed(0xFFEBCD), ["blue"] = Packed(0x0000FF),
+        ["blueviolet"] = Packed(0x8A2BE2), ["brown"] = Packed(0xA52A2A),
+        ["burlywood"] = Packed(0xDEB887), ["cadetblue"] = Packed(0x5F9EA0),
+        ["chartreuse"] = Packed(0x7FFF00), ["chocolate"] = Packed(0xD2691E),
+        ["coral"] = Packed(0xFF7F50), ["cornflowerblue"] = Packed(0x6495ED),
+        ["cornsilk"] = Packed(0xFFF8DC), ["crimson"] = Packed(0xDC143C),
+        ["cyan"] = Packed(0x00FFFF), ["darkblue"] = Packed(0x00008B),
+        ["darkcyan"] = Packed(0x008B8B), ["darkgoldenrod"] = Packed(0xB8860B),
+        ["darkgray"] = Packed(0xA9A9A9), ["darkgreen"] = Packed(0x006400),
+        ["darkgrey"] = Packed(0xA9A9A9), ["darkkhaki"] = Packed(0xBDB76B),
+        ["darkmagenta"] = Packed(0x8B008B), ["darkolivegreen"] = Packed(0x556B2F),
+        ["darkorange"] = Packed(0xFF8C00), ["darkorchid"] = Packed(0x9932CC),
+        ["darkred"] = Packed(0x8B0000), ["darksalmon"] = Packed(0xE9967A),
+        ["darkseagreen"] = Packed(0x8FBC8F), ["darkslateblue"] = Packed(0x483D8B),
+        ["darkslategray"] = Packed(0x2F4F4F), ["darkslategrey"] = Packed(0x2F4F4F),
+        ["darkturquoise"] = Packed(0x00CED1), ["darkviolet"] = Packed(0x9400D3),
+        ["deeppink"] = Packed(0xFF1493), ["deepskyblue"] = Packed(0x00BFFF),
+        ["dimgray"] = Packed(0x696969), ["dimgrey"] = Packed(0x696969),
+        ["dodgerblue"] = Packed(0x1E90FF), ["firebrick"] = Packed(0xB22222),
+        ["floralwhite"] = Packed(0xFFFAF0), ["forestgreen"] = Packed(0x228B22),
+        ["fuchsia"] = Packed(0xFF00FF), ["gainsboro"] = Packed(0xDCDCDC),
+        ["ghostwhite"] = Packed(0xF8F8FF), ["gold"] = Packed(0xFFD700),
+        ["goldenrod"] = Packed(0xDAA520), ["gray"] = Packed(0x808080),
+        ["green"] = Packed(0x008000), ["greenyellow"] = Packed(0xADFF2F),
+        ["grey"] = Packed(0x808080), ["honeydew"] = Packed(0xF0FFF0),
+        ["hotpink"] = Packed(0xFF69B4), ["indianred"] = Packed(0xCD5C5C),
+        ["indigo"] = Packed(0x4B0082), ["ivory"] = Packed(0xFFFFF0),
+        ["khaki"] = Packed(0xF0E68C), ["lavender"] = Packed(0xE6E6FA),
+        ["lavenderblush"] = Packed(0xFFF0F5), ["lawngreen"] = Packed(0x7CFC00),
+        ["lemonchiffon"] = Packed(0xFFFACD), ["lightblue"] = Packed(0xADD8E6),
+        ["lightcoral"] = Packed(0xF08080), ["lightcyan"] = Packed(0xE0FFFF),
+        ["lightgoldenrodyellow"] = Packed(0xFAFAD2), ["lightgray"] = Packed(0xD3D3D3),
+        ["lightgreen"] = Packed(0x90EE90), ["lightgrey"] = Packed(0xD3D3D3),
+        ["lightpink"] = Packed(0xFFB6C1), ["lightsalmon"] = Packed(0xFFA07A),
+        ["lightseagreen"] = Packed(0x20B2AA), ["lightskyblue"] = Packed(0x87CEFA),
+        ["lightslategray"] = Packed(0x778899), ["lightslategrey"] = Packed(0x778899),
+        ["lightsteelblue"] = Packed(0xB0C4DE), ["lightyellow"] = Packed(0xFFFFE0),
+        ["lime"] = Packed(0x00FF00), ["limegreen"] = Packed(0x32CD32),
+        ["linen"] = Packed(0xFAF0E6), ["magenta"] = Packed(0xFF00FF),
+        ["maroon"] = Packed(0x800000), ["mediumaquamarine"] = Packed(0x66CDAA),
+        ["mediumblue"] = Packed(0x0000CD), ["mediumorchid"] = Packed(0xBA55D3),
+        ["mediumpurple"] = Packed(0x9370DB), ["mediumseagreen"] = Packed(0x3CB371),
+        ["mediumslateblue"] = Packed(0x7B68EE), ["mediumspringgreen"] = Packed(0x00FA9A),
+        ["mediumturquoise"] = Packed(0x48D1CC), ["mediumvioletred"] = Packed(0xC71585),
+        ["midnightblue"] = Packed(0x191970), ["mintcream"] = Packed(0xF5FFFA),
+        ["mistyrose"] = Packed(0xFFE4E1), ["moccasin"] = Packed(0xFFE4B5),
+        ["navajowhite"] = Packed(0xFFDEAD), ["navy"] = Packed(0x000080),
+        ["oldlace"] = Packed(0xFDF5E6), ["olive"] = Packed(0x808000),
+        ["olivedrab"] = Packed(0x6B8E23), ["orange"] = Packed(0xFFA500),
+        ["orangered"] = Packed(0xFF4500), ["orchid"] = Packed(0xDA70D6),
+        ["palegoldenrod"] = Packed(0xEEE8AA), ["palegreen"] = Packed(0x98FB98),
+        ["paleturquoise"] = Packed(0xAFEEEE), ["palevioletred"] = Packed(0xDB7093),
+        ["papayawhip"] = Packed(0xFFEFD5), ["peachpuff"] = Packed(0xFFDAB9),
+        ["peru"] = Packed(0xCD853F), ["pink"] = Packed(0xFFC0CB),
+        ["plum"] = Packed(0xDDA0DD), ["powderblue"] = Packed(0xB0E0E6),
+        ["purple"] = Packed(0x800080), ["rebeccapurple"] = Packed(0x663399),
+        ["red"] = Packed(0xFF0000), ["rosybrown"] = Packed(0xBC8F8F),
+        ["royalblue"] = Packed(0x4169E1), ["saddlebrown"] = Packed(0x8B4513),
+        ["salmon"] = Packed(0xFA8072), ["sandybrown"] = Packed(0xF4A460),
+        ["seagreen"] = Packed(0x2E8B57), ["seashell"] = Packed(0xFFF5EE),
+        ["sienna"] = Packed(0xA0522D), ["silver"] = Packed(0xC0C0C0),
+        ["skyblue"] = Packed(0x87CEEB), ["slateblue"] = Packed(0x6A5ACD),
+        ["slategray"] = Packed(0x708090), ["slategrey"] = Packed(0x708090),
+        ["snow"] = Packed(0xFFFAFA), ["springgreen"] = Packed(0x00FF7F),
+        ["steelblue"] = Packed(0x4682B4), ["tan"] = Packed(0xD2B48C),
+        ["teal"] = Packed(0x008080), ["thistle"] = Packed(0xD8BFD8),
+        ["tomato"] = Packed(0xFF6347), ["turquoise"] = Packed(0x40E0D0),
+        ["violet"] = Packed(0xEE82EE), ["wheat"] = Packed(0xF5DEB3),
+        ["white"] = Packed(0xFFFFFF), ["whitesmoke"] = Packed(0xF5F5F5),
+        ["yellow"] = Packed(0xFFFF00), ["yellowgreen"] = Packed(0x9ACD32),
+    };
+
+    /// <summary>Tries the HTML Standard's "rules for parsing a legacy
+    /// color value" (used by presentational hints such as bgcolor):
+    /// returns false for the empty string and for transparent, and a
+    /// color for every other input (other text is coerced to digits
+    /// per the algorithm, so parsing cannot fail past those cases).</summary>
+    public static bool TryParseLegacyColor(string? source, out CssColor color)
+    {
+        color = default;
+        if (source is null) return false;
+        try { color = ParseLegacyColor(source); return true; }
+        catch (FormatException) { return false; }
+    }
+
+    /// <summary>Parses a legacy color value per the HTML Standard
+    /// (§2.3.6, rules for parsing a legacy color value): the empty
+    /// input fails; ASCII whitespace is stripped; transparent fails;
+    /// named colors resolve; #rgb resolves digit × 17; then non-BMP
+    /// code points become "00", input truncates to 128 code points,
+    /// one leading # drops, non-hex becomes "0", the digits pad to a
+    /// multiple of three, split into three components, overlong
+    /// components shed leading chars to length 8, then leading zeros
+    /// while longer than two, then truncate to two.</summary>
+    public static CssColor ParseLegacyColor(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Length == 0) throw new FormatException("Empty legacy color.");
+        static bool White(char c) => c is ' ' or '\t' or '\n' or '\f' or '\r';
+        int start = 0, end = source.Length;
+        while (start < end && White(source[start])) start++;
+        while (end > start && White(source[end - 1])) end--;
+        var runes = source[start..end].EnumerateRunes().ToList();
+        static bool HexDigit(Rune r) =>
+            (r.Value >= '0' && r.Value <= '9') || (r.Value >= 'a' && r.Value <= 'f') || (r.Value >= 'A' && r.Value <= 'F');
+        static int HexValue(Rune r) =>
+            r.Value <= '9' ? (int)r.Value - '0' : (int)(r.Value & ~0x20u) - 'A' + 10;
+        if (AsciiEqualsIgnoreCase(runes, "transparent")) throw new FormatException("Transparent is not a legacy color.");
+        if (runes.All(r => r.Value <= 0xFFFF)
+            && NamedColors.TryGetValue(string.Concat(runes.Select(r => (char)r.Value)).ToLowerInvariant(), out var named))
+            return named;
+        if (runes.Count == 4 && runes[0].Value == '#' && HexDigit(runes[1]) && HexDigit(runes[2]) && HexDigit(runes[3]))
+            return new(HexValue(runes[1]) * 17 / 255.0, HexValue(runes[2]) * 17 / 255.0, HexValue(runes[3]) * 17 / 255.0);
+        var digits = new List<Rune>();
+        foreach (var r in runes)
+        {
+            if (r.Value > 0xFFFF) { digits.Add(new Rune('0')); digits.Add(new Rune('0')); }
+            else digits.Add(r);
+        }
+        if (digits.Count > 128) digits.RemoveRange(128, digits.Count - 128);
+        if (digits.Count > 0 && digits[0].Value == '#') digits.RemoveAt(0);
+        for (int i = 0; i < digits.Count; i++)
+            if (!HexDigit(digits[i])) digits[i] = new Rune('0');
+        while (digits.Count == 0 || digits.Count % 3 != 0) digits.Add(new Rune('0'));
+        var codePoints = digits.ToArray();
+        int length = codePoints.Length / 3;
+        var parts = new Rune[][] { codePoints[..length], codePoints[length..(2 * length)], codePoints[(2 * length)..] };
+        if (length > 8)
+        {
+            for (int p = 0; p < 3; p++) parts[p] = parts[p][(length - 8)..];
+            length = 8;
+        }
+        while (length > 2 && parts[0][0].Value == '0' && parts[1][0].Value == '0' && parts[2][0].Value == '0')
+        {
+            for (int p = 0; p < 3; p++) parts[p] = parts[p][1..];
+            length--;
+        }
+        if (length > 2)
+            for (int p = 0; p < 3; p++) parts[p] = parts[p][..2];
+        static double Component(Rune[] hex)
+        {
+            uint value = 0;
+            foreach (var r in hex) value = value * 16 + (uint)HexValue(r);
+            return value > 255 ? 1 : value / 255.0;
+        }
+        return new(Component(parts[0]), Component(parts[1]), Component(parts[2]));
+    }
+
+    private static bool AsciiEqualsIgnoreCase(List<Rune> runes, string ascii)
+    {
+        if (runes.Count != ascii.Length) return false;
+        for (int i = 0; i < ascii.Length; i++)
+        {
+            var v = runes[i].Value;
+            if (v > 0x7F) return false;
+            if ((v | 0x20) != (ascii[i] | 0x20)) return false;
+        }
+        return true;
     }
 
     // ---- CSS Color 4/5 function forms (Tier-3 slice A, 2026-12-03).
