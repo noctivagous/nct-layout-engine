@@ -423,6 +423,12 @@ public sealed class CssStylesheet
         sheet.Add("tr", "display: table-row");
         foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "padding: 1px");
         foreach (var tag in new[] { "td", "th" }) sheet.Add(tag, "display: table-cell");
+        // Section 274 (investigation (l) arm K3): Chrome's UA sheet
+        // bolds header cells; without the rule a th rendered at the
+        // td weight -- the fx-bold2 fixture measured the th text at
+        // exactly its td width (75.4px) against Chrome's 83.1px.
+        sheet.Add("th", "font-weight: bold");
+
         foreach (var tag in new[] { "thead", "tbody", "tfoot" }) sheet.Add(tag, "display: table-row-group");
         return sheet;
     }
@@ -777,6 +783,10 @@ public static class Cascade
                 else if (property is "border-top" or "border-right" or "border-bottom" or "border-left")
                     foreach (var (longhand, value) in CssShorthand.ExpandBorderSide(property["border-".Length..], declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
+                else if (property == "border-radius")
+                    foreach (var (longhand, value) in CssShorthand.ExpandBorderRadius(declaration.Value))
+                        OfferValue(longhand, value, tier, specificity, order, layer);
+
                 else if (property == "font")
                     foreach (var (longhand, value) in CssShorthand.ExpandFont(declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
@@ -1167,9 +1177,10 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
+
                 if (!sw.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)) continue;
                 // The snapshot the failure path restores from: the
                 // values as they stood after inheritance/initials,
@@ -1185,6 +1196,8 @@ public static class Cascade
                         "background" => CssShorthand.ExpandBackground(substituted),
                         "border" => CssShorthand.ExpandBorder(substituted),
                         "border-top" or "border-right" or "border-bottom" or "border-left" => CssShorthand.ExpandBorderSide(shorthand["border-".Length..], substituted),
+                        "border-radius" => CssShorthand.ExpandBorderRadius(substituted),
+
                         "font" => CssShorthand.ExpandFont(substituted),
                         "flex" => CssShorthand.ExpandFlex(substituted),
                         "flex-flow" => CssShorthand.ExpandFlexFlow(substituted),
@@ -1204,6 +1217,7 @@ public static class Cascade
                     "background" => new[] { "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
+                    "border-radius" => new[] { "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
                     "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
                     "flex-flow" => new[] { "flex-direction", "flex-wrap" },
@@ -1220,6 +1234,7 @@ public static class Cascade
                     _ => new[] { shorthand + "-top", shorthand + "-right", shorthand + "-bottom", shorthand + "-left" },
                 };
                 foreach (var longhand in candidates)
+
                 {
                     bool beats = !winners.TryGetValue(longhand, out var lw)
                         || sKey.CompareTo((lw.Tier, lw.LayerKey, lw.Specificity, lw.Order, lw.Sequence)) > 0;
@@ -1276,15 +1291,18 @@ public static class Cascade
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
+            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end" })
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
+
                 var longhands = shorthand switch
                 {
                     "background" => new[] { "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment" },
                     "border" => new[] { "border-width", "border-style", "border-color" },
                     "border-top" or "border-right" or "border-bottom" or "border-left" => new[] { shorthand + "-width", shorthand + "-style", shorthand + "-color" },
+                    "border-radius" => new[] { "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" },
                     "font" => new[] { "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family" },
+
                     "flex" => new[] { "flex-grow", "flex-shrink", "flex-basis" },
                     "flex-flow" => new[] { "flex-direction", "flex-wrap" },
                     "columns" => new[] { "column-width", "column-count" },

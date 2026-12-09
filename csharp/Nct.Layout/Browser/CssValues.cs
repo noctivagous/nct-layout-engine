@@ -925,8 +925,74 @@ public static class CssShorthand
             _ => e.Property,
         }, e.Value)).ToArray();
 
+    /// <summary>Expands the border-radius shorthand into its four
+    /// corner longhands (CSS Backgrounds 3 section 5.1): one to
+    /// four horizontal radii in the corner pattern of ExpandEdges
+    /// (top-left, top-right, bottom-right, bottom-left), then an
+    /// optional slash and one to four vertical radii; without the
+    /// slash the vertical radii copy the horizontal ones. Each
+    /// longhand's value is the corner's "horizontal vertical" pair,
+    /// the longhand's own grammar. A token that is not a length,
+    /// percentage or calc, a negative token, or a value count
+    /// outside one to four on either side of the slash expands to
+    /// nothing: the declaration is invalid and sets no longhand.
+    /// (Section 274: before this expansion the shorthand reached
+    /// no consumer at all -- the cascade carried the four logical
+    /// name mappings and nothing read a radius value back, so
+    /// paint drew square corners everywhere.)</summary>
+    public static IReadOnlyList<(string Property, string Value)> ExpandBorderRadius(string source)
+    {
+        // Split on the top-level slash; a slash inside calc()
+        // stays with its token.
+        var parts = new List<string>();
+        int depth = 0, start = 0;
+        char quote = '\0';
+        for (int i = 0; i <= source.Length; i++)
+        {
+            bool atEnd = i == source.Length;
+            char c = atEnd ? '\0' : source[i];
+            if (!atEnd)
+            {
+                if (quote != '\0') { if (c == quote) quote = '\0'; }
+                else if (c is '\'' or '"') quote = c;
+                else if (c == '(') depth++;
+                else if (c == ')') depth = Math.Max(0, depth - 1);
+            }
+            if (atEnd || (c == '/' && depth == 0 && quote == '\0'))
+            {
+                parts.Add(source[start..i].Trim());
+                start = i + 1;
+            }
+        }
+        if (parts.Count is < 1 or > 2) return [];
+        var horizontal = Tokenize(parts[0]);
+        var vertical = parts.Count > 1 ? Tokenize(parts[1]) : horizontal;
+        if (horizontal.Count is < 1 or > 4 || vertical.Count is < 1 or > 4) return [];
+        foreach (var token in horizontal.Concat(vertical))
+        {
+            if (token.StartsWith('-')) return [];
+            if (!CssLength.TryParse(token, out _) && !(CssCalc.TryParse(token, out var calc) && !calc.IsNumber)) return [];
+        }
+        static string[] CornerValues(IReadOnlyList<string> values) => values.Count switch
+        {
+            1 => [values[0], values[0], values[0], values[0]],
+            2 => [values[0], values[1], values[0], values[1]],
+            3 => [values[0], values[1], values[2], values[1]],
+            _ => [values[0], values[1], values[2], values[3]],
+        };
+        var h = CornerValues(horizontal);
+        var v = CornerValues(vertical);
+        return [
+            ("border-top-left-radius", h[0] + " " + v[0]),
+            ("border-top-right-radius", h[1] + " " + v[1]),
+            ("border-bottom-right-radius", h[2] + " " + v[2]),
+            ("border-bottom-left-radius", h[3] + " " + v[3]),
+        ];
+    }
+
     /// <summary>Expands the text-decoration shorthand into the
     /// longhands it sets (CSS Text Decoration 4): the line keywords
+
     /// (underline / overline / line-through, space-joined, or none),
     /// the style (solid / double / dotted / dashed / wavy), the
     /// color, and the thickness (a length, or auto / from-font).
