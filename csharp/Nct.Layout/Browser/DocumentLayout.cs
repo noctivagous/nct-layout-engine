@@ -1,4 +1,4 @@
-using Nct.Layout.Tree;
+﻿using Nct.Layout.Tree;
 
 namespace Nct.Layout.Browser;
 
@@ -4709,11 +4709,22 @@ public static class DocumentLayout
                 // natural height: the CSS line-box model, which splits
                 // the leading evenly above and below the content —
                 // under line-height: normal that is the bare ascent.
-                // Clamped into the box: an extremely tight line-height
-                // would put the half-leading baseline outside a
-                // zero-height box, which the line builder's item
-                // contract forbids.
-                double baseline = Math.Clamp(natural.Baseline + (height - natural.Size.Height) / 2, 0, height);
+                // The baseline is NOT clamped into the box: under a
+                // line-height tighter than the font's natural height
+                // (negative leading) it legitimately sits below the
+                // line box's bottom (or above its top), the line box
+                // keeps the used height, and the content overflows
+                // both sides -- the kernel.org banner shape, where a
+                // 130% line-height at the root computes to a 20.8px
+                // length inherited into a 48px heading whose natural
+                // height is 73px, putting the true baseline at 30.9
+                // inside a 20.8px line box. Clamping it to the box
+                // (the previous behaviour) shifted the whole line's
+                // content up by the excess (9.2px on kernel.org).
+                // The line builders accept baselines outside
+                // [0, height] and place items by the same
+                // ascent/descent maxima (section 279).
+                double baseline = natural.Baseline + (height - natural.Size.Height) / 2;
                 return (height, baseline);
             }
             // The containing block's strut, computed once: the align
@@ -4782,12 +4793,14 @@ public static class DocumentLayout
                     // box instead of stretching it (CJK faces at
                     // line-height: 1 are the visible case). The baseline
                     // follows the half-leading model (see StrutFrom):
-                    // ascent plus half of (used height − natural
-                    // height), clamped into the box.
+                    // ascent plus half of (used height - natural
+                    // height), unclamped -- under negative leading the
+                    // baseline sits outside the fragment's line-height
+                    // box, exactly as the strut's does.
                     var runStrut = StrutFrom(nodeLh, nodeFontSize, nodeFace);
                     (double Height, double? Baseline) ApplyLineHeight(Size size, double? baseline) =>
                         size.Height > 0 && baseline is { } b
-                            ? (runStrut.Height, Math.Clamp(b + (runStrut.Height - size.Height) / 2, 0, runStrut.Height))
+                            ? (runStrut.Height, b + (runStrut.Height - size.Height) / 2)
                             : (size.Height, baseline);
                     int nodeBase = runText.Length;
                     runText.Append(text);
@@ -5715,7 +5728,13 @@ public static class DocumentLayout
                     if (cTop <= cBottom) { contentAscent = line.Baseline - cTop; contentDescent = cBottom - line.Baseline; }
                 }
                 double targetAscent = lineIsVoid || quirksContentLine ? contentAscent : Math.Max(lineAscent, blockStrut.Baseline);
-                double targetDescent = Math.Max(contentDescent, lineIsVoid || quirksContentLine ? 0 : blockStrut.Height - blockStrut.Baseline);
+                double targetDescent = Math.Max(contentDescent, lineIsVoid ? 0 : quirksContentLine ? double.NegativeInfinity : blockStrut.Height - blockStrut.Baseline);
+                // The quirks term above is the strut term's ABSENCE, not a
+                // floor at 0: a quirks content line is sized by its content
+                // alone, and under negative leading the content's own
+                // descent is negative -- flooring it at 0 inflated the
+                // line box to its baseline (25.9 in place of 20.8 on the
+                // section 279 fixture in quirks mode; Chrome keeps 20.8).
                 if (specifiedLineHeight > 0 && !lineIsVoid) targetDescent = Math.Max(targetDescent, specifiedLineHeight - targetAscent);
                 double ascentGrowth = targetAscent - lineAscent;
                 double totalGrowth = ascentGrowth + (targetDescent - (line.Bounds.Height - lineAscent));
