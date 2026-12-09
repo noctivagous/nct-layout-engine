@@ -3014,8 +3014,8 @@ public static class DocumentLayout
             if (!CollapsesThrough(node, style, true, fontSize)) return own;
             var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
             double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-            return ChainMargin(node, childBasis, fontSize, top: true, quirksChain || (QuirksMode && IsBodyBox(node))) is { } chained
-                ? BlockFormatting.CollapseMargins([own, chained])
+            return ChainMargins(node, childBasis, fontSize, top: true, quirksChain || (QuirksMode && IsBodyBox(node))) is { } chain
+                ? BlockFormatting.CollapseMargins([own, .. chain.Margins])
                 : own;
         }
 
@@ -3035,8 +3035,8 @@ public static class DocumentLayout
             if (!CollapsesThrough(node, style, false, fontSize)) return own;
             var m = Edges(style, "margin", context); var p = Edges(style, "padding", context); var b = Edges(style, "border-width", context);
             double childBasis = Math.Max(0, basisWidth - m.Left - m.Right - p.Left - p.Right - b.Left - b.Right);
-            return ChainMargin(node, childBasis, fontSize, top: false, quirksChain) is { } chained
-                ? BlockFormatting.CollapseMargins([own, chained])
+            return ChainMargins(node, childBasis, fontSize, top: false, quirksChain) is { } chain
+                ? BlockFormatting.CollapseMargins([own, .. chain.Margins])
                 : own;
         }
 
@@ -3054,26 +3054,91 @@ public static class DocumentLayout
         // applied nowhere and the whole app stack sat 56px high.
         // A wrapper that DOES hold in-flow inline content still
         // ends the chain: a line box separates the margins.
-        private double? ChainMargin(TreeDocument<BoxData>.Node node, double childBasis, double fontSize, bool top, bool quirksChain = false)
+        // The margins gathered along a first/last in-flow child
+        // chain. Through is true when every box the chain met
+        // collapsed through itself, so the chain continues past
+        // this box's children to the next sibling's chain at the
+        // level above.
+        private sealed record MarginChain(List<double> Margins, bool Through);
+
+        // Whether a block box's own top and bottom margins adjoin
+        // each other (the box collapses through itself), judged
+        // from style and content alone, without a layout: no
+        // clearance, no border or padding on either side, no
+        // extent of its own (a specified height of exactly zero
+        // still adjoins; see CollapsesThroughZeroHeight), and
+        // content that itself collapses through throughout. The
+        // layout pass reaches the same judgement for a placed box
+        // through its measured zero height; this is the chain
+        // walk's form of it (section 279).
+        private bool SelfCollapsesThrough(TreeDocument<BoxData>.Node node, ComputedStyle? style, double fontSize)
         {
+            if (node.Value.Kind != BoxKind.Block) return false;
+            if (style?.Get("clear") is { } clear && clear != "none") return false;
+            if (!CollapsesThrough(node, style, true, fontSize)) return false;
+            if (!CollapsesThroughZeroHeight(node, style, fontSize)) return false;
+            return ContentCollapsesThrough(node, fontSize);
+        }
+
+        private MarginChain? ChainMargins(TreeDocument<BoxData>.Node node, double childBasis, double fontSize, bool top, bool quirksChain = false)
+        {
+            var margins = new List<double>();
             for (int k = 0; k < node.Children.Count; k++)
             {
                 var child = node.Children[top ? k : node.Children.Count - 1 - k];
                 var childStyle = StyleOf(child);
                 if (child.Value.Text is null && IsPositionedOutOfFlow(childStyle)) continue;
                 if (child.Value.Text is null && childStyle?.Get("float") is "left" or "right") continue;
+                if (child.Value.Text is { } text)
+                {
+                    // Whitespace-only text generates no line box and
+                    // does not separate adjoining margins; real text
+                    // ends the chain at a line box.
+                    if (string.IsNullOrWhiteSpace(text)) continue;
+                    return margins.Count > 0 ? new MarginChain(margins, false) : null;
+                }
                 if (child.Value.Anonymous)
                 {
-                    if (ChainMargin(child, childBasis, fontSize, top, quirksChain) is { } inner) return inner;
-                    if (HasInFlowContent(child)) return null;
+                    if (ChainMargins(child, childBasis, fontSize, top, quirksChain) is { } inner)
+                    {
+                        margins.AddRange(inner.Margins);
+                        if (!inner.Through) return new MarginChain(margins, false);
+                        continue;
+                    }
+                    if (HasInFlowContent(child))
+                        return margins.Count > 0 ? new MarginChain(margins, false) : null;
                     continue;
                 }
-                if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock) return null;
-                return top
+                if (child.Value.Kind is BoxKind.Inline or BoxKind.InlineBlock)
+                    return margins.Count > 0 ? new MarginChain(margins, false) : null;
+                double childFont = FontSize(childStyle, fontSize);
+                if (SelfCollapsesThrough(child, childStyle, childFont))
+                {
+                    // An empty first (last) child's own margins
+                    // adjoin each other, so its far margin joins
+                    // this chain as well, and the chain continues
+                    // to the next sibling: CSS 2.1 section 8.3.1's
+                    // collapse-through. The cppreference head zone
+                    // is the corpus case (section 279): #contentSub
+                    // is empty with a 1.4em bottom margin, and that
+                    // margin positions #bodyContent itself in
+                    // Chrome; a chain that stops at the child's
+                    // near margin places the parent a full margin
+                    // too high.
+                    margins.Add(top
+                        ? EffectiveTopMargin(child, childBasis, fontSize, quirksChain)
+                        : EffectiveBottomMargin(child, childBasis, fontSize, quirksChain));
+                    margins.Add(top
+                        ? EffectiveBottomMargin(child, childBasis, fontSize)
+                        : EffectiveTopMargin(child, childBasis, fontSize));
+                    continue;
+                }
+                margins.Add(top
                     ? EffectiveTopMargin(child, childBasis, fontSize, quirksChain)
-                    : EffectiveBottomMargin(child, childBasis, fontSize, quirksChain);
+                    : EffectiveBottomMargin(child, childBasis, fontSize, quirksChain));
+                return new MarginChain(margins, false);
             }
-            return null;
+            return margins.Count > 0 ? new MarginChain(margins, true) : null;
         }
 
         private bool HasInFlowContent(TreeDocument<BoxData>.Node node)
