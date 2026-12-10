@@ -678,7 +678,72 @@ Check(tInhStyles[tInhKid.Id].Get("ruby-align") == "space-between" && tInhStyles[
 var tInitDoc = new BrowserDocument();
 var tInitRoot = tInitDoc.CreateElement("div"); tInitDoc.Insert(tInitDoc.DocumentNode, tInitRoot); tInitDoc.SetAttribute(tInitRoot, "id", "t");
 var tInitStyles = Cascade.Compute(tInitDoc, [CssStylesheetParser.Parse("#t { z-index: initial; scroll-snap-stop: unset; ruby-align: initial }")]);
-Check(tInitStyles[tInitRoot.Id].Get("z-index") == "auto" && tInitStyles[tInitRoot.Id].Get("scroll-snap-stop") == "normal" && tInitStyles[tInitRoot.Id].Get("ruby-align") == "start", "284: initial and unset resolve through the tail initial table");
+Check(tInitStyles[tInitRoot.Id].Get("z-index") == "auto" && tInitStyles[tInitRoot.Id].Get("scroll-snap-stop") == "normal" && tInitStyles[tInitRoot.Id].Get("ruby-align") == "space-around", "284: initial and unset resolve through the tail initial table");
+// Section 284 FIX BATCH 2 hand pins: every expectation below is a literal
+// from outside the table (a spec propdef or a Chrome 158 reading), one pin
+// set per corrected row. TailKid284 sets a property on a parent and reads
+// the child: a genuine inheritance probe, not a read of the table flag.
+string? TailKid284(string property, string value)
+{
+    var d = new BrowserDocument();
+    var r = d.CreateElement("div"); d.Insert(d.DocumentNode, r); d.SetAttribute(r, "id", "t");
+    var k = d.CreateElement("span"); d.Insert(r, k);
+    return Cascade.Compute(d, [CssStylesheetParser.Parse($"#t {{ {property}: {value} }}")])[k.Id].Get(property);
+}
+Check(TailStyle284("#t { color: red }").Get("contain-intrinsic-width") == "none", "284: unset contain-intrinsic-width reads none (css-sizing-4 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("contain-intrinsic-height") == "none", "284: unset contain-intrinsic-height reads none (css-sizing-4 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("contain-intrinsic-block-size") == "none", "284: unset contain-intrinsic-block-size reads none (css-sizing-4 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("contain-intrinsic-inline-size") == "none", "284: unset contain-intrinsic-inline-size reads none (css-sizing-4 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { contain-intrinsic-width: none }").Get("contain-intrinsic-width") == "none", "284: contain-intrinsic-width accepts its own initial none (css-sizing-4 Value auto? [ none | length ]; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("min-intrinsic-sizing") == "legacy", "284: unset min-intrinsic-sizing reads legacy (css-sizing-4 propdef Initial; Chrome 158 does not expose it)");
+Check(TailStyle284("#t { min-intrinsic-sizing: zero-if-scroll }").Get("min-intrinsic-sizing") == "zero-if-scroll", "284: min-intrinsic-sizing takes zero-if-scroll (css-sizing-4 Value)");
+Check(TailStyle284("#t { color: red }").Get("ruby-align") == "space-around", "284: unset ruby-align reads space-around (css-ruby-1 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("field-sizing") == "fixed", "284: unset field-sizing reads fixed (css-forms-1 propdef Initial; Chrome 158)");
+Check(TailStyle284("#t { field-sizing: content }").Get("field-sizing") == "content", "284: field-sizing takes content (css-forms-1 Value fixed | content; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("mask-border-width") == "auto", "284: unset mask-border-width reads auto (webref css-masking-1 propdef Initial; Tier-A text is a moved stub; Chrome 158 does not expose it)");
+Check(TailStyle284("#t { mask-border-width: 2px }").Get("mask-border-width") == "2px", "284: mask-border-width carries a length (webref css-masking-1 Value border-image-width)");
+Check(TailStyle284("#t { color: red }").Get("position-visibility") == "anchor-visible", "284: unset position-visibility reads anchor-visible (css-anchor-position-1 propdef via webref; Chrome 158)");
+Check(TailStyle284("#t { position-visibility: anchor-valid }").Get("position-visibility") == "anchor-valid", "284: position-visibility takes the current anchor-valid form (css-anchor-position-1 Value; Chrome 158 accepts it)");
+Check(TailStyle284("#t { color: red }").Get("scroll-initial-target") == "none", "284: unset scroll-initial-target reads none (css-scroll-snap-2 propdef via webref; Chrome 158)");
+Check(TailStyle284("#t { scroll-initial-target: nearest }").Get("scroll-initial-target") == "nearest", "284: scroll-initial-target takes nearest (css-scroll-snap-2 Value none | nearest; Chrome 158)");
+Check(TailStyle284("#t { color: red }").Get("position-anchor") == "normal", "284: unset position-anchor reads normal (css-anchor-position-1 propdef via webref; Chrome 158)");
+Check(TailStyle284("#t { position-anchor: match-parent }").Get("position-anchor") == "match-parent", "284: position-anchor takes match-parent (css-anchor-position-1 Value)");
+Check(TailStyle284("#t { color: red }").Get("slider-orientation") == "auto", "284: unset slider-orientation reads auto (css-forms-1 propdef via webref; Chrome 158 does not expose it)");
+Check(TailStyle284("#t { slider-orientation: top-to-bottom }").Get("slider-orientation") == "top-to-bottom", "284: slider-orientation takes top-to-bottom (css-forms-1 Value)");
+Check(TailKid284("orphans", "5") == "5", "284: orphans inherits to the child (css-break-4 propdef Inherited: yes; Chrome 158 parent->child 5)");
+Check(TailKid284("widows", "6") == "6", "284: widows inherits to the child (css-break-4 propdef Inherited: yes; Chrome 158 parent->child 6)");
+Check(TailKid284("tab-size", "4") == "4", "284: tab-size inherits to the child (css-text-3 propdef Inherited: yes; Chrome 158 parent->child 4)");
+Check(TailKid284("interpolate-size", "allow-keywords") == "allow-keywords", "284: interpolate-size inherits to the child (css-sizing-4 propdef Inherited: yes; Chrome 158)");
+Check(TailKid284("text-shadow", "1px 1px red") == "1px 1px red", "284: text-shadow inherits to the child (css-text-decor-4 propdef Inherited: yes; Chrome 158 inherits)");
+Check(TailKid284("text-decoration-skip-ink", "none") == "none", "284: text-decoration-skip-ink inherits to the child (css-text-decor-4 propdef Inherited: yes; Chrome 158)");
+Check(TailKid284("accent-color", "red") == "red", "284: accent-color inherits to the child (css-ui-4 propdef Inherited: yes; Chrome 158)");
+Check(TailKid284("caret-color", "red") == "red", "284: caret-color inherits to the child (css-ui-4 propdef Inherited: yes; Chrome 158)");
+Check(TailKid284("caret-shape", "bar") == "bar", "284: caret-shape inherits to the child (css-ui-4 propdef Inherited: yes; Chrome 158 KID=bar)");
+Check(TailKid284("scrollbar-color", "red blue") == "red blue", "284: scrollbar-color inherits to the child (css-scrollbars-1 propdef Inherited: yes; Chrome 158)");
+Check(TailKid284("image-orientation", "flip") == "flip", "284: image-orientation inherits to the child (css-images-3 propdef Inherited: yes; Chrome 158 does not expose values)");
+Check(TailKid284("dynamic-range-limit", "standard") == "standard", "284: dynamic-range-limit inherits to the child (css-color-hdr-1 propdef Inherited: yes; Chrome 158 KID=standard)");
+Check(TailKid284("line-height-step", "5px") == "5px", "284: line-height-step inherits to the child (webref css-rhythm-1 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("image-animation", "none") == "none", "284: image-animation inherits to the child (webref css-image-animation-1 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("initial-letter-align", "hanging") == "hanging", "284: initial-letter-align inherits to the child (webref css-inline-3 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("initial-letter-wrap", "all") == "all", "284: initial-letter-wrap inherits to the child (webref css-inline-3 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("inline-sizing", "stretch") == "stretch", "284: inline-sizing inherits to the child (webref css-inline-3 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("line-fit-edge", "leading") == "leading", "284: line-fit-edge inherits to the child (webref css-inline-3 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("text-box-edge", "cap") == "cap", "284: text-box-edge inherits to the child (webref css-inline-3 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("box-snap", "center") == "center", "284: box-snap inherits to the child (webref css-line-grid-1 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("line-snap", "baseline") == "baseline", "284: line-snap inherits to the child (webref css-line-grid-1 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("block-ellipsis", "ellipsis") == "ellipsis", "284: block-ellipsis inherits to the child (Tier-A css-overflow-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("border-boundary", "display") == "display", "284: border-boundary inherits to the child (webref css-round-display-1 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("text-decoration-skip", "none") == "none", "284: text-decoration-skip inherits to the child (webref css-text-decor-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("line-padding", "3px") == "3px", "284: line-padding inherits to the child (webref css-text-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("word-space-transform", "none") == "none", "284: word-space-transform inherits to the child (webref css-text-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("font-synthesis", "none") == "none", "284: font-synthesis inherits to the child (Tier-A css-fonts-4 propdef Inherited: yes; Chrome 158 KID=none)");
+Check(TailKid284("caret", "red") == "red", "284: caret inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 does not expose the shorthand)");
+Check(TailKid284("caret-animation", "manual") == "manual", "284: caret-animation inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 KID=manual)");
+Check(TailKid284("interactivity", "inert") == "inert", "284: interactivity inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 KID=inert)");
+Check(TailKid284("interest-delay-end", "0.5s") == "0.5s", "284: interest-delay-end inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("interest-delay-start", "0.5s") == "0.5s", "284: interest-delay-start inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("window-drag", "drag") == "drag", "284: window-drag inherits to the child (webref css-ui-4 propdef Inherited: yes; Chrome 158 does not expose it)");
+Check(TailKid284("text-group-align", "center") != "center", "284: text-group-align does not inherit to the child (webref css-text-4 propdef Inherited: no; Chrome 158 does not expose it)");
 Console.WriteLine("CSS property-tail expansion checks passed");
 
 sealed class FaceMeasurer : ITextMeasurer
