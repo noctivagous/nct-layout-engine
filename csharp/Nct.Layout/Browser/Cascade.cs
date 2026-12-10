@@ -1037,9 +1037,13 @@ public static class Cascade
             // specificity: they beat every UA-sheet rule and lose to every
             // author/inline declaration. Section 280 fixes the tier accordingly
             // (was UA tier with type specificity, which let specific UA tag
-            // rules such as ul ul beat same-property hints).
+            // rules such as ul ul beat same-property hints). The hint order is
+            // -1, below every author rule's index (author indices start after
+            // the UA sheet's rule count, so are always >= 0): at equal tier
+            // and specificity the author rule wins on order, while the tier
+            // gap keeps every hint above every UA normal rule.
             var tag = element.Name?.ToLowerInvariant();
-            void Hint(string property, string value) => Offer(new CssDeclaration(property, value), 1, new(0, 0, 0), 1_000_000, null);
+            void Hint(string property, string value) => Offer(new CssDeclaration(property, value), 1, new(0, 0, 0), -1, null);
             static string? Dimension(string? raw)
             {
                 if (raw is null) return null;
@@ -1130,7 +1134,7 @@ public static class Cascade
                 {
                     if ((ancestor.Name?.ToLowerInvariant() ?? "") != "table") continue;
                     if (Dimension(ancestor.GetAttribute("cellpadding")) is { } cellpadding)
-                        Offer(new CssDeclaration("padding", cellpadding), 1, new(0, 0, 0), 1_000_000, null);
+                        Offer(new CssDeclaration("padding", cellpadding), 1, new(0, 0, 0), -1, null);
                     break;
                 }
             }
@@ -1346,7 +1350,7 @@ public static class Cascade
                 var parNode = element.Parent;
                 if (parNode is not null && result.TryGetValue(parNode.Id, out var parComputed)) parentAlign = parComputed.Get("text-align");
                 if (parentAlign is null or "initial" or "start")
-                    Offer(new CssDeclaration("text-align", "center"), 1, new(0, 0, 0), 1_000_000, null);
+                    Offer(new CssDeclaration("text-align", "center"), 1, new(0, 0, 0), -1, null);
             }
             // Text-entry inputs with dir=auto take plaintext bidi (15.3.5 prose UA rule).
             if (tag is "input" && string.Equals(element.GetAttribute("dir"), "auto", StringComparison.OrdinalIgnoreCase))
