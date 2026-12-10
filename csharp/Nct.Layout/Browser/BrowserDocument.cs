@@ -47,6 +47,8 @@ public sealed class BrowserDocument
     public long JournalBaseVersion {get;private set;}
     public long JournalBaseStructuralVersion {get;private set;}
     public long Version {get;private set;}
+    /// <summary>Revision of the document tree and connected shadow trees used by layout.</summary>
+    public long LayoutEpoch {get;private set;}
     // Counts all forest mutations, including creation of detached nodes.
     public long StructuralVersion=>tree.Version;
     public IReadOnlyList<BrowserMutation> Mutations=>mutations.AsReadOnly();
@@ -190,8 +192,30 @@ public sealed class BrowserDocument
     /// attribute/text changes. This is the seam MutationObserver
     /// (in the browser's bindings) is built on.</summary>
     public event Action<BrowserMutation>? Mutated;
+    private bool AffectsLayout(string? id)
+    {
+        if(id is null||!tree.TryGet(id,out var node)||node is null)return false;
+        while(true)
+        {
+            while(node.Parent is not null)node=node.Parent;
+            if(node.Id==DocumentNode.Id)return true;
+            if(!hostByShadow.TryGetValue(node.Id,out var host)||!tree.TryGet(host,out node)||node is null)return false;
+        }
+    }
     private void Record(string kind,string id,string? oldParent,int? oldIndex,string? newParent,int? newIndex,bool structural,string? attribute=null,string? oldValue=null)
-    { Version++;if(!importing){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);} }
+    {
+        Version++;
+        bool changesLayout=kind switch
+        {
+            "create" or "release" or "template" => false,
+            "move" => AffectsLayout(oldParent)||AffectsLayout(newParent),
+            "detach" => AffectsLayout(oldParent),
+            "shadow" => AffectsLayout(newParent),
+            _ => AffectsLayout(id)
+        };
+        if(changesLayout)LayoutEpoch++;
+        if(!importing){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);}
+    }
     private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
     {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
     public Node CreateElement(string name,string? namespaceUri=null){if(string.IsNullOrWhiteSpace(name))throw new ArgumentException("Element name is required.");var element=Create(BrowserNodeKind.Element,name,namespaceUri,"");if(IsTemplateElement(element))AttachTemplateContent(element);return element;}
@@ -391,6 +415,6 @@ public sealed class BrowserDocument
     public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
     /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
     public void ReleaseDetached(Node node)
-    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");var removed=tree.RemoveSubtree(n);foreach(var entry in removed){wrappers.Remove(entry.Id);if(hostByShadow.Remove(entry.Id,out var hostId))shadowByHost.Remove(hostId);if(shadowByHost.Remove(entry.Id,out var shadowId))hostByShadow.Remove(shadowId);if(hostByTemplate.Remove(entry.Id,out var templateHostId))templateByHost.Remove(templateHostId);if(templateByHost.Remove(entry.Id,out var templateContentId))hostByTemplate.Remove(templateContentId);}Record("release",n.Id,null,null,null,null,true);}
+    {var n=Get(node);if(n.Parent is not null||ReferenceEquals(node,DocumentNode))throw new InvalidOperationException("Only detached roots can be released.");bool wasLayoutConnected=AffectsLayout(n.Id);var removed=tree.RemoveSubtree(n);foreach(var entry in removed){wrappers.Remove(entry.Id);if(hostByShadow.Remove(entry.Id,out var hostId))shadowByHost.Remove(hostId);if(shadowByHost.Remove(entry.Id,out var shadowId))hostByShadow.Remove(shadowId);if(hostByTemplate.Remove(entry.Id,out var templateHostId))templateByHost.Remove(templateHostId);if(templateByHost.Remove(entry.Id,out var templateContentId))hostByTemplate.Remove(templateContentId);}if(wasLayoutConnected)LayoutEpoch++;Record("release",n.Id,null,null,null,null,true);}
     private static int IndexOf(IReadOnlyList<TreeDocument<Data>.Node> nodes,TreeDocument<Data>.Node item){for(int i=0;i<nodes.Count;i++)if(ReferenceEquals(nodes[i],item))return i;throw new InvalidOperationException("Inconsistent tree.");}
 }
