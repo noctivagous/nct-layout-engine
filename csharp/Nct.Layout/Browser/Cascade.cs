@@ -684,6 +684,17 @@ public static class Cascade
     /// computations overwrite it.</summary>
     public static IReadOnlyList<string> LastInlineDiagnostics { get; private set; } = [];
 
+    /// <summary>The most recent document-scope ComputeCore's
+    /// per-element rule lists, layer rank and rule count, read
+    /// back by the shadow-:host overlay of a later scoped
+    /// computation on the same document version. The overlay
+    /// re-offers the host's document declarations with their
+    /// original keys, so specificity, importance and inline
+    /// styles decide exactly as in the document cascade.
+    /// Stale (another document, a newer version, or a scoped
+    /// computation) reads as absent and the overlay stays off.</summary>
+    internal static (BrowserDocument Document, long Version, IReadOnlyDictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement, Dictionary<string, int> LayerRank, int RuleCount)? LastDocumentCascade { get; private set; }
+
     /// <summary>Equality for matched-set memo keys: the selector
     /// text compares ordinally (exact text only — a differently
     /// spaced or cased text is a miss, never a wrong hit).</summary>
@@ -728,18 +739,23 @@ public static class Cascade
     /// (including custom properties). Document stylesheets never
     /// see shadow ids because shadow ids never enter the document
     /// cascade, and shadow sheets never enter it either. :host,
-    /// ::slotted and :host-context are not implemented.</summary>
-    public static IReadOnlyDictionary<string, ComputedStyle> ComputeShadowSubtree(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, BrowserDocument.Node shadowRoot, ComputedStyle hostStyle, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null)
+    /// :host() and :host-context() are matched against the host
+    /// (the overlay re-offers the host's document declarations
+    /// with their original keys, so specificity, importance and
+    /// inline styles decide exactly; shadow declarations sort
+    /// after document rules); ::slotted is not implemented (it
+    /// hangs off slot distribution).</summary>
+    public static IReadOnlyDictionary<string, ComputedStyle> ComputeShadowSubtree(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, BrowserDocument.Node shadowRoot, ComputedStyle hostStyle, IReadOnlyDictionary<string, string>? initialValues = null, InteractionState? interaction = null, IReadOnlyDictionary<string, ComputedStyle>? outerStyles = null)
     {
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media); ArgumentNullException.ThrowIfNull(shadowRoot); ArgumentNullException.ThrowIfNull(hostStyle);
         double seedFontPx = 16;
         if (hostStyle.Get("font-size") is { } raw && raw.EndsWith("px", StringComparison.Ordinal)
             && double.TryParse(raw[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
             seedFontPx = parsed;
-        return ComputeCore(document, stylesheets, media, initialValues, interaction, shadowRoot, hostStyle, seedFontPx).Elements;
+        return ComputeCore(document, stylesheets, media, initialValues, interaction, shadowRoot, hostStyle, seedFontPx, outerStyles: outerStyles).Elements;
     }
 
-    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null, BrowserDocument.Node? scopeRoot = null, ComputedStyle? seedParentStyle = null, double seedFontPx = 16, FontSizeAnchor seedAnchor = FontSizeAnchor.Explicit)
+    private static (IReadOnlyDictionary<string, ComputedStyle> Elements, IReadOnlyDictionary<string, ComputedStyle> Pseudos) ComputeCore(BrowserDocument document, IReadOnlyList<CssStylesheet> stylesheets, CssMediaContext media, IReadOnlyDictionary<string, string>? initialValues, InteractionState? interaction = null, BrowserDocument.Node? scopeRoot = null, ComputedStyle? seedParentStyle = null, double seedFontPx = 16, FontSizeAnchor seedAnchor = FontSizeAnchor.Explicit, IReadOnlyDictionary<string, ComputedStyle>? outerStyles = null)
     {
         var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
@@ -757,12 +773,12 @@ public static class Cascade
         // beats an earlier one; for !important the order reverses —
         // layered beats unlayered and an earlier layer beats a
         // later one.
-        int LayerKeyOf(int tier, string? layer)
+        static int LayerKeyOf(Dictionary<string, int> rank, int tier, string? layer)
         {
             var important = tier >= 3;
             if (layer is null) return important ? int.MinValue : int.MaxValue;
-            var rank = layerRank.TryGetValue(layer, out var r) ? r : layerRank.Count;
-            return important ? -rank : rank;
+            var r = rank.TryGetValue(layer, out var found) ? found : rank.Count;
+            return important ? -r : r;
         }
         // Rule matching, indexed (responsiveness work): a full
         // document walk per rule made the cascade scale as
@@ -888,7 +904,7 @@ public static class Cascade
         var fontSizeAnchor = new Dictionary<string, FontSizeAnchor>(StringComparer.Ordinal);
         // A fresh winner set with its offer functions (shorthand
         // expansion included), for one element or one pseudo-element.
-        (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet()
+        (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet(Dictionary<string, int>? rankOverride = null)
         {
             var winners = new Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>(StringComparer.Ordinal);
             int sequence = 0;
@@ -926,7 +942,7 @@ public static class Cascade
                 // and value classes); anything the tail does not cover passes.
                 if (!CssPropertyTail.IsValidTailValue(property, value)) return;
                 var seq = sequence++;
-                var layerKey = LayerKeyOf(tier, layer);
+                var layerKey = LayerKeyOf(rankOverride ?? layerRank, tier, layer);
                 (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
                 if (!winners.TryGetValue(property, out var current) ||
                     key.CompareTo((current.Tier, current.LayerKey, current.Specificity, current.Order, current.Sequence)) > 0)
@@ -1110,6 +1126,76 @@ public static class Cascade
             }
             return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
+        double rootFontPx = 16;
+        bool rootSeen = false;
+        // Shadow :host rules (CSS Scoping): rules carrying a :host
+        // or :host-context test are evaluated against the host
+        // element explicitly — the host sits outside the scoped
+        // walk, and inside it the :host compound matches only
+        // through the ancestor hop. The host's document rule
+        // declarations (re-offered from the stashed document
+        // match, with their original keys), its inline style,
+        // and the matching shadow :host declarations cascade in
+        // ONE offer set keyed by the document layer rank, so
+        // specificity, importance and inline styles decide
+        // exactly as in the document cascade. Shadow :host
+        // declarations sort after every document rule (the
+        // recorded tie assumption); a shadow layer ranks after
+        // the document layers. The recomputed host style seeds
+        // the subtree (inheritance flows through it) and
+        // publishes as the host's entry.
+        ComputedStyle? effSeedStyle = seedParentStyle;
+        double effSeedFontPx = seedFontPx;
+        BrowserDocument.Node? overlayHost = null;
+        if (scopeRoot is not null && seedParentStyle is not null && document.HostOf(scopeRoot) is { } hostNode
+            && LastDocumentCascade is { } outer && ReferenceEquals(outer.Document, document) && outer.Version == document.Version
+            && outer.RulesByElement.TryGetValue(hostNode.Id, out var hostDocRules))
+        {
+            var matchedShadow = new List<(CssRule Rule, CssOrigin Origin, int Index)>();
+            foreach (var (entry, entryIndex) in allRules.Select((entry, index) => (entry, index)))
+            {
+                if (!entry.rule.Selector.UsesHost || entry.rule.Selector.PseudoElement is not null) continue;
+                if (!entry.rule.Selector.Matches(document, scopeRoot, hostNode, interaction)) continue;
+                matchedShadow.Add((entry.rule, entry.Origin, entryIndex));
+            }
+            if (matchedShadow.Count > 0)
+            {
+                var (hostWinners, hostOffer, _) = NewOfferSet(outer.LayerRank);
+                foreach (var (docRule, docOrigin, docOrder) in hostDocRules)
+                    foreach (var declaration in docRule.Declarations) hostOffer(declaration, TierOf(docOrigin, declaration.Important), docRule.Selector.Specificity, docOrder, docRule.Layer);
+                if (hostNode.GetAttribute("style") is { } hostInline)
+                {
+                    // Re-parse is silent: the document cascade already
+                    // reported this attribute's malformed declarations.
+                    var inlineDeclarations = CssStylesheet.ParseDeclarations(hostInline, _ => { });
+                    for (int i = 0; i < inlineDeclarations.Length; i++) hostOffer(inlineDeclarations[i], inlineDeclarations[i].Important ? 4 : 2, new(0, 0, 0), i, null);
+                }
+                int shadowOrder = outer.RuleCount;
+                foreach (var (shadowRule, shadowOrigin, shadowIndex) in matchedShadow)
+                    foreach (var declaration in shadowRule.Declarations) hostOffer(declaration, TierOf(shadowOrigin, declaration.Important), shadowRule.Selector.Specificity, shadowOrder + shadowIndex, shadowRule.Layer);
+                overlayHost = hostNode;
+                ComputedStyle? outerParent = null;
+                if (outerStyles is not null && hostNode.Parent is { } hostParent && outerStyles.TryGetValue(hostParent.Id, out var ops)) outerParent = ops;
+                var resolveParent = outerParent ?? seedParentStyle;
+                bool hostCutTextAlign = false;
+                if (resolveParent.Get("text-align") is { } hostParentTextAlign
+                    && (document.CompatMode == HtmlCompatMode.Quirks || hostParentTextAlign == "-webkit-center"))
+                    hostCutTextAlign = hostWinners.TryGetValue("display", out var hostDisplayWinner)
+                        ? hostDisplayWinner.Value is "table" or "inline-table"
+                        : string.Equals(hostNode.Name, "table", StringComparison.OrdinalIgnoreCase);
+                bool hostQuirksTextEntry = document.CompatMode == HtmlCompatMode.Quirks
+                    && (string.Equals(hostNode.Name, "input", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(hostNode.Name, "textarea", StringComparison.OrdinalIgnoreCase));
+                bool hostQuirksForm = document.CompatMode == HtmlCompatMode.Quirks
+                    && string.Equals(hostNode.Name, "form", StringComparison.OrdinalIgnoreCase);
+                var (overlayResolved, overlayFontPx, _) = ResolveStyle(hostWinners, resolveParent, seedFontPx, seedAnchor, rootFontPx, media, initialValues, hostCutTextAlign, hostQuirksTextEntry, hostQuirksForm);
+                var merged = new Dictionary<string, string>(seedParentStyle.Values, StringComparer.Ordinal);
+                foreach (var (property, winner) in hostWinners)
+                    merged[property] = overlayResolved.Get(property) ?? winner.Value;
+                effSeedStyle = new ComputedStyle(merged, seedParentStyle.MarginTopFromUserAgent, seedParentStyle.MarginBottomFromUserAgent);
+                effSeedFontPx = overlayFontPx;
+            }
+        }
         long offerTicks = 0, resolveStyleTicks = 0;
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         // In a scoped computation the walk starts inside the scope;
@@ -1124,8 +1210,6 @@ public static class Cascade
         // base stays the initial value; threading the document root
         // size into the shadow cascade is a recorded limitation
         // (geometry backlog, heights cluster, 2026-12-05).
-        double rootFontPx = 16;
-        bool rootSeen = false;
         foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
             var offerStart = computeWatch.ElapsedTicks;
@@ -1485,8 +1569,10 @@ public static class Cascade
             double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
             var parentAnchor = parent is not null && fontSizeAnchor.TryGetValue(parent.Id, out var pfaMain) ? pfaMain : FontSizeAnchor.Standard;
             // Scoped roots have no result entry: the seed stands in.
-            if (parentStyle is null && parent is not null && scopeRoot is not null && parent.Id == scopeRoot.Id && seedParentStyle is not null)
-            { parentStyle = seedParentStyle; parentFontPx = seedFontPx; parentAnchor = seedAnchor; }
+            // The seed is the :host-merged host style when any :host
+            // rule matched (so the subtree inherits through it).
+            if (parentStyle is null && parent is not null && scopeRoot is not null && parent.Id == scopeRoot.Id && effSeedStyle is not null)
+            { parentStyle = effSeedStyle; parentFontPx = effSeedFontPx; parentAnchor = seedAnchor; }
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
             // The table text-align cut (simple-first geometry stage,
@@ -1544,6 +1630,11 @@ public static class Cascade
                 }
             }
         }
+        // The :host-merged host style publishes as the host's
+        // entry, so the caller merges it over the document style.
+        if (overlayHost is not null && effSeedStyle is not null) result[overlayHost.Id] = effSeedStyle;
+        if (scopeRoot is null)
+            LastDocumentCascade = (document, document.Version, rulesByElement, layerRank, allRules.Length);
         LastInlineDiagnostics = inlineDiagnostics;
         LastTimings = (matchMs, computeWatch.ElapsedMilliseconds - matchMs,
             (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
