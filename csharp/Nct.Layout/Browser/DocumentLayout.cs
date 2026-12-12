@@ -92,6 +92,44 @@ public sealed record LayoutResult(IReadOnlyList<Fragment> Fragments, double Cont
 /// </summary>
 public static class DocumentLayout
 {
+    public sealed record PrefixResult(IReadOnlyList<Fragment> Fragments, double StopY, string LastCompletedBlockId);
+    public sealed class PrefixBailException(string boxId, double y, string reason) : Exception(reason)
+    {
+        public string BoxId { get; } = boxId;
+        public double Y { get; } = y;
+    }
+
+    // The caller must prove that the box tree has no backwards or
+    // cross-boundary dependencies before invoking this operation.
+    public static PrefixResult? LayoutPrefix(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles,
+        double viewportWidth, double viewportHeight, double stopAfterY, ITextMeasurer measurer,
+        IBidiResolver? bidi = null, bool quirksMode = false, string? bodySourceNodeId = null,
+        IReadOnlyDictionary<string, string>? unsafeBoxes = null)
+    {
+        ArgumentNullException.ThrowIfNull(boxes); ArgumentNullException.ThrowIfNull(styles); ArgumentNullException.ThrowIfNull(measurer);
+        if (!double.IsFinite(viewportWidth) || viewportWidth < 0 || !double.IsFinite(viewportHeight) || viewportHeight < 0
+            || !double.IsFinite(stopAfterY) || stopAfterY < viewportHeight) throw new ArgumentException("Invalid prefix viewport or stop position.");
+        if (boxes.RootId is null || !boxes.Document.TryGet(boxes.RootId, out var root) || root is null) return null;
+        var engine = new Engine(styles, measurer, _ => { }, viewportWidth, viewportHeight, bidi)
+        {
+            RootBoxId = root.Id, RootFontSize = RootFontSizeOf(styles, root, viewportWidth, viewportHeight),
+            QuirksMode = quirksMode, BodySourceNodeId = bodySourceNodeId, PrefixStopAfterY = stopAfterY,
+            PrefixUnsafeBoxes = unsafeBoxes
+        };
+        double rootX = 0, rootWidth = viewportWidth;
+        if (root.Value.SourceNodeId is { } id && styles.TryGetValue(id, out var rootStyle)
+            && rootStyle.Get("scrollbar-gutter") is { } raw && raw.Contains("stable", StringComparison.OrdinalIgnoreCase))
+        {
+            rootWidth = Math.Max(0, viewportWidth - 15);
+            if (raw.Contains("both-edges", StringComparison.OrdinalIgnoreCase)) { rootX = 15; rootWidth = Math.Max(0, viewportWidth - 30); }
+        }
+        var laid = engine.LayoutBox(root, rootX, 0, rootWidth, 16, new Engine.PositionedScope(), null, cbHeight: viewportHeight);
+        if (engine.PrefixLastBlockId is not { } last) return null;
+        IReadOnlyList<Fragment> fragments = laid.OffsetX != 0 || laid.OffsetY != 0
+            ? Engine.Translate(laid.Fragments, laid.OffsetX, laid.OffsetY) : laid.Fragments;
+        return new(fragments, engine.PrefixStopY, last);
+    }
+
     public static LayoutResult Layout(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, double viewportWidth, ITextMeasurer measurer) =>
         Layout(boxes, styles, viewportWidth, 768, measurer);
 
@@ -215,6 +253,10 @@ public static class DocumentLayout
 
     internal sealed class Engine(IReadOnlyDictionary<string, ComputedStyle> styles, ITextMeasurer measurer, Action<string> note, double viewportWidth, double viewportHeight, IBidiResolver? bidi = null)
     {
+        internal double? PrefixStopAfterY;
+        internal string? PrefixLastBlockId;
+        internal double PrefixStopY;
+        internal IReadOnlyDictionary<string, string>? PrefixUnsafeBoxes;
         /// <summary>The document root's box id: the root never collapses
         /// margins through itself (there is no parent to receive them).</summary>
         internal string? RootBoxId;
@@ -2190,10 +2232,20 @@ public static class DocumentLayout
 
         internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
         {
-            if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp);
-            Profile.EnterBox(box);
-            try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp); }
-            finally { Profile.ExitBox(); }
+            if (PrefixUnsafeBoxes is not null && PrefixUnsafeBoxes.TryGetValue(box.Id, out var reason))
+                throw new PrefixBailException(box.Id, cbY, reason);
+            // Inline blocks are atomic in their containing line. Finish
+            // them before considering a stop in the outer block flow.
+            var savedPrefixStop = PrefixStopAfterY;
+            if (box.Value.Kind == BoxKind.InlineBlock) PrefixStopAfterY = null;
+            try
+            {
+                if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp);
+                Profile.EnterBox(box);
+                try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp); }
+                finally { Profile.ExitBox(); }
+            }
+            finally { PrefixStopAfterY = savedPrefixStop; }
         }
 
         private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
@@ -3589,6 +3641,7 @@ public static class DocumentLayout
 
             for (int i = 0; i < children.Count;)
             {
+                if (PrefixLastBlockId is not null) break;
                 var child = children[i];
                 if (skipChild is not null && child == skipChild) { i++; continue; }
                 var childStyle = StyleOf(child);
@@ -3851,7 +3904,13 @@ public static class DocumentLayout
                     chainHead = false;
                     topChainSpent = true;
                     placedAny = true;
-                    i++; continue;
+                    i++;
+                    if (PrefixLastBlockId is null && PrefixStopAfterY is { } stopY && cursor >= stopY)
+                    {
+                        PrefixLastBlockId = child.Id;
+                        PrefixStopY = cursor;
+                    }
+                    continue;
                 }
                 // Inline run: consecutive inline-level children that are not positioned out of flow. A floated inline-level child joins the run too -- Collect places it at its line's position (section 204); only a positioned candidate breaks the run.
                 var run = new List<TreeDocument<BoxData>.Node>();
