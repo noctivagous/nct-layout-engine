@@ -1341,10 +1341,22 @@ public static class DocumentLayout
             // cell's nowrap row of inline-blocks measured at its
             // widest item, 98, instead of its full 426, and the
             // table distribution starved the column below its
-            // min-content). Otherwise a break opportunity stands
+            // min-content). A forced break still ends the run
+            // (nowrap only removes soft wrap opportunities), so
+            // the sum restarts there and the longest segment
+            // governs. Otherwise a break opportunity stands
             // between every pair and the widest unit governs.
-            var childWidths = node.Children.Where(c => c.Value.Control != ControlKind.Hidden && (c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c)))).Select(c => InlineMinWidth(c, fontSize, face, whiteSpace));
-            return whiteSpace == "nowrap" ? childWidths.Sum() : childWidths.DefaultIfEmpty(0).Max();
+            var eligible = node.Children.Where(c => c.Value.Control != ControlKind.Hidden && (c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c)))).ToList();
+            if (whiteSpace != "nowrap") return eligible.Select(c => InlineMinWidth(c, fontSize, face, whiteSpace)).DefaultIfEmpty(0).Max();
+            double longest = 0, segment = 0;
+            bool any = false;
+            foreach (var c in eligible)
+            {
+                if (c.Value.ForcedBreak) { longest = Math.Max(longest, segment); segment = 0; any = true; continue; }
+                segment += InlineMinWidth(c, fontSize, face, whiteSpace);
+                any = true;
+            }
+            return any ? Math.Max(longest, segment) : 0;
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>
@@ -1415,6 +1427,17 @@ public static class DocumentLayout
                     // MaxContentOuterCore above.
                     if (box.Value.Kind is BoxKind.Flex or BoxKind.Grid && child.Value.Text is { } wst2 && string.IsNullOrWhiteSpace(wst2)) continue;
                     intrinsicChildren++;
+                    // A forced break ends the current min-content
+                    // run even under nowrap (nowrap only removes
+                    // soft wrap opportunities): the min-content
+                    // size is the longest forced-break segment.
+                    // The max-content walk already flushes here;
+                    // without the mirror the min side concatenated
+                    // across the break and could exceed the max
+                    // side (scanline census: a Wikipedia
+                    // sister-projects item measured 217.7
+                    // against a 148.4 max and threw).
+                    if (child.Value.ForcedBreak) { content = Math.Max(content, inlineRun); inlineRun = 0; continue; }
                     if (child.Value.Text is null && IsPositionedOutOfFlow(StyleOf(child))) continue;
                     if (flexRow) content += child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table ? MinContentOuter(child, fontSize, effectiveWhiteSpace, face) : InlineMinWidth(child, fontSize, face, effectiveWhiteSpace);
                     else if (child.Value.Kind is BoxKind.Block or BoxKind.Flex or BoxKind.Grid or BoxKind.Table)
