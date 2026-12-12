@@ -103,7 +103,8 @@ public interface IImageInfoProvider
     bool IsRatioOnly(string sourceNodeId) => false;
 }
 
-public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics);
+public sealed record GeneratedBoxes(TreeDocument<BoxData> Document, string? RootId, IReadOnlyList<TreeDocument<BoxData>.Node> All, IReadOnlyList<string> Diagnostics,
+    IReadOnlyList<string>? ScopedDiagnosticSources = null);
 
 /// <summary>Formats a list-item ordinal in a counter style (CSS
 /// Counter Styles): decimal, decimal-leading-zero, bijective
@@ -207,6 +208,10 @@ public static class BoxGeneration
         var tree = new TreeDocument<BoxData>();
         var all = new List<TreeDocument<BoxData>.Node>();
         var diagnostics = new List<string>();
+        // Only generated-content diagnostics have a known origin whose
+        // containing block can be fenced during prefix layout. All other
+        // diagnostics retain the whole-document bail.
+        var scopedDiagnosticSources = new List<string>();
         int counter = 0;
         string NewId() => $"box{++counter}";
         string DisplayOf(BrowserDocument.Node node) => styles.TryGetValue(node.Id, out var style) ? style.Get("display") ?? "inline" : "inline";
@@ -645,7 +650,11 @@ public static class BoxGeneration
             if (pDisplay == "none") return;
             var text = CssContent.ResolveText(content, name => origin.GetAttribute(name), out var unsupported);
             if (text is null) return;
-            if (unsupported) diagnostics.Add($"content on <{origin.Name}>::{pseudo} uses components that are not generated yet (counters, quotes, url images); its text parts were kept.");
+            if (unsupported)
+            {
+                diagnostics.Add($"content on <{origin.Name}>::{pseudo} uses components that are not generated yet (counters, quotes, url images); its text parts were kept.");
+                scopedDiagnosticSources.Add(origin.Id);
+            }
             if (pDisplay == "contents")
             {
                 // A contents pseudo generates no box of its own:
@@ -1362,10 +1371,10 @@ public static class BoxGeneration
         }
 
         var documentElement = document.DocumentNode.Children.FirstOrDefault(c => c.Kind == BrowserNodeKind.Element);
-        if (documentElement is null) { diagnostics.Add("Document has no document element; no box tree was generated."); return new(tree, null, all, diagnostics); }
+        if (documentElement is null) { diagnostics.Add("Document has no document element; no box tree was generated."); return new(tree, null, all, diagnostics, scopedDiagnosticSources); }
         var root = Build(documentElement);
         if (root is null) diagnostics.Add("The document element generates no box (display:none).");
         AssignListMarkers();
-        return new(tree, root?.Id, all, diagnostics);
+        return new(tree, root?.Id, all, diagnostics, scopedDiagnosticSources);
     }
 }
