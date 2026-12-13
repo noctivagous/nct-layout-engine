@@ -17,6 +17,14 @@ public interface IHtmlByteParser
 {
     ParsedHtml Parse(ReadOnlyMemory<byte> bytes,string? encodingOverride);
 }
+/// <summary>Opt-in streaming import: the parser feeds a stateful native
+/// session in boundary-preserving segments and builds the ParsedHtml
+/// from its end-of-input snapshot. Only the Lexbor production parser
+/// implements this; test parsers stay one-shot.</summary>
+public interface IStreamingHtmlParser:IHtmlByteParser
+{
+    ParsedHtml ParseStreaming(ReadOnlyMemory<byte> bytes,string? encodingOverride);
+}
 public sealed record HtmlImportResult(BrowserDocument Document,IReadOnlyList<string> Diagnostics);
 
 /// <summary>Copies a parsed static document into a fresh managed document.</summary>
@@ -26,6 +34,15 @@ public static class HtmlImport
     {
         ArgumentNullException.ThrowIfNull(parser);
         var parsed=parser.Parse(bytes,encodingOverride)??throw new InvalidOperationException("Parser returned no document.");
+        return ImportParsed(parsed);
+    }
+
+    /// <summary>Copies an already-parsed document into a fresh managed
+    /// document. Shared by the one-shot path (above) and the streaming
+    /// import (which builds its ParsedHtml from session snapshots).</summary>
+    public static HtmlImportResult ImportParsed(ParsedHtml parsed)
+    {
+        ArgumentNullException.ThrowIfNull(parsed);
         var document=new BrowserDocument(initialImport:true);document.CompatMode=parsed.CompatMode;var diagnostics=new List<string>(parsed.Diagnostics);
         foreach(var node in parsed.Nodes){var created=ImportSubtree(document,node,diagnostics);if(created is not null)document.Insert(document.DocumentNode,created);}
         document.FinishInitialImport();
