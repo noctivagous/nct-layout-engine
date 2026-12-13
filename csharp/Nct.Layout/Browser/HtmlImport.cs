@@ -158,9 +158,22 @@ public sealed class StreamingImport:IDisposable
             if(r.Kind==2)continue; // template element itself is ordered below; its children live in content.
             var expected=ExpectedChildren(r.Parent);
             int at=expected.IndexOf(r.Id);
+            // Transient template nesting: mid-parse a node can be
+            // parented directly to the template element while the
+            // snapshot already hosts its content fragment, so the
+            // node has no position in the content's child list yet.
+            // Leave it detached; a later sync nests it properly.
+            if(at<0)continue;
             var current=parent.Children.ToList();
             int have=current.FindIndex(n=>n.Id==node.Id);
-            if(have!=at)Document.Insert(parent,node,at);
+            // Clamp the target into the range the move allows: record
+            // order is not document order, so a node can be positioned
+            // past siblings the mirror has not placed yet. The exact
+            // position converges on later syncs; the post-Finish sync
+            // places every node exactly.
+            int room=current.Count-(have>=0?1:0);
+            int safe=at>room?room:at;
+            if(have!=safe)Document.Insert(parent,node,safe);
             parents[r.Id]=r.Parent;
         }
         // Order template elements among their siblings.
@@ -171,9 +184,15 @@ public sealed class StreamingImport:IDisposable
             parents[r.Id]=r.Parent;
             var expected=ExpectedChildren(r.Parent);
             int at=expected.IndexOf(r.Id);
+            // Same transient as above for a template nested directly
+            // under another template element: order it once the
+            // content fragment hosts it.
+            if(at<0)continue;
             var current=parent.Children.ToList();
             int have=current.FindIndex(n=>n.Id==node.Id);
-            if(have!=at)Document.Insert(parent,node,at);
+            int room=current.Count-(have>=0?1:0);
+            int safe=at>room?room:at;
+            if(have!=safe)Document.Insert(parent,node,safe);
         }
         // Detach orphans top-down: only orphans whose recorded parent is
         // not itself orphaned are removed; nested orphans leave with them.
