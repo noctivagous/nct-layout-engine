@@ -989,6 +989,31 @@ Check(Math.Abs(rf2FragG.BorderBox.X - 100) < 0.01 && Math.Abs(rf2FragG.BorderBox
 var rf2Frag2G = rf2LayoutG.Fragments.First(f => f.SourceNodeId == rf2Item2G.Id && f.Text is null);
 Check(Math.Abs(rf2Frag2G.BorderBox.X - 400) < 0.01 && Math.Abs(rf2Frag2G.BorderBox.Y - 50) < 0.01, "RF2-GRID: 1 / -1 spans the explicit grid and justify-self:end right-aligns in the area (want x=400 y=50)");
 
+// RF2-GRID2 (MDN's real first track): math functions are valid
+// track sizes -- max(1rem, calc(50vw - 720px + 1rem)) must resolve
+// instead of throwing the whole template into the fallback, and
+// clamp()/calc() work as minmax() ends.
+var rf2DocG2 = new BrowserDocument();
+var rf2GridG2 = rf2DocG2.CreateElement("div"); rf2DocG2.Insert(rf2DocG2.DocumentNode, rf2GridG2);
+rf2DocG2.SetAttribute(rf2GridG2, "style", "display:grid;margin:0;grid-template-columns:[full-start] max(1rem, calc(50vw - 720px + 1rem)) [content-start] 300px [content-end] 100px [full-end]");
+var rf2ItemG2 = rf2DocG2.CreateElement("div"); rf2DocG2.Insert(rf2GridG2, rf2ItemG2);
+rf2DocG2.SetAttribute(rf2ItemG2, "style", "grid-column: content-start / content-end; height:20px");
+var rf2StylesG2 = Cascade.Compute(rf2DocG2, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutG2 = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocG2, rf2StylesG2), rf2StylesG2, 1280, new FixedMeasurer());
+var rf2FragG2 = rf2LayoutG2.Fragments.First(f => f.SourceNodeId == rf2ItemG2.Id && f.Text is null);
+Check(Math.Abs(rf2FragG2.BorderBox.X - 16) < 0.01 && Math.Abs(rf2FragG2.BorderBox.Width - 300) < 0.01, "RF2-GRID2: max(1rem, calc(50vw - 720px + 1rem)) resolves to 16 at a 1280 viewport and the named-line item lands after it");
+var rf2DocG3 = new BrowserDocument();
+var rf2GridG3 = rf2DocG3.CreateElement("div"); rf2DocG3.Insert(rf2DocG3.DocumentNode, rf2GridG3);
+rf2DocG3.SetAttribute(rf2GridG3, "style", "display:grid;margin:0;width:800px;grid-template-columns:clamp(100px, 20vw, 180px) minmax(calc(10px + 5px), 1fr)");
+var rf2AG3 = rf2DocG3.CreateElement("div"); rf2DocG3.Insert(rf2GridG3, rf2AG3);
+rf2DocG3.SetAttribute(rf2AG3, "style", "grid-column:1;height:10px");
+var rf2BG3 = rf2DocG3.CreateElement("div"); rf2DocG3.Insert(rf2GridG3, rf2BG3);
+rf2DocG3.SetAttribute(rf2BG3, "style", "grid-column:2;height:10px");
+var rf2StylesG3 = Cascade.Compute(rf2DocG3, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutG3 = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocG3, rf2StylesG3), rf2StylesG3, 1280, new FixedMeasurer());
+Check(Math.Abs(rf2LayoutG3.Fragments.First(f => f.SourceNodeId == rf2AG3.Id && f.Text is null).BorderBox.Width - 180) < 0.01, "RF2-GRID2: clamp(100px, 20vw, 180px) caps at 180 at a 1280 viewport");
+Check(Math.Abs(rf2LayoutG3.Fragments.First(f => f.SourceNodeId == rf2BG3.Id && f.Text is null).BorderBox.Width - 620) < 0.01, "RF2-GRID2: minmax(calc(10px + 5px), 1fr) takes the remaining 620");
+
 // RF2-K2 (NASA hero overlay): z-index applies to a static flex item;
 // its subtree orders above a positioned z-auto background image in
 // the fragment list.

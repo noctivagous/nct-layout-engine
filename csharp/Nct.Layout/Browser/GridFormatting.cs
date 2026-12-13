@@ -160,11 +160,33 @@ public static class GridFormatting
         }
         if (token.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
             return new(GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
+        if (IsMathFunction(token))
+            return new(GridTrackKind.Fixed, ResolveMathTrack(token, context));
         var length = CssLength.Parse(token);
         return length.Unit == CssLengthUnit.Percent
             ? new(GridTrackKind.Percent, length.Value)
             : new(GridTrackKind.Fixed, length.Resolve(context) ?? 0);
     }
+
+    /// <summary>True for a calc()/min()/max()/clamp() track size.
+    /// CssCalc already evaluates all four (including nesting, e.g.
+    /// MDN's `max(1rem, calc(50vw - 720px + 1rem))` first track,
+    /// which plain CssLength.Parse rejects -- and one rejected
+    /// track drops the whole template to the fallback).</summary>
+    private static bool IsMathFunction(string token) =>
+        token.StartsWith("calc(", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("min(", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("max(", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Resolves a math-function track size to a fixed
+    /// length. A value that cannot resolve without a percentage
+    /// basis the track model cannot carry (a calc() mixing % with
+    /// lengths has no GridTrackKind) throws, preserving the
+    /// caller's template-fallback behaviour for that shape.</summary>
+    private static double ResolveMathTrack(string token, CssLengthContext context) =>
+        CssCalc.Parse(token).ResolveLength(context)
+        ?? throw new FormatException($"Grid track size '{token}' does not resolve to a fixed length.");
 
     private static (GridTrackKind Kind, double Value) ParseEnd(string token, bool isMin, CssLengthContext context)
     {
@@ -183,6 +205,8 @@ public static class GridFormatting
             if (isMin) throw new FormatException($"A minmax() minimum cannot be a fraction: '{token}'.");
             return (GridTrackKind.Fraction, CssLength.Parse(token[..^2] + "px").Value);
         }
+        if (IsMathFunction(token))
+            return (GridTrackKind.Fixed, ResolveMathTrack(token, context));
         var length = CssLength.Parse(token);
         return length.Unit == CssLengthUnit.Percent
             ? (GridTrackKind.Percent, length.Value)
