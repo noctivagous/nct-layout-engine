@@ -237,12 +237,34 @@ public static class DocumentLayout
     private static List<Fragment> ApplyStackingOrder(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, List<Fragment> fragments)
     {
         var keys = new Dictionary<string, (int Layer, int Z)[]>(StringComparer.Ordinal);
+        Dictionary<string, TreeDocument<BoxData>.Node>? bySource = null;
         bool anyStacked = false;
-        (int Layer, int Z)[] KeyOf(string boxId)
+        TreeDocument<BoxData>.Node? ResolveBox(Fragment fragment)
         {
-            if (keys.TryGetValue(boxId, out var hit)) return hit;
+            if (boxes.Document.TryGet(fragment.BoxId, out var node) && node is not null) return node;
+            // Inline-run fragments carry a synthetic BoxId of the form
+            // "<box id>#<run>" (word fragments are "box14#0"); the run
+            // belongs to the named box, so strip the suffix. A key
+            // built from an unresolved id would be EMPTY and sort the
+            // fragment before the root element itself -- the root
+            // background then paints over the run (the section 236
+            // v8 regression: a plain visible text vanished under the
+            // page background whenever any positioned element
+            // activated this pass).
+            int hash = fragment.BoxId.IndexOf('#');
+            if (hash > 0 && boxes.Document.TryGet(fragment.BoxId[..hash], out node) && node is not null) return node;
+            if (fragment.SourceNodeId is { } sourceId)
+            {
+                bySource ??= BuildSourceMap(boxes);
+                if (bySource.TryGetValue(sourceId, out node)) return node;
+            }
+            return null;
+        }
+        (int Layer, int Z)[] KeyOf(Fragment fragment)
+        {
+            if (keys.TryGetValue(fragment.BoxId, out var hit)) return hit;
             var steps = new List<(int Layer, int Z)>();
-            if (boxes.Document.TryGet(boxId, out var node) && node is not null)
+            if (ResolveBox(fragment) is { } node)
             {
                 var chain = new List<TreeDocument<BoxData>.Node>();
                 for (var n = node; n is not null; n = n.Parent) chain.Add(n);
@@ -253,12 +275,14 @@ public static class DocumentLayout
                     steps.Add(step);
                 }
             }
-            var key = steps.ToArray();
-            keys[boxId] = key;
+            // An unresolved fragment keeps a root-level in-flow key:
+            // it must never sort before the root element's own box.
+            var key = steps.Count > 0 ? steps.ToArray() : [(1, 0)];
+            keys[fragment.BoxId] = key;
             return key;
         }
         var decorated = new (Fragment Fragment, (int Layer, int Z)[] Key, int Index)[fragments.Count];
-        for (int i = 0; i < fragments.Count; i++) decorated[i] = (fragments[i], KeyOf(fragments[i].BoxId), i);
+        for (int i = 0; i < fragments.Count; i++) decorated[i] = (fragments[i], KeyOf(fragments[i]), i);
         if (!anyStacked) return fragments;
         Array.Sort(decorated, (a, b) =>
         {
@@ -266,6 +290,14 @@ public static class DocumentLayout
             return c != 0 ? c : a.Index.CompareTo(b.Index);
         });
         return [.. decorated.Select(d => d.Fragment)];
+    }
+
+    private static Dictionary<string, TreeDocument<BoxData>.Node> BuildSourceMap(GeneratedBoxes boxes)
+    {
+        var map = new Dictionary<string, TreeDocument<BoxData>.Node>(StringComparer.Ordinal);
+        foreach (var node in boxes.All)
+            if (node.Value.SourceNodeId is { } id && !map.ContainsKey(id)) map[id] = node;
+        return map;
     }
 
     private static (int Layer, int Z) StackStep(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node box)

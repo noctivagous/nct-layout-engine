@@ -856,6 +856,40 @@ var rfStylesB3 = Cascade.Compute(rfDocB3, CssStylesheet.CreateUserAgent());
 var rfLayoutB3 = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB3, rfStylesB3), rfStylesB3, 800, new FixedMeasurer());
 Check(RfFragIndex(rfLayoutB3, rfHiB3) > RfFragIndex(rfLayoutB3, rfAutoB3), "RF-B: positive z-index orders after a later z-auto sibling");
 
+// RF-B2 (section 236 v8 regression): word fragments carry synthetic
+// BoxIds ("<box>#<run>") that are not box-tree ids. Their stacking
+// key must resolve through the named box -- an unresolved (empty)
+// key sorted every word run before the root element, whose
+// background then painted over the text whenever any positioned
+// element activated the pass.
+var rfDocB2w = new BrowserDocument();
+var rfBodyB2w = rfDocB2w.CreateElement("body"); rfDocB2w.Insert(rfDocB2w.DocumentNode, rfBodyB2w);
+var rfRelB2w = rfDocB2w.CreateElement("div"); rfDocB2w.Insert(rfBodyB2w, rfRelB2w);
+rfDocB2w.SetAttribute(rfRelB2w, "style", "position: relative; height: 10px");
+var rfCtlB2w = rfDocB2w.CreateElement("div"); rfDocB2w.Insert(rfBodyB2w, rfCtlB2w);
+rfDocB2w.Insert(rfCtlB2w, rfDocB2w.CreateText("HH"));
+var rfStylesB2w = Cascade.Compute(rfDocB2w, CssStylesheet.CreateUserAgent());
+var rfLayoutB2w = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB2w, rfStylesB2w), rfStylesB2w, 800, new FixedMeasurer());
+var rfWordIdx = rfLayoutB2w.Fragments.ToList().FindIndex(f => f.Text == "HH");
+Check(rfWordIdx > RfFragIndex(rfLayoutB2w, rfBodyB2w), "RF-B2: a word fragment never sorts before the root element's box");
+Check(rfWordIdx > RfFragIndex(rfLayoutB2w, rfCtlB2w), "RF-B2: a word fragment sorts after its own element's box");
+// Text inside the stacked control follows the same order: in the
+// archives shape, the z-index:2 control's word run paints after
+// (above) the abspos label's word run.
+var rfDocB3w = new BrowserDocument();
+var rfWrapB3w = rfDocB3w.CreateElement("div"); rfDocB3w.Insert(rfDocB3w.DocumentNode, rfWrapB3w);
+rfDocB3w.SetAttribute(rfWrapB3w, "style", "position: relative; width: 200px; height: 40px");
+var rfLabelB3w = rfDocB3w.CreateElement("label"); rfDocB3w.Insert(rfWrapB3w, rfLabelB3w);
+rfDocB3w.SetAttribute(rfLabelB3w, "style", "position: absolute");
+rfDocB3w.Insert(rfLabelB3w, rfDocB3w.CreateText("Search"));
+var rfInputB3w = rfDocB3w.CreateElement("div"); rfDocB3w.Insert(rfWrapB3w, rfInputB3w);
+rfDocB3w.SetAttribute(rfInputB3w, "style", "position: relative; z-index: 2; height: 20px");
+rfDocB3w.Insert(rfInputB3w, rfDocB3w.CreateText("query"));
+var rfStylesB3w = Cascade.Compute(rfDocB3w, CssStylesheet.CreateUserAgent());
+var rfLayoutB3w = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB3w, rfStylesB3w), rfStylesB3w, 800, new FixedMeasurer());
+var rfFragListB3w = rfLayoutB3w.Fragments.ToList();
+Check(rfFragListB3w.FindIndex(f => f.Text == "query") > rfFragListB3w.FindIndex(f => f.Text == "Search"), "RF-B2: the stacked control's text paints after the abspos label's text");
+
 // RF-A (kernel.org weights, regression): the UA weight rules survive
 // author rules that touch only font-family, and answer for td>strong
 // and th without any author sheet.
