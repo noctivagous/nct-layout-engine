@@ -38,7 +38,7 @@ public readonly record struct SelectorSpecificity(int Ids,int Classes,int Types)
 /// a control, and the engine keeps no modality history to separate
 /// them. A null state (the default everywhere) matches nothing.
 /// </summary>
-public sealed record InteractionState(string? HoveredNodeId = null, string? FocusedNodeId = null, string? ActiveNodeId = null, string? FragmentId = null)
+public sealed record InteractionState(string? HoveredNodeId = null, string? FocusedNodeId = null, string? ActiveNodeId = null, string? FragmentId = null, IReadOnlySet<string>? CheckedNodeIds = null)
 {
     public static readonly InteractionState None = new();
 }
@@ -687,7 +687,7 @@ public sealed class BrowserSelector
             case "root": return node.Parent is { Kind: BrowserNodeKind.Document };
             case "link": return IsLinkElement(node)&&node.GetAttribute("href") is not null;
             case "any-link": return (IsLinkElement(node)||TagIs(node,"link"))&&node.GetAttribute("href") is not null;
-            case "checked": return (TagIs(node,"input")&&node.GetAttribute("checked") is not null)||(TagIs(node,"option")&&node.GetAttribute("selected") is not null);
+            case "checked": return IsChecked(node, interaction);
             case "disabled": return IsFormAssociated(node)&&IsDisabled(node);
             case "enabled": return IsFormAssociated(node)&&!IsDisabled(node);
             case "required": return (TagIs(node,"input")||TagIs(node,"select")||TagIs(node,"textarea"))&&node.GetAttribute("required") is not null;
@@ -844,6 +844,27 @@ public sealed class BrowserSelector
         string.Equals(node.Name,tag,node.Namespace is null or "http://www.w3.org/1999/xhtml"?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
 
     private static bool IsLinkElement(BrowserDocument.Node node) => TagIs(node,"a")||TagIs(node,"area");
+
+    /// <summary>:checked for an input answers from the host's live
+    /// checkedness snapshot when one is supplied (script-set or
+    /// clicked checkedness lives in the host's control state and
+    /// never reaches the checked ATTRIBUTE, so the attribute alone
+    /// left a script-driven radio hack stuck on its initial slide --
+    /// render-fixes tranche 2026-12-13, cluster F). The snapshot is
+    /// the complete set of live-checked input ids for the document,
+    /// so absence from it means unchecked. With no snapshot (a
+    /// host-free computation) the attribute decides, as before. An
+    /// option's selectedness still answers from its attribute: the
+    /// host snapshot covers inputs only.</summary>
+    private static bool IsChecked(BrowserDocument.Node node, InteractionState? interaction)
+    {
+        if (TagIs(node, "input"))
+        {
+            if (interaction?.CheckedNodeIds is { } live) return live.Contains(node.Id);
+            return node.GetAttribute("checked") is not null;
+        }
+        return TagIs(node, "option") && node.GetAttribute("selected") is not null;
+    }
 
     private static bool IsFormAssociated(BrowserDocument.Node node) =>
         TagIs(node,"button")||TagIs(node,"input")||TagIs(node,"select")||TagIs(node,"textarea")||TagIs(node,"optgroup")||TagIs(node,"option")||TagIs(node,"fieldset");

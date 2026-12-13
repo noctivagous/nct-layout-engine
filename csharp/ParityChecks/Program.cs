@@ -747,6 +747,164 @@ Check(TailKid284("window-drag", "drag") == "drag", "284: window-drag inherits to
 Check(TailKid284("text-group-align", "center") != "center", "284: text-group-align does not inherit to the child (webref css-text-4 propdef Inherited: no; Chrome 158 does not expose it)");
 Console.WriteLine("CSS property-tail expansion checks passed");
 
+// ---- Render-fixes tranche 2026-12-13 (engine arms; the paint-level
+// arms live in browser Checks section 310). Fixtures are the Phase 0
+// decisive shapes reduced to the engine: FixedMeasurer advances are
+// 0.5em per character at the default 16px (8px/char). ----
+
+// RF-D (Wikipedia user menu): an inline box's own horizontal padding
+// belongs to its intrinsic width. The anchor's text measures 48px;
+// with padding 0 4px the flex item must measure 56, not 48.
+var rfDocD = new BrowserDocument();
+var rfUl = rfDocD.CreateElement("ul"); rfDocD.Insert(rfDocD.DocumentNode, rfUl);
+rfDocD.SetAttribute(rfUl, "style", "display: flex; margin: 0; padding: 0");
+var rfLi = rfDocD.CreateElement("li"); rfDocD.Insert(rfUl, rfLi);
+var rfA = rfDocD.CreateElement("a"); rfDocD.Insert(rfLi, rfA);
+rfDocD.SetAttribute(rfA, "style", "padding: 0 4px");
+rfDocD.Insert(rfA, rfDocD.CreateText("Donate"));
+var rfStylesD = Cascade.Compute(rfDocD, CssStylesheet.CreateUserAgent());
+var rfLayoutD = DocumentLayout.Layout(BoxGeneration.Generate(rfDocD, rfStylesD), rfStylesD, 800, new FixedMeasurer());
+Check(Math.Abs(rfLayoutD.Fragments.First(f => f.SourceNodeId == rfA.Id).BorderBox.Width - 56) < 0.01, "RF-D: padded inline anchor's union fragment includes its own padding (want 56)");
+Check(Math.Abs(rfLayoutD.Fragments.First(f => f.SourceNodeId == rfLi.Id && f.Text is null).BorderBox.Width - 56) < 0.01, "RF-D: flex item base size includes the inline child's padding (want 56)");
+
+// RF-F2 (Debian 'The Community'): text-transform applies where text
+// boxes materialise, so layout fragments carry the transformed text.
+string RfTextOf(string style, string text)
+{
+    var d = new BrowserDocument();
+    var div = d.CreateElement("div"); d.Insert(d.DocumentNode, div);
+    d.SetAttribute(div, "style", style);
+    d.Insert(div, d.CreateText(text));
+    var s = Cascade.Compute(d, CssStylesheet.CreateUserAgent());
+    var l = DocumentLayout.Layout(BoxGeneration.Generate(d, s), s, 800, new FixedMeasurer());
+    return string.Join(" ", l.Fragments.Where(f => f.Text is not null).Select(f => f.Text));
+}
+Check(RfTextOf("text-transform: uppercase", "The Community") == "THE COMMUNITY", "RF-F2: uppercase transforms the laid-out text");
+Check(RfTextOf("text-transform: lowercase", "The Community") == "the community", "RF-F2: lowercase transforms the laid-out text");
+Check(RfTextOf("text-transform: capitalize", "the community hall") == "The Community Hall", "RF-F2: capitalize titlecases each word's first letter only");
+Check(RfTextOf("", "The Community") == "The Community", "RF-F2: no transform leaves the text verbatim");
+var rfDocP = new BrowserDocument();
+var rfDivP = rfDocP.CreateElement("div"); rfDocP.Insert(rfDocP.DocumentNode, rfDivP);
+rfDocP.SetAttribute(rfDivP, "class", "x");
+var rfSheetP = CssStylesheetParser.Parse(".x::after { content: \"abc\"; text-transform: uppercase }");
+var (rfElP, rfPseudoP) = Cascade.ComputeWithPseudos(rfDocP, [rfSheetP], new CssMediaContext(800, 600));
+var rfBoxesP = BoxGeneration.Generate(rfDocP, rfElP, null, null, rfPseudoP);
+Check(rfBoxesP.All.Any(b => b.Value.Text == "ABC"), "RF-F2: pseudo-element content text is transformed by the pseudo's text-transform");
+
+// RF-F1 (Debian carousel, live :checked): with a live checkedness
+// snapshot the selector answers from it; without one, from the
+// checked attribute, as before.
+var rfSheetF1 = CssStylesheetParser.Parse("#g2:checked ~ .ctrl #l1 { display: block } .ctrl label { display: none }");
+BrowserDocument RfDocF1(bool withAttribute)
+{
+    var d = new BrowserDocument();
+    var wrap = d.CreateElement("div"); d.Insert(d.DocumentNode, wrap);
+    var g2 = d.CreateElement("input"); d.Insert(wrap, g2);
+    d.SetAttribute(g2, "id", "g2"); d.SetAttribute(g2, "type", "radio"); d.SetAttribute(g2, "name", "g");
+    if (withAttribute) d.SetAttribute(g2, "checked", "");
+    var ctrl = d.CreateElement("div"); d.Insert(wrap, ctrl);
+    d.SetAttribute(ctrl, "class", "ctrl");
+    var l1 = d.CreateElement("label"); d.Insert(ctrl, l1); d.SetAttribute(l1, "id", "l1");
+    var l2 = d.CreateElement("label"); d.Insert(ctrl, l2); d.SetAttribute(l2, "id", "l2");
+    return d;
+}
+var rfDocF1a = RfDocF1(false);
+var rfG2a = rfDocF1a.GetElementById("g2")!;
+var rfL1a = rfDocF1a.GetElementById("l1")!;
+Check(Cascade.Compute(rfDocF1a, [rfSheetF1])[rfL1a.Id].Get("display") == "none", "RF-F1: no snapshot and no attribute: the checked-gated label stays display:none");
+var rfLiveF1 = Cascade.Compute(rfDocF1a, [rfSheetF1], null, new InteractionState(CheckedNodeIds: new HashSet<string> { rfG2a.Id }));
+Check(rfLiveF1[rfL1a.Id].Get("display") == "block", "RF-F1: live snapshot checkedness flips the gated label to display:block");
+Check(rfLiveF1[rfDocF1a.GetElementById("l2")!.Id].Get("display") == "none", "RF-F1: the ungated label stays display:none under the snapshot");
+var rfDocF1b = RfDocF1(true);
+Check(Cascade.Compute(rfDocF1b, [rfSheetF1])[rfDocF1b.GetElementById("l1")!.Id].Get("display") == "block", "RF-F1: the authored checked attribute still matches with no snapshot");
+
+// RF-B (archives.gov stacking): the finished fragment list is in
+// stacking order -- an in-flow relative z-index:2 box paints after
+// (above) an abspos z-index:auto sibling; a negative z-index box
+// paints before in-flow content; positive z-index beats z-auto
+// regardless of tree order.
+int RfFragIndex(LayoutResult layout, BrowserDocument.Node node) => layout.Fragments.ToList().FindIndex(f => f.SourceNodeId == node.Id && f.Text is null);
+var rfDocB = new BrowserDocument();
+var rfWrapB = rfDocB.CreateElement("div"); rfDocB.Insert(rfDocB.DocumentNode, rfWrapB);
+rfDocB.SetAttribute(rfWrapB, "style", "position: relative; width: 200px; height: 40px");
+var rfLabelB = rfDocB.CreateElement("label"); rfDocB.Insert(rfWrapB, rfLabelB);
+rfDocB.SetAttribute(rfLabelB, "style", "position: absolute");
+rfDocB.Insert(rfLabelB, rfDocB.CreateText("Search"));
+var rfInputB = rfDocB.CreateElement("div"); rfDocB.Insert(rfWrapB, rfInputB);
+rfDocB.SetAttribute(rfInputB, "style", "position: relative; z-index: 2; height: 20px");
+var rfStylesB = Cascade.Compute(rfDocB, CssStylesheet.CreateUserAgent());
+var rfLayoutB = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB, rfStylesB), rfStylesB, 800, new FixedMeasurer());
+Check(RfFragIndex(rfLayoutB, rfInputB) > RfFragIndex(rfLayoutB, rfLabelB), "RF-B: z-index:2 in-flow positioned box orders after the z-auto abspos label");
+var rfDocB2 = new BrowserDocument();
+var rfWrapB2 = rfDocB2.CreateElement("div"); rfDocB2.Insert(rfDocB2.DocumentNode, rfWrapB2);
+rfDocB2.SetAttribute(rfWrapB2, "style", "position: relative; width: 200px");
+var rfNegB2 = rfDocB2.CreateElement("div"); rfDocB2.Insert(rfWrapB2, rfNegB2);
+rfDocB2.SetAttribute(rfNegB2, "style", "position: absolute; z-index: -1; width: 50px; height: 10px");
+var rfFlowB2 = rfDocB2.CreateElement("div"); rfDocB2.Insert(rfWrapB2, rfFlowB2);
+rfDocB2.SetAttribute(rfFlowB2, "style", "height: 10px");
+var rfStylesB2 = Cascade.Compute(rfDocB2, CssStylesheet.CreateUserAgent());
+var rfLayoutB2 = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB2, rfStylesB2), rfStylesB2, 800, new FixedMeasurer());
+Check(RfFragIndex(rfLayoutB2, rfNegB2) < RfFragIndex(rfLayoutB2, rfFlowB2), "RF-B: negative z-index orders before in-flow content");
+var rfDocB3 = new BrowserDocument();
+var rfWrapB3 = rfDocB3.CreateElement("div"); rfDocB3.Insert(rfDocB3.DocumentNode, rfWrapB3);
+rfDocB3.SetAttribute(rfWrapB3, "style", "position: relative; width: 200px; height: 40px");
+var rfHiB3 = rfDocB3.CreateElement("div"); rfDocB3.Insert(rfWrapB3, rfHiB3);
+rfDocB3.SetAttribute(rfHiB3, "style", "position: absolute; z-index: 5; width: 50px; height: 10px");
+var rfAutoB3 = rfDocB3.CreateElement("div"); rfDocB3.Insert(rfWrapB3, rfAutoB3);
+rfDocB3.SetAttribute(rfAutoB3, "style", "position: absolute; width: 50px; height: 10px");
+var rfStylesB3 = Cascade.Compute(rfDocB3, CssStylesheet.CreateUserAgent());
+var rfLayoutB3 = DocumentLayout.Layout(BoxGeneration.Generate(rfDocB3, rfStylesB3), rfStylesB3, 800, new FixedMeasurer());
+Check(RfFragIndex(rfLayoutB3, rfHiB3) > RfFragIndex(rfLayoutB3, rfAutoB3), "RF-B: positive z-index orders after a later z-auto sibling");
+
+// RF-A (kernel.org weights, regression): the UA weight rules survive
+// author rules that touch only font-family, and answer for td>strong
+// and th without any author sheet.
+var rfDocA = new BrowserDocument();
+var rfH1A = rfDocA.CreateElement("h1"); rfDocA.Insert(rfDocA.DocumentNode, rfH1A);
+var rfSheetA = CssStylesheetParser.Parse("h1 { font-family: Oswald, Arial, sans-serif }");
+Check(Cascade.Compute(rfDocA, [CssStylesheet.CreateUserAgent(), rfSheetA])[rfH1A.Id].Get("font-weight") == "bold", "RF-A: UA h1 bold survives an author font-family-only rule");
+var rfDocA2 = new BrowserDocument();
+var rfTableA = rfDocA2.CreateElement("table"); rfDocA2.Insert(rfDocA2.DocumentNode, rfTableA);
+var rfTrA = rfDocA2.CreateElement("tr"); rfDocA2.Insert(rfTableA, rfTrA);
+var rfTdA = rfDocA2.CreateElement("td"); rfDocA2.Insert(rfTrA, rfTdA);
+var rfStrongA = rfDocA2.CreateElement("strong"); rfDocA2.Insert(rfTdA, rfStrongA);
+var rfThA = rfDocA2.CreateElement("th"); rfDocA2.Insert(rfTrA, rfThA);
+var rfStylesA2 = Cascade.Compute(rfDocA2, CssStylesheet.CreateUserAgent());
+Check(rfStylesA2[rfStrongA.Id].Get("font-weight") == "bold", "RF-A: UA b,strong bold answers for td>strong");
+Check(rfStylesA2[rfThA.Id].Get("font-weight") == "bold", "RF-A: UA th bold answers");
+
+// RF-G (python.org hero fallback, regression): the no-js chain --
+// root class + descendant + child combinator + :first-child --
+// beats the hiding rule for the first slide only.
+var rfSheetG = CssStylesheetParser.Parse(".flex-slideshow .slides > li { display: none } .no-js .flex-slideshow .slides > li:first-child { display: block }");
+(bool, List<string>) RfHeroG(bool noJs)
+{
+    var d = new BrowserDocument();
+    var html = d.CreateElement("html"); d.Insert(d.DocumentNode, html);
+    if (noJs) d.SetAttribute(html, "class", "no-js");
+    var section = d.CreateElement("section"); d.Insert(html, section);
+    var hero = d.CreateElement("div"); d.Insert(section, hero); d.SetAttribute(hero, "class", "flex-slideshow");
+    var ul = d.CreateElement("ul"); d.Insert(hero, ul); d.SetAttribute(ul, "class", "slides");
+    var ids = new List<string>();
+    for (int i = 0; i < 3; i++) { var li = d.CreateElement("li"); d.Insert(ul, li); ids.Add(li.Id); }
+    var s = Cascade.Compute(d, [CssStylesheet.CreateUserAgent(), rfSheetG]);
+    return (noJs, ids.Select(id => s[id].Get("display") ?? "").ToList());
+}
+var (rfNoJsG, rfDispG) = RfHeroG(true);
+Check(rfDispG[0] == "block" && rfDispG[1] == "none" && rfDispG[2] == "none", "RF-G: no-js fallback shows exactly the first slide");
+var (_, rfDispG2) = RfHeroG(false);
+Check(rfDispG2.All(x => x == "none"), "RF-G: without the root class every slide stays hidden");
+
+// RF-E (Wikipedia pulsating dot, regression): var() with a fallback
+// resolves inside a pseudo-element's computed style.
+var rfDocE = new BrowserDocument();
+var rfLiE = rfDocE.CreateElement("li"); rfDocE.Insert(rfDocE.DocumentNode, rfLiE);
+rfDocE.SetAttribute(rfLiE, "class", "dot");
+var rfSheetE = CssStylesheetParser.Parse(".dot::after { content: \"\"; background-color: var(--background-color-progressive, #36c) }");
+var (_, rfPseudoE) = Cascade.ComputeWithPseudos(rfDocE, [rfSheetE], new CssMediaContext(1280, 800));
+Check(rfPseudoE[rfLiE.Id + "::after"].Get("background-color") == "#36c", "RF-E: var() fallback resolves inside ::after");
+Console.WriteLine("Render-fixes tranche (RF) checks passed");
+
 sealed class FaceMeasurer : ITextMeasurer
 {
     public List<FontFace> Seen=[];

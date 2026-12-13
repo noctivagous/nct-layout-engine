@@ -416,6 +416,7 @@ public static class CssPropertyTail
         ("text-align-all", "start", true, "start|end|left|right|center|justify|match-parent", '\0'),
         ("text-align-last", "auto", true, "auto|start|end|left|right|center|justify", '\0'),
         ("text-justify", "auto", true, "auto|none|inter-word|inter-character", '\0'),
+        ("text-transform", "none", true, "none|capitalize|uppercase|lowercase|full-width|full-size-kana", '\0'),
         // CSS Text 4.
         ("hyphenate-character", "auto", true, "auto", '\0'),
         ("hyphenate-limit-chars", "auto", true, "auto", 'I'),

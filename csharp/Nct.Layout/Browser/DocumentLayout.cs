@@ -207,7 +207,87 @@ public static class DocumentLayout
             profile.OverflowTicks = overflowWatch!.ElapsedTicks;
             LayoutProfile.AddReport(profile.Format(fragments.Count));
         }
+        fragments = ApplyStackingOrder(boxes, styles, fragments);
         return new(fragments, laid.BorderBox.Y + laid.BorderBox.Height, diagnostics) { Lines = lines, ScrollableOverflow = scrollableOverflow, UnrestrictedScrollableOverflow = unrestrictedOverflow };
+    }
+
+    /// <summary>Stacking order for the finished fragment list
+    /// (CSS 2.1 Appendix E, positioned layers): layout emits in-flow
+    /// fragments in tree order and appends out-of-flow positioned
+    /// fragments after them, so without this pass a positioned
+    /// element's z-index never affects paint -- an in-flow
+    /// position:relative z-index:2 control painted UNDER a later
+    /// position:absolute z-index:auto label that CSS orders beneath
+    /// it (archives.gov's search label overstruck its input;
+    /// render-fixes tranche 2026-12-13, cluster B). Each fragment's
+    /// key is the sequence of layer steps along its box's ancestor
+    /// chain, root first: negative z-index (0,z), in-flow (1,0),
+    /// positioned z-index auto/0 (2,0), positive z-index (3,z).
+    /// Comparing keys lexicographically reproduces the recursive
+    /// stacking-context walk for elements that create contexts by
+    /// position + z-index; the sort is stable, so equal keys keep
+    /// emission (tree) order. Named remainder: a positioned
+    /// descendant of a z-index:auto positioned ancestor competes at
+    /// that ancestor's layer here, where CSS lets it escape to the
+    /// ancestor's own context; and contexts created by opacity,
+    /// transforms or filters do not trap in this key (the paint
+    /// layer's effect groups still apply per fragment). A document
+    /// with no positioned z-index anywhere keeps its exact emission
+    /// order.</summary>
+    private static List<Fragment> ApplyStackingOrder(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, List<Fragment> fragments)
+    {
+        var keys = new Dictionary<string, (int Layer, int Z)[]>(StringComparer.Ordinal);
+        bool anyStacked = false;
+        (int Layer, int Z)[] KeyOf(string boxId)
+        {
+            if (keys.TryGetValue(boxId, out var hit)) return hit;
+            var steps = new List<(int Layer, int Z)>();
+            if (boxes.Document.TryGet(boxId, out var node) && node is not null)
+            {
+                var chain = new List<TreeDocument<BoxData>.Node>();
+                for (var n = node; n is not null; n = n.Parent) chain.Add(n);
+                for (int i = chain.Count - 1; i >= 0; i--)
+                {
+                    var step = StackStep(styles, chain[i]);
+                    if (step.Layer != 1) anyStacked = true;
+                    steps.Add(step);
+                }
+            }
+            var key = steps.ToArray();
+            keys[boxId] = key;
+            return key;
+        }
+        var decorated = new (Fragment Fragment, (int Layer, int Z)[] Key, int Index)[fragments.Count];
+        for (int i = 0; i < fragments.Count; i++) decorated[i] = (fragments[i], KeyOf(fragments[i].BoxId), i);
+        if (!anyStacked) return fragments;
+        Array.Sort(decorated, (a, b) =>
+        {
+            var c = CompareStackKeys(a.Key, b.Key);
+            return c != 0 ? c : a.Index.CompareTo(b.Index);
+        });
+        return [.. decorated.Select(d => d.Fragment)];
+    }
+
+    private static (int Layer, int Z) StackStep(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node box)
+    {
+        if (box.Value.SourceNodeId is not { } id || !styles.TryGetValue(id, out var style)) return (1, 0);
+        var position = style.Get("position") ?? "static";
+        if (position is "static") return (1, 0);
+        var raw = style.Get("z-index");
+        if (raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var z))
+            return z < 0 ? (0, z) : z > 0 ? (3, z) : (2, 0);
+        return (2, 0);
+    }
+
+    private static int CompareStackKeys((int Layer, int Z)[] a, (int Layer, int Z)[] b)
+    {
+        int n = Math.Min(a.Length, b.Length);
+        for (int i = 0; i < n; i++)
+        {
+            if (a[i].Layer != b[i].Layer) return a[i].Layer.CompareTo(b[i].Layer);
+            if (a[i].Z != b[i].Z) return a[i].Z.CompareTo(b[i].Z);
+        }
+        return a.Length.CompareTo(b.Length);
     }
 
     /// <summary>The profiling measurer (Report 7, WS4): counts and
@@ -1111,7 +1191,29 @@ public static class DocumentLayout
             }
             segTrail = have ? pend : 0;
             if (!have) { segLead = pend; segTrail = pend; }
-            return (Math.Max(widest, segment), segLead, segTrail, have);
+            // The inline box's OWN horizontal padding and border are
+            // part of its intrinsic width: the child walk above sums
+            // only the content, so a padded inline child (Wikipedia's
+            // user-menu anchors, padding 0 4px) measured 8px narrower
+            // than it laid out, and every flex ancestor's base size
+            // and auto minimum inherited the deficit (render-fixes
+            // tranche 2026-12-13, cluster D). MaxContentOuterCore
+            // adds the same extras for block-level boxes; the inline
+            // walk never did.
+            return (Math.Max(widest, segment) + InlineOwnExtras(style, fontSize, face), segLead, segTrail, have);
+        }
+
+        /// <summary>An inline element's own horizontal padding plus
+        /// border widths, resolved in an intrinsic-sizing context
+        /// (percentages against the viewport, as MaxContentOuterCore
+        /// resolves its extras).</summary>
+        private double InlineOwnExtras(ComputedStyle? style, double fontSize, FontFace face)
+        {
+            if (style is null) return 0;
+            var context = Ctx(fontSize, face, null, viewportWidth, viewportHeight);
+            var padding = Edges(style, "padding", context);
+            var border = Edges(style, "border-width", context);
+            return padding.Left + padding.Right + border.Left + border.Right;
         }
 
         /// <summary>Outer (margin-inclusive) max-content width of a box, approximating CSS max-content sizing.</summary>
@@ -1347,7 +1449,11 @@ public static class DocumentLayout
             // governs. Otherwise a break opportunity stands
             // between every pair and the widest unit governs.
             var eligible = node.Children.Where(c => c.Value.Control != ControlKind.Hidden && (c.Value.Text is not null || !IsPositionedOutOfFlow(StyleOf(c)))).ToList();
-            if (whiteSpace != "nowrap") return eligible.Select(c => InlineMinWidth(c, fontSize, face, whiteSpace)).DefaultIfEmpty(0).Max();
+            // The element's own padding/border floor its min-content
+            // exactly as in InlineInfo (cluster D): an unbreakable
+            // padded inline box cannot shrink below content + extras.
+            double own = InlineOwnExtras(style, fontSize, face);
+            if (whiteSpace != "nowrap") return eligible.Select(c => InlineMinWidth(c, fontSize, face, whiteSpace)).DefaultIfEmpty(0).Max() + own;
             double longest = 0, segment = 0;
             bool any = false;
             foreach (var c in eligible)
@@ -1356,7 +1462,7 @@ public static class DocumentLayout
                 segment += InlineMinWidth(c, fontSize, face, whiteSpace);
                 any = true;
             }
-            return any ? Math.Max(longest, segment) : 0;
+            return (any ? Math.Max(longest, segment) : 0) + own;
         }
 
         /// <summary>Outer (margin-inclusive) min-content width: the widest unbreakable unit, recursively.</summary>

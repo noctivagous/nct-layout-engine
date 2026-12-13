@@ -633,6 +633,53 @@ public static class BoxGeneration
             return svgBox;
         }
 
+        // text-transform (CSS Text 3): the case mapping applies where
+        // text boxes materialise, so measurement, line breaking and
+        // paint all consume the transformed text while the DOM keeps
+        // the author's characters. The computed value is inherited
+        // (the cascade carries it), so the nearest ancestor element
+        // that carries one decides; the walk also covers styles maps
+        // built before the property joined the inherited set.
+        string? EffectiveTextTransform(BrowserDocument.Node? node)
+        {
+            for (var n = node; n is not null; n = n.Parent)
+            {
+                if (n.Kind != BrowserNodeKind.Element) continue;
+                if (styles.TryGetValue(n.Id, out var st) && st.Get("text-transform") is { } v) return v == "none" ? null : v;
+            }
+            return null;
+        }
+
+        static string ApplyTextTransform(string text, string? transform) => transform switch
+        {
+            "uppercase" => text.ToUpperInvariant(),
+            "lowercase" => text.ToLowerInvariant(),
+            "capitalize" => CapitalizeWords(text),
+            _ => text,
+        };
+
+        // capitalize: the first letter of each word is titlecased,
+        // the rest of the word is left as authored (CSS Text 3 lets
+        // the UA define word boundaries; letters/digits runs are the
+        // working definition here).
+        static string CapitalizeWords(string text)
+        {
+            var chars = text.ToCharArray();
+            bool wordStart = true;
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = chars[i];
+                if (char.IsLetter(c))
+                {
+                    if (wordStart) chars[i] = char.ToUpperInvariant(c);
+                    wordStart = false;
+                }
+                else if (char.IsDigit(c)) wordStart = false;
+                else wordStart = true;
+            }
+            return new string(chars);
+        }
+
         // A ::before/::after generated box: created when the pseudo's
         // computed style carries a content value other than none /
         // normal and its display is not none. The box (and its text)
@@ -655,6 +702,7 @@ public static class BoxGeneration
                 diagnostics.Add($"content on <{origin.Name}>::{pseudo} uses components that are not generated yet (counters, quotes, url images); its text parts were kept.");
                 scopedDiagnosticSources.Add(origin.Id);
             }
+            text = ApplyTextTransform(text, pStyle.Get("text-transform") ?? EffectiveTextTransform(origin));
             if (pDisplay == "contents")
             {
                 // A contents pseudo generates no box of its own:
@@ -684,7 +732,7 @@ public static class BoxGeneration
             if (source.Kind == BrowserNodeKind.Comment) return null;
             if (source.Kind == BrowserNodeKind.Text)
             {
-                var textBox = tree.Add(NewId(), new(source.Id, BoxKind.Inline, false, source.Text));
+                var textBox = tree.Add(NewId(), new(source.Id, BoxKind.Inline, false, ApplyTextTransform(source.Text, EffectiveTextTransform(source.Parent))));
                 all.Add(textBox); return textBox;
             }
             if (source.Kind != BrowserNodeKind.Element) return null;
