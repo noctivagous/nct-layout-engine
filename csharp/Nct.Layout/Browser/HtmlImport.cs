@@ -85,6 +85,121 @@ public static class HtmlImport
     }
 }
 
+/// <summary>One native session snapshot node, with plain types only so
+/// the managed streaming driver (which owns the native session) can
+/// cross the layer boundary without native pointers escaping.</summary>
+public readonly record struct SnapshotRecord(ulong Id,ulong Parent,int Kind,string Name,string Text,int Ns,IReadOnlyList<(string Name,string Value)> Attrs);
+/// <summary>Incremental mirror for streaming import (Stage 4 Step 3).
+/// Owns an importing-because-unfinished BrowserDocument and reconciles
+/// it from native session snapshots keyed by stable native node ids,
+/// so the same managed Node wrapper survives parser moves. Script
+/// execution, presentation, and invalidation live in the driver; this
+/// class only maintains the mirror and finishes it. Not thread-safe;
+/// the driver serializes all calls.</summary>
+public sealed class StreamingImport:IDisposable
+{
+    const string HtmlNamespace="http://www.w3.org/1999/xhtml";
+    const string SvgNamespace="http://www.w3.org/2000/svg";
+    const string MathMlNamespace="http://www.w3.org/1998/Math/MathML";
+    public BrowserDocument Document{get;}
+    readonly Dictionary<ulong,BrowserDocument.Node> map=[];
+    readonly Dictionary<ulong,ulong> parents=[];
+    bool doctypeSeen;bool finished;bool disposed;
+    public StreamingImport(){Document=new BrowserDocument(initialImport:true);}
+    public void SetCompatMode(int mode){ObjectDisposedException.ThrowIf(disposed,this);if(finished)throw new InvalidOperationException("Import already finished.");Document.CompatMode=mode switch{1=>HtmlCompatMode.Quirks,2=>HtmlCompatMode.LimitedQuirks,_=>HtmlCompatMode.NoQuirks};}
+    public void Sync(IEnumerable<SnapshotRecord> records)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);if(finished)throw new InvalidOperationException("Import already finished.");
+        var byId=new Dictionary<ulong,SnapshotRecord>();var kids=new Dictionary<ulong,List<ulong>>();
+        foreach(var r in records){byId[r.Id]=r;if(!kids.TryGetValue(r.Parent,out var list))kids[r.Parent]=list=[];list.Add(r.Id);}
+        BrowserDocument.Node Materialize(SnapshotRecord r)
+        {
+            if(map.TryGetValue(r.Id,out var existing))return existing;
+            BrowserDocument.Node created=r.Kind switch{
+                1=>Document.CreateElement(r.Ns==1?r.Name.ToLowerInvariant():r.Name,r.Ns switch{1=>HtmlNamespace,2=>SvgNamespace,3=>MathMlNamespace,_=>null}),
+                2=>Document.CreateElement(r.Ns==1?r.Name.ToLowerInvariant():r.Name,r.Ns switch{1=>HtmlNamespace,2=>SvgNamespace,3=>MathMlNamespace,_=>null}),
+                3=>Document.CreateText(r.Text),
+                4=>Document.CreateComment(r.Text),
+                _=>throw new InvalidOperationException($"Unsupported snapshot node kind {r.Kind}.")};
+            map[r.Id]=created;
+            return created;
+        }
+        // Materialize every node first so order enforcement below only moves.
+        foreach(var r in records){if(r.Kind is 1 or 2 or 3 or 4)Materialize(r);}
+        // Template content fragments host their template's children.
+        var contentOf=new Dictionary<ulong,ulong>();
+        foreach(var r in records)if(r.Kind==2&&kids.TryGetValue(r.Id,out var direct))foreach(var c in direct)if(byId[c].Kind==11)contentOf[r.Id]=c;
+        BrowserDocument.Node ParentFor(ulong snapshotParent)
+        {
+            if(!byId.TryGetValue(snapshotParent,out var p))throw new InvalidOperationException("Snapshot parent is missing.");
+            if(p.Kind==0)return Document.DocumentNode;
+            if(p.Kind==11){var hostId=contentOf.First(kv=>kv.Value==snapshotParent).Key;return Document.TemplateContentOf(map[hostId])??throw new InvalidOperationException("Template element has no contents fragment.");}
+            return map[snapshotParent];
+        }
+        List<ulong> ExpectedChildren(ulong snapshotParent)
+        {
+            if(!kids.TryGetValue(snapshotParent,out var list))return [];
+            if(byId[snapshotParent].Kind==2&&contentOf.TryGetValue(snapshotParent,out var content)&&kids.TryGetValue(content,out var contentKids))return [.. contentKids];
+            return [.. list.Where(id=>byId[id].Kind is not (5 or 11))];
+        }
+        foreach(var r in records)
+        {
+            if(r.Kind is 5){doctypeSeen=true;continue;}
+            if(r.Kind is 0 or 11)continue;
+            var node=map[r.Id];
+            var parent=ParentFor(r.Parent);
+            if(r.Kind is 1 or 2)
+            {
+                var want=r.Attrs.ToDictionary(a=>a.Name,a=>a.Value,StringComparer.Ordinal);
+                foreach(var existing in node.Attributes.Select(a=>a.Key).ToList())if(!want.ContainsKey(existing))Document.RemoveAttribute(node,existing);
+                foreach(var (name,value) in r.Attrs)Document.SetAttribute(node,name,value);
+            }
+            else if(r.Kind is 3 or 4){if(node.Text!=r.Text)Document.SetText(node,r.Text);}
+            if(r.Kind==2)continue; // template element itself is ordered below; its children live in content.
+            var expected=ExpectedChildren(r.Parent);
+            int at=expected.IndexOf(r.Id);
+            var current=parent.Children.ToList();
+            int have=current.FindIndex(n=>n.Id==node.Id);
+            if(have!=at)Document.Insert(parent,node,at);
+            parents[r.Id]=r.Parent;
+        }
+        // Order template elements among their siblings.
+        foreach(var r in records)
+        {
+            if(r.Kind!=2)continue;
+            var node=map[r.Id];var parent=ParentFor(r.Parent);
+            parents[r.Id]=r.Parent;
+            var expected=ExpectedChildren(r.Parent);
+            int at=expected.IndexOf(r.Id);
+            var current=parent.Children.ToList();
+            int have=current.FindIndex(n=>n.Id==node.Id);
+            if(have!=at)Document.Insert(parent,node,at);
+        }
+        // Detach orphans top-down: only orphans whose recorded parent is
+        // not itself orphaned are removed; nested orphans leave with them.
+        var seen=new HashSet<ulong>(byId.Keys);
+        var orphans=map.Keys.Where(id=>!seen.Contains(id)).ToList();
+        var orphanSet=new HashSet<ulong>(orphans);
+        foreach(var id in orphans)
+        {
+            if(!parents.TryGetValue(id,out var p)||orphanSet.Contains(p))continue;
+            if(!map.TryGetValue(p,out var parentNode))continue;
+            try{Document.Remove(parentNode,map[id]);}catch(InvalidOperationException){}
+            map.Remove(id);parents.Remove(id);
+        }
+        foreach(var id in orphans){map.Remove(id);parents.Remove(id);}
+    }
+    /// <summary>Ends the import: the document leaves its importing state
+    /// and the doctype diagnostic (when a doctype was seen) matches the
+    /// one-shot import wording.</summary>
+    public List<string> Finish()
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);if(finished)throw new InvalidOperationException("Import already finished.");
+        finished=true;Document.FinishInitialImport();
+        return doctypeSeen?["Document type node was omitted; the document compatibility mode is recorded on the document."]:[];
+    }
+    public void Dispose(){disposed=true;map.Clear();parents.Clear();}
+}
 /// <summary>Publishes a newly imported document only after the entire import succeeds.</summary>
 public sealed class BrowserDocumentSlot
 {
