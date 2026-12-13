@@ -2316,6 +2316,21 @@ public static class Cascade
                 && !(winners.TryGetValue("box-sizing", out var boxSizingWinner)
                     && boxSizingWinner.Tier is not (0 or 5)))
                 values["box-sizing"] = "border-box";
+            // light-dark() resolves at computed-value time against the
+            // element's used color scheme (CSS Color 5): a lone "dark"
+            // token in the computed color-scheme selects the dark
+            // argument, a lone "light" the light one; "light dark" and
+            // "normal" leave the UA default scheme (light). The
+            // property tail marks color-scheme inherited, which
+            // carries a subtree root's forced scheme to its
+            // descendants -- the used-scheme propagation MDN's dark
+            // hero relies on. Before this pass the only resolution was
+            // CssColor.Parse's context-free light fallback, so every
+            // forced-dark subtree rendered light (render-fixes batch
+            // 2, cluster I1). Custom properties are skipped: their
+            // light-dark() resolves when substituted into a real
+            // property, which this same pass then sees.
+            ResolveLightDark(values);
             bool marginTopFromUa = MarginFromUserAgent("margin-top", "margin-block-start");
             bool marginBottomFromUa = MarginFromUserAgent("margin-bottom", "margin-block-end");
             // The quirks-mode form margin (section 270): in a
@@ -2358,6 +2373,37 @@ public static class Cascade
     /// Fallbacks may nest further var() references. Returns null when a
     /// reference has no value and no fallback, or the syntax is malformed —
     /// the CSS "invalid at computed-value time" outcome.</summary>
+    /// <summary>Rewrites light-dark() occurrences in every resolved
+    /// value of one element's style when its used scheme is dark.
+    /// Under a light (or default) scheme the raw light-dark() string
+    /// IS the established computed form -- CssColor.Parse resolves
+    /// it to the light arm at parse time -- so only the dark case
+    /// needs the eager rewrite; rewriting the light case too would
+    /// change computed values the cascade's consumers and pins
+    /// already rely on.</summary>
+    private static void ResolveLightDark(Dictionary<string, string> values)
+    {
+        bool dark = false;
+        if (values.TryGetValue("color-scheme", out var schemeRaw))
+        {
+            bool hasLight = false, hasDark = false;
+            foreach (var token in schemeRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (token.Equals("light", StringComparison.OrdinalIgnoreCase)) hasLight = true;
+                else if (token.Equals("dark", StringComparison.OrdinalIgnoreCase)) hasDark = true;
+            }
+            dark = hasDark && !hasLight;
+        }
+        if (!dark) return;
+        foreach (var property in values.Keys.ToArray())
+        {
+            if (property.StartsWith("--", StringComparison.Ordinal)) continue;
+            var value = values[property];
+            if (value.Contains("light-dark(", StringComparison.OrdinalIgnoreCase))
+                values[property] = CssColor.ResolveLightDark(value, dark);
+        }
+    }
+
     private static string? SubstituteVars(string value, Func<string, string?> lookup)
     {
         static bool IdentChar(char c) => char.IsLetterOrDigit(c) || c is '-' or '_' || c >= 0x80;

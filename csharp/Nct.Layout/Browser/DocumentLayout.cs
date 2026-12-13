@@ -226,7 +226,9 @@ public static class DocumentLayout
     /// Comparing keys lexicographically reproduces the recursive
     /// stacking-context walk for elements that create contexts by
     /// position + z-index; the sort is stable, so equal keys keep
-    /// emission (tree) order. Named remainder: a positioned
+    /// emission (tree) order. A static flex or grid item with an
+    /// integer z-index steps by that z-index (z-index applies to
+    /// flex/grid items regardless of position). Named remainder: a positioned
     /// descendant of a z-index:auto positioned ancestor competes at
     /// that ancestor's layer here, where CSS lets it escape to the
     /// ancestor's own context; and contexts created by opacity,
@@ -268,11 +270,18 @@ public static class DocumentLayout
             {
                 var chain = new List<TreeDocument<BoxData>.Node>();
                 for (var n = node; n is not null; n = n.Parent) chain.Add(n);
+                ComputedStyle? parentElementStyle = null;
                 for (int i = chain.Count - 1; i >= 0; i--)
                 {
-                    var step = StackStep(styles, chain[i]);
+                    var step = StackStep(styles, chain[i], parentElementStyle);
                     if (step.Layer != 1) anyStacked = true;
                     steps.Add(step);
+                    // The next (deeper) box's parent element is the
+                    // nearest ancestor box that carries a source id;
+                    // anonymous boxes pass their element through.
+                    if (chain[i].Value.SourceNodeId is { } ancestorId
+                        && styles.TryGetValue(ancestorId, out var ancestorStyle))
+                        parentElementStyle = ancestorStyle;
                 }
             }
             // An unresolved fragment keeps a root-level in-flow key:
@@ -300,14 +309,29 @@ public static class DocumentLayout
         return map;
     }
 
-    private static (int Layer, int Z) StackStep(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node box)
+    private static (int Layer, int Z) StackStep(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node box, ComputedStyle? parentStyle)
     {
         if (box.Value.SourceNodeId is not { } id || !styles.TryGetValue(id, out var style)) return (1, 0);
         var position = style.Get("position") ?? "static";
-        if (position is "static") return (1, 0);
         var raw = style.Get("z-index");
-        if (raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var z))
-            return z < 0 ? (0, z) : z > 0 ? (3, z) : (2, 0);
+        int? z = raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+        if (position is "static")
+        {
+            // z-index also applies to flex and grid items whose
+            // position is static (Flexbox section 9.7, Grid section
+            // 10.2): such an item paints in the z-index layers as if
+            // positioned. NASA's hero overlay is exactly this: an
+            // unpositioned z-index:400 flex item inside an absolute
+            // z-auto foreground wrapper must paint above the
+            // slide's absolute background image (render-fixes
+            // batch 2, cluster K2).
+            var parentDisplay = parentStyle?.Get("display");
+            if (z is { } itemZ && parentDisplay is "flex" or "inline-flex" or "grid" or "inline-grid")
+                return itemZ < 0 ? (0, itemZ) : itemZ > 0 ? (3, itemZ) : (2, 0);
+            return (1, 0);
+        }
+        if (z is { } zz)
+            return zz < 0 ? (0, zz) : zz > 0 ? (3, zz) : (2, 0);
         return (2, 0);
     }
 
@@ -2391,7 +2415,7 @@ public static class DocumentLayout
             return new(x, y, Math.Max(a.X + a.Width, b.X + b.Width) - x, Math.Max(a.Y + a.Height, b.Y + b.Height) - y);
         }
 
-        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
+        internal BoxLayout LayoutBox(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null, string? inheritedColor = null)
         {
             if (PrefixUnsafeBoxes is not null && PrefixUnsafeBoxes.TryGetValue(box.Id, out var reason))
                 throw new PrefixBailException(box.Id, cbY, reason);
@@ -2401,15 +2425,15 @@ public static class DocumentLayout
             if (box.Value.Kind == BoxKind.InlineBlock) PrefixStopAfterY = null;
             try
             {
-                if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp);
+                if (Profile is null) return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp, inheritedColor);
                 Profile.EnterBox(box);
-                try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp); }
+                try { return LayoutBoxCore(box, cbX, cbY, cbWidth, parentFontSize, scope, ambientFloats, forcedWidth, forcedHeight, inheritedLineHeight, inheritedTextAlign, inheritedFace, inheritedWhiteSpace, inheritedWordBreak, inheritedLineBreak, suppressCollapse, cbHeight, inheritedLineClamp, inheritedColor); }
                 finally { Profile.ExitBox(); }
             }
             finally { PrefixStopAfterY = savedPrefixStop; }
         }
 
-        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null)
+        private BoxLayout LayoutBoxCore(TreeDocument<BoxData>.Node box, double cbX, double cbY, double cbWidth, double parentFontSize, PositionedScope scope, FloatFormatting? ambientFloats, double? forcedWidth = null, double? forcedHeight = null, string? inheritedLineHeight = null, string? inheritedTextAlign = null, FontFace? inheritedFace = null, string? inheritedWhiteSpace = null, string? inheritedWordBreak = null, string? inheritedLineBreak = null, bool suppressCollapse = false, double? cbHeight = null, int? inheritedLineClamp = null, string? inheritedColor = null)
         {
             var style = StyleOf(box);
             var fontSize = FontSize(style, parentFontSize);
@@ -2423,6 +2447,14 @@ public static class DocumentLayout
             var effectiveWhiteSpace = style?.Get("white-space") ?? inheritedWhiteSpace;
             var effectiveWordBreak = style?.Get("word-break") ?? inheritedWordBreak;
             var effectiveLineBreak = style?.Get("line-break") ?? inheritedLineBreak;
+            // Color threads the same way: the run seed below reads
+            // this box's color, and an anonymous box (a button's
+            // wrapped content, say) has no style of its own -- with a
+            // positioned ::before sibling the wrapped text run's seed
+            // came out null and its fragments painted with the
+            // fallback black instead of the button's white
+            // (render-fixes batch 2, cluster H1).
+            var effectiveColor = style?.Get("color") ?? inheritedColor;
             // The legacy line clamp (section 203): this box's own
             // -webkit-box combination wins; an anonymous box (no style
             // of its own) passes the clamp of the element whose content
@@ -2833,12 +2865,12 @@ public static class DocumentLayout
                 var legendCtx = Ctx(legendFont, FaceOf(legendStyle, effectiveFace), contentWidth, viewportWidth, viewportHeight);
                 var legendMargin = Edges(legendStyle, "margin", legendCtx);
                 double legendBorderWidth = Math.Clamp(MaxContentOuter(legendBox, fontSize) - legendMargin.Left - legendMargin.Right, 0, contentWidth);
-                var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak, cbHeight: definiteContentHeight);
+                var legendLaid = LayoutBox(legendBox, contentX, borderY - legendMargin.Top, contentWidth, fontSize, childScope, null, forcedWidth: legendBorderWidth, inheritedLineHeight: effectiveLineHeight, inheritedTextAlign: effectiveTextAlign, inheritedFace: effectiveFace, inheritedWhiteSpace: effectiveWhiteSpace, inheritedWordBreak: effectiveWordBreak, inheritedLineBreak: effectiveLineBreak, cbHeight: definiteContentHeight, inheritedColor: effectiveColor);
                 double legendHeight = legendLaid.BorderBox.Height;
                 var (restHeight, restFragments, restLines, restLast, restFirst, _) = LayoutBlockChildren(box, contentX, borderY + legendHeight + padding.Top, contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     false,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize),
-                    skipChild: legendBox, childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
+                    skipChild: legendBox, childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp, color: effectiveColor);
                 naturalHeight = restHeight + legendHeight - border.Top;
                 childFragments = [.. legendLaid.Fragments, .. restFragments];
                 childLines = [.. legendLaid.Lines, .. restLines];
@@ -2861,7 +2893,7 @@ public static class DocumentLayout
                     : null;
                 (naturalHeight, childFragments, childLines, childBaseline, childFirstBaseline, childRawBoxes) = LayoutBlockChildren(box, contentX, contentY, multicol?.ColumnWidth ?? contentWidth, fontSize, childScope, ambientFloats, effectiveLineHeight, effectiveTextAlign, effectiveFace, effectiveWhiteSpace, effectiveWordBreak, effectiveLineBreak,
                     !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, true, fontSize),
-                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp);
+                    !suppressCollapse && box.Id != RootBoxId && CollapsesThrough(box, style, false, fontSize), childCbHeight: definiteContentHeight, lineClamp: effectiveLineClamp, color: effectiveColor);
                 blockFlowChildren = true;
                 if (multicol is not null && naturalHeight > 0
                     && !(multicol.Fill == "auto" && definiteContentHeight is null))
@@ -3732,7 +3764,7 @@ public static class DocumentLayout
             };
         }
 
-        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline, List<(int Index, Rect Bounds)> RawLineBoxes) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null, int? lineClamp = null)
+        private (double Height, List<Fragment> Fragments, List<LayoutLine> Lines, double? LastBaseline, double? FirstBaseline, List<(int Index, Rect Bounds)> RawLineBoxes) LayoutBlockChildren(TreeDocument<BoxData>.Node box, double contentX, double contentY, double contentWidth, double fontSize, PositionedScope scope, FloatFormatting? ambientFloats, string? lineHeight = null, string? textAlign = null, FontFace? face = null, string? whiteSpace = null, string? wordBreak = null, string? lineBreak = null, bool collapseTop = false, bool collapseBottom = false, TreeDocument<BoxData>.Node? skipChild = null, double? childCbHeight = null, int? lineClamp = null, string? color = null)
         {
             // A box that establishes a block formatting context
             // scopes its floats to itself: they neither narrow nor
@@ -3852,7 +3884,7 @@ public static class DocumentLayout
                     lastRunEndX = null;
                     prevRunBroke = false;
                     var side = childStyle.Get("float") == "left" ? FloatSide.Left : FloatSide.Right;
-                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
+                    var laid = LayoutBox(child, contentX, cursor, contentWidth, fontSize, scope, null, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color);
                     // A float's margin box can go negative when the
                     // margins outweigh the border box (weather.gov's
                     // .header-noaa: float:left, width 60px,
@@ -3933,7 +3965,7 @@ public static class DocumentLayout
                         int scopeMark = scope.Items.Count;
                         double childTop = finalY;
                         var cbRect = new Rect(contentX, contentY, contentWidth, 1_000_000);
-                        var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
+                        var probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color);
                         laid = probe;
                         if (Length(childStyle, "width", childContext) is not null || childStyle?.Get("width") is "fit-content" or "min-content" or "max-content")
                         {
@@ -3941,12 +3973,12 @@ public static class DocumentLayout
                             for (int pass = 0; pass < 6; pass++)
                             {
                                 var interval = floats.AvailableIn(childTop, Math.Max(probe.BorderBox.Height, 1), cbRect);
-                                if (marginBoxWidth <= interval.Width + 0.01) { RollbackScope(scope, scopeMark); laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp); break; }
+                                if (marginBoxWidth <= interval.Width + 0.01) { RollbackScope(scope, scopeMark); laid = LayoutBox(child, interval.Left, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color); break; }
                                 var bottoms = floats.Floats.Where(f => f.Bounds.Height > 0 && f.Bounds.Y < childTop + Math.Max(probe.BorderBox.Height, 1) && f.Bounds.Y + f.Bounds.Height > childTop).Select(f => f.Bounds.Y + f.Bounds.Height).ToArray();
                                 if (bottoms.Length == 0) break;
                                 childTop = bottoms.Min();
                                 RollbackScope(scope, scopeMark);
-                                probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
+                                probe = LayoutBox(child, contentX, childTop - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color);
                                 laid = probe;
                             }
                         }
@@ -3958,7 +3990,7 @@ public static class DocumentLayout
                                 var interval = floats.AvailableIn(childTop, Math.Max(guessHeight, 1), cbRect);
                                 if (interval.Left <= contentX + 0.01 && interval.Right >= contentX + contentWidth - 0.01) break;
                                 RollbackScope(scope, scopeMark);
-                                var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
+                                var attempt = LayoutBox(child, interval.Left, childTop - childMargin.Top, interval.Width, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color);
                                 laid = attempt;
                                 if (Math.Abs(attempt.BorderBox.Height - guessHeight) < 0.01) break;
                                 guessHeight = attempt.BorderBox.Height;
@@ -3968,7 +4000,7 @@ public static class DocumentLayout
                     }
                     else
                     {
-                        laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp);
+                        laid = LayoutBox(child, contentX, finalY - childMargin.Top, contentWidth, fontSize, scope, floats, inheritedLineHeight: lineHeight, inheritedTextAlign: textAlign, inheritedFace: face, inheritedWhiteSpace: whiteSpace, inheritedWordBreak: wordBreak, inheritedLineBreak: lineBreak, cbHeight: childCbHeight, inheritedLineClamp: lineClamp, inheritedColor: color);
                     }
                     // A block-level child centres under a container
                     // whose text-align is the <center> element's
@@ -4110,7 +4142,7 @@ public static class DocumentLayout
                 topChainSpent = true;
                 chainHead = false;
                 bool passIndentSpec = indentPending || prevRunBroke;
-                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, StyleOf(box)?.Get("color"), lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, indentSpec: passIndentSpec ? indentSpec : TextIndentSpec.None, firstLineExtra: indentPending ? markerFirstLineExtra : 0, lineIndexBase: blockLineBase);
+                var (runFragments, runHeight, runLines, rawLines) = LayoutRun(run, contentWidth, fontSize, floats, contentX, runY, scope, color, lineHeight, textAlign, face, DirectionOf(box, StyleOf(box)), whiteSpace, wordBreak, lineBreak, cbHeight: childCbHeight, lineClamp: lineClamp, indentSpec: passIndentSpec ? indentSpec : TextIndentSpec.None, firstLineExtra: indentPending ? markerFirstLineExtra : 0, lineIndexBase: blockLineBase);
                 foreach (var raw in rawLines) rawLineBoxes.Add((raw.Index, raw.Bounds));
                 bool runTrailingBreak = false;
                 fragments.AddRange(runFragments);
@@ -4687,16 +4719,42 @@ public static class DocumentLayout
         /// its start and end line values (the grid-row-start /
         /// grid-row-end or grid-column-start / grid-column-end
         /// longhands the cascade expanded the shorthands into):
-        /// a line number (1-based), a 'span N', or a named area's
-        /// lines. Returns the 0-based start line (null when the
-        /// axis is automatic) and the span.</summary>
-        private (int? Start, int Span) GridAxis(ComputedStyle? itemStyle, string axis, (int Rows, int Columns, Dictionary<string, (int Row, int Col, int RowSpan, int ColSpan)> Map)? areas)
+        /// a line number (1-based; negative counts back from the
+        /// explicit grid's end line), a 'span N', a named area's
+        /// lines (including the implicit foo-start / foo-end line
+        /// names an area generates), or a named template line --
+        /// bare (the first line carrying the name; on the end side,
+        /// the first such line after the start), or with an ordinal
+        /// ('content-start 2' / '2 content-start': the Nth line
+        /// carrying the name). Returns the 0-based start line (null
+        /// when the axis is automatic) and the span. A 'span' with a
+        /// name still reads as span 1: spanning TO a named line is
+        /// not modelled.</summary>
+        private (int? Start, int Span) GridAxis(ComputedStyle? itemStyle, string axis, (int Rows, int Columns, Dictionary<string, (int Row, int Col, int RowSpan, int ColSpan)> Map)? areas, IReadOnlyList<IReadOnlyList<string>>? lineNames = null, int trackCount = 0)
         {
             string? startRaw = itemStyle?.Get($"grid-{axis}-start");
             string? endRaw = itemStyle?.Get($"grid-{axis}-end");
             int? start = null, end = null;
             int span = 1;
             bool startSpan = false;
+            // The line index (0-based) of the ordinal-th line
+            // carrying the name (ordinal 1-based; a negative ordinal
+            // counts back from the last carrier), or null.
+            int? NamedLine(string name, int ordinal, int after = -1)
+            {
+                if (lineNames is null) return null;
+                if (ordinal < 0)
+                {
+                    int seen = 0;
+                    for (int i = lineNames.Count - 1; i > after; i--)
+                        if (lineNames[i].Contains(name) && ++seen == -ordinal) return i;
+                    return null;
+                }
+                int count = 0;
+                for (int i = after + 1; i < lineNames.Count; i++)
+                    if (lineNames[i].Contains(name) && ++count == ordinal) return i;
+                return null;
+            }
             void Parse(string? raw, bool isStart)
             {
                 if (raw is null) return;
@@ -4710,13 +4768,49 @@ public static class DocumentLayout
                 if (int.TryParse(value, out int line))
                 {
                     if (line > 0) { if (isStart) start = line - 1; else end = line - 1; }
+                    else if (line < 0 && trackCount > 0)
+                    {
+                        int resolved = trackCount + 1 + line;
+                        if (resolved >= 0) { if (isStart) start = resolved; else end = resolved; }
+                    }
                     return;
                 }
-                // A named area contributes its lines on this axis.
-                if (areas is { } a && a.Map.TryGetValue(value, out var rect))
+                // A named area contributes its lines on this axis;
+                // the implicit <area>-start / <area>-end line names
+                // resolve through the same rect.
+                string areaName = value;
+                bool areaEnd = false, areaSuffix = false;
+                if (areas is { } a0)
                 {
-                    if (axis == "row") { if (isStart) start = rect.Row; else end = rect.Row + rect.RowSpan; }
-                    else { if (isStart) start = rect.Col; else end = rect.Col + rect.ColSpan; }
+                    if (!a0.Map.ContainsKey(areaName) && value.EndsWith("-start", StringComparison.Ordinal)) { areaName = value[..^6]; areaSuffix = true; }
+                    else if (!a0.Map.ContainsKey(areaName) && value.EndsWith("-end", StringComparison.Ordinal)) { areaName = value[..^4]; areaEnd = true; areaSuffix = true; }
+                    if (a0.Map.TryGetValue(areaName, out var rect))
+                    {
+                        int rectStart = axis == "row" ? rect.Row : rect.Col;
+                        int rectEnd = axis == "row" ? rect.Row + rect.RowSpan : rect.Col + rect.ColSpan;
+                        // An explicit -start/-end suffix names that
+                        // line on either side; a bare area name
+                        // contributes its start line to the start
+                        // side and its end line to the end side.
+                        int areaLine = areaSuffix ? (areaEnd ? rectEnd : rectStart) : (isStart ? rectStart : rectEnd);
+                        if (isStart) start = areaLine; else end = areaLine;
+                        return;
+                    }
+                }
+                // A named template line, bare or with an ordinal on
+                // either side of the name. On the end side a bare
+                // name reads as the first carrier after the start
+                // line, so 'content-start / content-end' and a
+                // repeated same-name pair span the named track.
+                var tokens = value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                string? name = null;
+                int ordinal = 1;
+                if (tokens.Length == 1) name = tokens[0];
+                else if (tokens.Length == 2 && int.TryParse(tokens[0], out int o1)) { name = tokens[1]; ordinal = o1; }
+                else if (tokens.Length == 2 && int.TryParse(tokens[1], out int o2)) { name = tokens[0]; ordinal = o2; }
+                if (name is not null && NamedLine(name, ordinal, isStart ? -1 : start ?? -1) is { } named)
+                {
+                    if (isStart) start = named; else end = named;
                 }
             }
             Parse(startRaw, true);
@@ -4754,15 +4848,16 @@ public static class DocumentLayout
             // ---- placement ----
             var areas = ParseGridAreas(style?.Get("grid-template-areas"));
             IReadOnlyList<GridTrack>? colTemplate = null, rowTemplate = null;
+            IReadOnlyList<IReadOnlyList<string>>? colLineNames = null, rowLineNames = null;
             bool colTemplateFailed = false;
             if (style?.Get("grid-template-columns") is { } colRaw && colRaw != "none")
             {
-                try { colTemplate = GridFormatting.ParseTemplate(colRaw, widthContext); }
+                try { (colTemplate, colLineNames) = GridFormatting.ParseTemplateLines(colRaw, widthContext); }
                 catch (FormatException) { note($"grid-template-columns '{colRaw}' is not supported in this slice; a single column is used."); colTemplateFailed = true; }
             }
             if (style?.Get("grid-template-rows") is { } rowRaw && rowRaw != "none")
             {
-                try { rowTemplate = GridFormatting.ParseTemplate(rowRaw, widthContext); }
+                try { (rowTemplate, rowLineNames) = GridFormatting.ParseTemplateLines(rowRaw, widthContext); }
                 catch (FormatException) { note($"grid-template-rows '{rowRaw}' is not supported; rows size to content."); }
             }
             if (colTemplateFailed || (colTemplate is null && areas is null))
@@ -4797,8 +4892,8 @@ public static class DocumentLayout
             for (int index = 0; index < entries.Count; index++)
             {
                 var itemStyle = entries[index].Node is { } n ? StyleOf(n) : null;
-                var (rowStart, rowSpan) = GridAxis(itemStyle, "row", areas);
-                var (colStart, colSpan) = GridAxis(itemStyle, "column", areas);
+                var (rowStart, rowSpan) = GridAxis(itemStyle, "row", areas, rowLineNames, rowTemplate?.Count ?? areas?.Rows ?? 0);
+                var (colStart, colSpan) = GridAxis(itemStyle, "column", areas, colLineNames, colTemplate?.Count ?? areas?.Columns ?? 0);
                 axes[index] = (rowStart, rowSpan, colStart, colSpan);
             }
             // Fully placed items first, then one-axis items, then
@@ -4963,6 +5058,25 @@ public static class DocumentLayout
                     laidItem = relaidItem;
                 }
                 double itemDx = cellX + m.Left - laidItem.BorderBox.X + laidItem.OffsetX;
+                // justify-self on the inline axis (the container's
+                // justify-items is the default): a non-stretch item
+                // keeps its own width inside the area and aligns
+                // within it. Start and stretch leave it at the
+                // area's inline-start edge -- a width:auto block
+                // item already fills the area, so its shift
+                // computes to zero. (Render-fixes batch 2, cluster
+                // J4: Mozilla's flag button sits justify-self:end
+                // in a full-width named row.)
+                var justifySelf = itemStyle?.Get("justify-self");
+                if (justifySelf is null || justifySelf.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+                    justifySelf = style?.Get("justify-items");
+                double justifyShift = justifySelf?.Trim().ToLowerInvariant() switch
+                {
+                    "end" or "self-end" or "right" => Math.Max(0, cellW - m.Left - m.Right - laidItem.BorderBox.Width),
+                    "center" => Math.Max(0, (cellW - m.Left - m.Right - laidItem.BorderBox.Width) / 2),
+                    _ => 0,
+                };
+                itemDx += justifyShift;
                 double itemDy = cellY + m.Top - laidItem.BorderBox.Y + laidItem.OffsetY;
                 fragments.AddRange(Translate(laidItem.Fragments, itemDx, itemDy));
                 TranslateScopeRange(scope, natural[index].ScopeStart + scopeShiftBefore, natural[index].ScopeCount + (scopeShift - scopeShiftBefore), itemDx, itemDy);

@@ -937,7 +937,81 @@ rfDocE.SetAttribute(rfLiE, "class", "dot");
 var rfSheetE = CssStylesheetParser.Parse(".dot::after { content: \"\"; background-color: var(--background-color-progressive, #36c) }");
 var (_, rfPseudoE) = Cascade.ComputeWithPseudos(rfDocE, [rfSheetE], new CssMediaContext(1280, 800));
 Check(rfPseudoE[rfLiE.Id + "::after"].Get("background-color") == "#36c", "RF-E: var() fallback resolves inside ::after");
-Console.WriteLine("Render-fixes tranche (RF) checks passed");
+
+// ---- Render-fixes batch 2, 2026-12-13 (engine arms; the paint-level
+// arms live in browser Checks section 311). ----
+
+// RF2-H1 (GOV.UK button): the text-run color seed must survive the
+// anonymous/inline path under an inline-block element -- the button's
+// own color reaches its text fragments even with a ::before sibling.
+var rf2DocH1 = new BrowserDocument();
+var rf2BodyH1 = rf2DocH1.CreateElement("body"); rf2DocH1.Insert(rf2DocH1.DocumentNode, rf2BodyH1);
+var rf2BtnH1 = rf2DocH1.CreateElement("button"); rf2DocH1.Insert(rf2BodyH1, rf2BtnH1);
+rf2DocH1.SetAttribute(rf2BtnH1, "class", "govuk-button");
+rf2DocH1.Insert(rf2BtnH1, rf2DocH1.CreateText("Continue"));
+var rf2SheetH1 = CssStylesheetParser.Parse(".govuk-button{display:inline-block;position:relative;color:#fff} .govuk-button::before{content:\"\";display:block;position:absolute;left:0;top:0;width:10px;height:10px}");
+var (rf2ElH1, rf2PseudoH1) = Cascade.ComputeWithPseudos(rf2DocH1, [CssStylesheet.CreateUserAgent(), rf2SheetH1], CssMediaContext.Default);
+var rf2MergedH1 = new Dictionary<string, ComputedStyle>(rf2ElH1);
+foreach (var (k, v) in rf2PseudoH1) rf2MergedH1[k] = v;
+var rf2LayoutH1 = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocH1, rf2ElH1, null, null, rf2PseudoH1), rf2MergedH1, 800, new FixedMeasurer());
+Check(rf2LayoutH1.Fragments.FirstOrDefault(f => f.Text == "Continue")?.Color == "#fff", "RF2-H1: inline-block button's text fragment carries the button's color through the anonymous path");
+
+// RF2-I1 (MDN light-dark()): resolved per element against its
+// computed color-scheme; the scheme inherits to descendants.
+var rf2DocI1 = new BrowserDocument();
+var rf2HeroI1 = rf2DocI1.CreateElement("div"); rf2DocI1.Insert(rf2DocI1.DocumentNode, rf2HeroI1);
+rf2DocI1.SetAttribute(rf2HeroI1, "style", "color-scheme: dark; background-color: light-dark(#eeeeee, #111111); color: light-dark(#222222, #ffffff)");
+var rf2KidI1 = rf2DocI1.CreateElement("div"); rf2DocI1.Insert(rf2HeroI1, rf2KidI1);
+rf2DocI1.SetAttribute(rf2KidI1, "style", "background-color: light-dark(#eeeeee, #333333)");
+var rf2PlainI1 = rf2DocI1.CreateElement("div"); rf2DocI1.Insert(rf2DocI1.DocumentNode, rf2PlainI1);
+rf2DocI1.SetAttribute(rf2PlainI1, "style", "background-color: light-dark(#eeeeee, #111111)");
+var rf2StylesI1 = Cascade.Compute(rf2DocI1, [CssStylesheet.CreateUserAgent()]);
+Check(rf2StylesI1[rf2HeroI1.Id].Get("background-color") == "#111111", "RF2-I1: color-scheme:dark picks the dark arm of light-dark()");
+Check(rf2StylesI1[rf2HeroI1.Id].Get("color") == "#ffffff", "RF2-I1: light-dark() resolves in the color property too");
+Check(rf2StylesI1[rf2KidI1.Id].Get("background-color") == "#333333", "RF2-I1: a child inherits the subtree's color-scheme for its own light-dark()");
+Check(rf2StylesI1[rf2PlainI1.Id].Get("background-color") == "light-dark(#eeeeee, #111111)", "RF2-I1: no scheme keeps the raw light-dark() computed form (the light arm is the parse-time default)");
+
+// RF2-GRID (MDN named lines + J4): named template lines resolve as
+// placement values on both axes, negative line numbers count from
+// the explicit grid's end, and justify-self positions the item in
+// its area.
+var rf2DocG = new BrowserDocument();
+var rf2GridG = rf2DocG.CreateElement("div"); rf2DocG.Insert(rf2DocG.DocumentNode, rf2GridG);
+rf2DocG.SetAttribute(rf2GridG, "style", "display:grid;width:500px;grid-template-columns:[full-start] 100px [content-start] 300px [content-end] 100px [full-end];grid-template-rows:[button-row] 50px [other-row] 50px;margin:0");
+var rf2ItemG = rf2DocG.CreateElement("div"); rf2DocG.Insert(rf2GridG, rf2ItemG);
+rf2DocG.SetAttribute(rf2ItemG, "style", "grid-column: content-start / content-end; grid-row: button-row; height:20px");
+var rf2Item2G = rf2DocG.CreateElement("div"); rf2DocG.Insert(rf2GridG, rf2Item2G);
+rf2DocG.SetAttribute(rf2Item2G, "style", "grid-column: 1 / -1; grid-row: other-row; width:100px; height:20px; justify-self:end");
+var rf2StylesG = Cascade.Compute(rf2DocG, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutG = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocG, rf2StylesG), rf2StylesG, 800, new FixedMeasurer());
+var rf2FragG = rf2LayoutG.Fragments.First(f => f.SourceNodeId == rf2ItemG.Id && f.Text is null);
+Check(Math.Abs(rf2FragG.BorderBox.X - 100) < 0.01 && Math.Abs(rf2FragG.BorderBox.Width - 300) < 0.01 && Math.Abs(rf2FragG.BorderBox.Y) < 0.01, "RF2-GRID: content-start / content-end placement lands on the named lines (want x=100 w=300 y=0)");
+var rf2Frag2G = rf2LayoutG.Fragments.First(f => f.SourceNodeId == rf2Item2G.Id && f.Text is null);
+Check(Math.Abs(rf2Frag2G.BorderBox.X - 400) < 0.01 && Math.Abs(rf2Frag2G.BorderBox.Y - 50) < 0.01, "RF2-GRID: 1 / -1 spans the explicit grid and justify-self:end right-aligns in the area (want x=400 y=50)");
+
+// RF2-K2 (NASA hero overlay): z-index applies to a static flex item;
+// its subtree orders above a positioned z-auto background image in
+// the fragment list.
+var rf2DocK2 = new BrowserDocument();
+var rf2BodyK2 = rf2DocK2.CreateElement("body"); rf2DocK2.Insert(rf2DocK2.DocumentNode, rf2BodyK2);
+var rf2SlideK2 = rf2DocK2.CreateElement("div"); rf2DocK2.Insert(rf2BodyK2, rf2SlideK2);
+rf2DocK2.SetAttribute(rf2SlideK2, "style", "position:relative;z-index:999;width:600px;height:300px");
+var rf2FgK2 = rf2DocK2.CreateElement("div"); rf2DocK2.Insert(rf2SlideK2, rf2FgK2);
+rf2DocK2.SetAttribute(rf2FgK2, "style", "position:absolute;left:0;top:0;width:300px;height:200px;display:flex;flex-direction:column");
+var rf2InnerK2 = rf2DocK2.CreateElement("div"); rf2DocK2.Insert(rf2FgK2, rf2InnerK2);
+rf2DocK2.SetAttribute(rf2InnerK2, "style", "display:flex;z-index:400");
+rf2DocK2.Insert(rf2InnerK2, rf2DocK2.CreateText("Working"));
+var rf2FigK2 = rf2DocK2.CreateElement("figure"); rf2DocK2.Insert(rf2SlideK2, rf2FigK2);
+rf2DocK2.SetAttribute(rf2FigK2, "style", "position:absolute;left:0;top:0;width:600px;height:300px;margin:0");
+var rf2ImgK2 = rf2DocK2.CreateElement("img"); rf2DocK2.Insert(rf2FigK2, rf2ImgK2);
+rf2DocK2.SetAttribute(rf2ImgK2, "style", "position:absolute;left:0;top:0;width:600px;height:300px");
+var rf2StylesK2 = Cascade.Compute(rf2DocK2, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutK2 = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocK2, rf2StylesK2), rf2StylesK2, 800, new FixedMeasurer());
+var rf2ListK2 = rf2LayoutK2.Fragments.ToList();
+int rf2ImgIdxK2 = rf2ListK2.FindIndex(f => f.SourceNodeId == rf2ImgK2.Id && f.Text is null);
+int rf2TextIdxK2 = rf2ListK2.FindIndex(f => f.Text == "Working");
+Check(rf2ImgIdxK2 >= 0 && rf2TextIdxK2 > rf2ImgIdxK2, "RF2-K2: the z-index:400 flex item's text orders after (above) the absolute background img");
+Console.WriteLine("Render-fixes tranche (RF + RF2) checks passed");
 
 sealed class FaceMeasurer : ITextMeasurer
 {

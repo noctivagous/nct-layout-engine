@@ -19,8 +19,9 @@ public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0, Gr
 /// tracks whose growth limit is automatic (the algorithm's
 /// stretch-auto-tracks step). Template parsing is parenthesis-aware and
 /// covers repeat() with a numeric count, minmax(), min-content
-/// and max-content; named lines are skipped (line-name placement
-/// is not modelled) and repeat(auto-fill / auto-fit) raises
+/// and max-content; named lines are collected alongside the tracks
+/// (ParseTemplateLines) and line-name placement resolves against
+/// them; repeat(auto-fill / auto-fit) raises
 /// FormatException. Two bounds keep untrusted CSS from forcing
 /// unbounded work: repeat() cannot nest (the grammar admits no
 /// repeat() inside a repeat() body, and Chrome drops such a
@@ -54,18 +55,54 @@ public static class GridFormatting
     /// font size; layout passes the grid container's own
     /// context.</summary>
     public static IReadOnlyList<GridTrack> ParseTemplate(string source, CssLengthContext context)
+        => ParseTemplateLines(source, context).Tracks;
+
+    /// <summary>Parses a template and also returns its named lines:
+    /// LineNames[k] holds the names of line k (0-based; there is one
+    /// more line than there are tracks). A bracket group attaches its
+    /// names to the line at its position; a repeat() body's first
+    /// line names merge into the junction line on every iteration,
+    /// as the spec's repetition of the name lists reads. Named-line
+    /// placement (grid-column: content-start and friends) resolves
+    /// against this table (render-fixes batch 2, clusters I5/J4 --
+    /// before this, bracket groups were skipped and items naming
+    /// lines could only auto-place).</summary>
+    public static (IReadOnlyList<GridTrack> Tracks, IReadOnlyList<IReadOnlyList<string>> LineNames) ParseTemplateLines(string source, CssLengthContext context)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var result = new List<GridTrack>();
+        var builder = new TemplateBuilder();
         foreach (var token in CssShorthand.Tokenize(source))
-            ExpandToken(token, result, insideRepeat: false, context);
-        if (result.Count == 0) throw new FormatException("Empty grid template.");
-        return result;
+            ExpandToken(token, builder, insideRepeat: false, context);
+        if (builder.Tracks.Count == 0) throw new FormatException("Empty grid template.");
+        return (builder.Tracks, builder.Lines);
     }
 
-    private static void ExpandToken(string token, List<GridTrack> result, bool insideRepeat, CssLengthContext context)
+    /// <summary>Accumulates tracks and the line-name lists around
+    /// them: Lines always holds one more entry than Tracks, and a
+    /// bracket group appends its names to the current last line.</summary>
+    private sealed class TemplateBuilder
     {
-        if (token.StartsWith('[')) return; // named lines: not modelled; the track list is unaffected
+        public List<GridTrack> Tracks { get; } = [];
+        public List<IReadOnlyList<string>> Lines { get; } = [new List<string>()];
+        public void AddNames(IEnumerable<string> names)
+        {
+            var current = (List<string>)Lines[^1];
+            current.AddRange(names);
+        }
+        public void AddTrack(GridTrack track)
+        {
+            Tracks.Add(track);
+            Lines.Add(new List<string>());
+        }
+    }
+
+    private static void ExpandToken(string token, TemplateBuilder builder, bool insideRepeat, CssLengthContext context)
+    {
+        if (token.StartsWith('[') && token.EndsWith(']'))
+        {
+            builder.AddNames(token[1..^1].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries));
+            return;
+        }
         if (token == "none") return;
         if (token.StartsWith("repeat(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
         {
@@ -75,16 +112,24 @@ public static class GridFormatting
             int comma = TopLevelComma(inner);
             if (comma < 0 || !int.TryParse(inner[..comma].Trim(), out int count) || count < 1)
                 throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
-            var body = new List<GridTrack>();
+            var body = new TemplateBuilder();
             foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true, context);
-            if ((long)body.Count * count > MaxExpandedTracks - result.Count)
+            if ((long)body.Tracks.Count * count > MaxExpandedTracks - builder.Tracks.Count)
                 throw new FormatException($"repeat() would expand a grid template past {MaxExpandedTracks} tracks: '{token}'.");
-            for (int i = 0; i < count; i++) result.AddRange(body);
+            for (int i = 0; i < count; i++)
+            {
+                builder.AddNames(body.Lines[0]);
+                for (int t = 0; t < body.Tracks.Count; t++)
+                {
+                    builder.AddTrack(body.Tracks[t]);
+                    builder.AddNames(body.Lines[t + 1]);
+                }
+            }
             return;
         }
-        if (result.Count >= MaxExpandedTracks)
+        if (builder.Tracks.Count >= MaxExpandedTracks)
             throw new FormatException($"A grid template may expand to at most {MaxExpandedTracks} tracks.");
-        result.Add(ParseSingle(token, context));
+        builder.AddTrack(ParseSingle(token, context));
     }
 
     private static int TopLevelComma(string value)

@@ -1533,12 +1533,48 @@ public readonly record struct CssColor(double R, double G, double B, double A = 
         catch (FormatException) { return false; }
     }
 
+    /// <summary>Rewrites every light-dark() occurrence in a value
+    /// string, keeping the light argument (the dark one when
+    /// <paramref name="dark"/> is set). Arguments may nest functions;
+    /// the split is the first top-level comma and the match is the
+    /// balancing close parenthesis. A malformed occurrence is copied
+    /// through untouched.</summary>
+    public static string ResolveLightDark(string value, bool dark)
+    {
+        var builder = new System.Text.StringBuilder(value.Length);
+        int i = 0;
+        while (i < value.Length)
+        {
+            int at = value.IndexOf("light-dark(", i, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) { builder.Append(value, i, value.Length - i); break; }
+            int depth = 0, comma = -1, close = -1;
+            for (int j = at + 10; j < value.Length; j++)
+            {
+                var c = value[j];
+                if (c == '(') depth++;
+                else if (c == ')') { depth--; if (depth == 0) { close = j; break; } }
+                else if (c == ',' && depth == 1 && comma < 0) comma = j;
+            }
+            if (close < 0 || comma < 0) { builder.Append(value, i, value.Length - i); break; }
+            builder.Append(value, i, at);
+            var chosen = dark ? value[(comma + 1)..close] : value[(at + 11)..comma];
+            builder.Append(ResolveLightDark(chosen.Trim(), dark));
+            i = close + 1;
+        }
+        return builder.ToString();
+    }
+
     public static CssColor Parse(string source)
     {
         ArgumentNullException.ThrowIfNull(source); source = source.Trim();
         if (source.StartsWith("light-dark(", StringComparison.OrdinalIgnoreCase) && source.EndsWith(')'))
         {
-            // v1 resolves in the light color scheme: the first argument wins.
+            // Context-free fallback: the light argument wins. The
+            // cascade resolves light-dark() at computed-value time
+            // against the element's used color scheme (Cascade's
+            // ResolveLightDark), so a computed value reaching this
+            // parser no longer contains the function; this branch
+            // serves direct parses with no element context.
             var inner = source[11..^1];
             int depth = 0, comma = -1;
             for (int i = 0; i < inner.Length; i++)
