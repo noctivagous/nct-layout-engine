@@ -25,6 +25,8 @@ public sealed class BrowserDocument
         public string Text=>owner.Get(this).Value.Text;
         public Node? Parent { get { var p=owner.Get(this).Parent;return p is null?null:owner.Wrap(p.Id); } }
         public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
+        /// <summary>Number of direct children without materializing a wrapper array.</summary>
+        public int ChildCount=>owner.Get(this).Children.Count;
         public bool IsConnected=>owner.IsConnected(this);
         public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:owner.FindNsValueByQualifiedName(data,NormalizeAttribute(data,name));}
         // Snapshot for serialization (innerHTML). Order is the dictionary's, not a document-order contract.
