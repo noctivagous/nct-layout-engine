@@ -25,6 +25,8 @@ public sealed class BrowserDocument
         public string Text=>owner.Get(this).Value.Text;
         public Node? Parent { get { var p=owner.Get(this).Parent;return p is null?null:owner.Wrap(p.Id); } }
         public IReadOnlyList<Node> Children=>owner.Get(this).Children.Select(n=>owner.Wrap(n.Id)).ToArray();
+        /// <summary>Number of direct children without materializing a wrapper array.</summary>
+        public int ChildCount=>owner.Get(this).Children.Count;
         public bool IsConnected=>owner.IsConnected(this);
         public string? GetAttribute(string name){var data=owner.Get(this).Value;return data.Attributes.TryGetValue(NormalizeAttribute(data,name),out var value)?value:owner.FindNsValueByQualifiedName(data,NormalizeAttribute(data,name));}
         // Snapshot for serialization (innerHTML). Order is the dictionary's, not a document-order contract.
@@ -44,6 +46,36 @@ public sealed class BrowserDocument
     private readonly List<BrowserMutation> mutations=[];
     private long nextId;
     private bool importing;
+    // Stage 4 Step 4: script-ownership tombstones. While the initial
+    // import is in flight, boundary scripts mutate the mirror between
+    // native-to-mirror syncs; the next sync must not revert those
+    // mutations to the snapshot's older values. Banked per touched
+    // node and detail (attribute name, "#text", or "#position");
+    // StreamingImport.Sync consults them and leaves tombstoned
+    // state alone. Entries live for the import; post-import syncs
+    // never run, so they need no clearing.
+    internal HashSet<(string NodeId, string Detail)> ImportScriptOwned { get; } = new();
+    // Sync's own reconciliation must not bank tombstones for the
+    // operations it performs; it clears this flag for its body.
+    // Defaults to false so plain transactional loads stay silent
+    // (Mutations empty, journal base pinned); the streaming script
+    // pass sets it only around boundary-script evaluation, through
+    // BankScriptMutations below (the flag stays internal).
+    internal bool BankScriptTombstones { get; set; }
+    // Stage 4 Step 4: banks script-ownership tombstones for mirror
+    // mutations made while the scope lives (a boundary script at
+    // the parser frontier). Parser and sync operations must not run
+    // inside: they stay silent and unbanked. Nests; restores on
+    // dispose, so nested document.write evaluation composes.
+    public IDisposable BankScriptMutations() => new ScriptBanking(this, BankScriptTombstones);
+    sealed class ScriptBanking : IDisposable
+    {
+        readonly BrowserDocument document;
+        readonly bool saved;
+        bool disposed;
+        public ScriptBanking(BrowserDocument document, bool saved) { this.document = document; this.saved = saved; document.BankScriptTombstones = true; }
+        public void Dispose() { if (!disposed) { disposed = true; document.BankScriptTombstones = saved; } }
+    }
     public long JournalBaseVersion {get;private set;}
     public long JournalBaseStructuralVersion {get;private set;}
     public long Version {get;private set;}
@@ -214,7 +246,29 @@ public sealed class BrowserDocument
             _ => AffectsLayout(id)
         };
         if(changesLayout)LayoutEpoch++;
-        if(!importing){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);}
+        // Stage 4 Step 4: a boundary script mutates the mirror
+        // between syncs (BankScriptTombstones is set). Its
+        // subscribers -- MutationObserver, custom elements, the
+        // script/stylesheet candidate collectors -- observe it
+        // exactly like a post-import mutation; the tombstone is
+        // still banked so the next sync does not revert it.
+        // Sync's own body clears the banking flag and stays
+        // silent, as does parser-side structure.
+        if(!importing||BankScriptTombstones){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);}
+        if(importing&&BankScriptTombstones)BankScriptTombstone(kind,id,attribute);
+    }
+    // Only script-reachable effects are banked; parser-side
+    // structure (create/template/shadow/release) belongs to the
+    // reconciler, and Sync suppresses banking for its own body.
+    private void BankScriptTombstone(string kind,string id,string? attribute)
+    {
+        switch(kind)
+        {
+            case "attribute": ImportScriptOwned.Add((id,attribute??""));break;
+            case "text": ImportScriptOwned.Add((id,"#text"));break;
+            case "move":
+            case "detach": ImportScriptOwned.Add((id,"#position"));break;
+        }
     }
     private Node Create(BrowserNodeKind kind,string? name,string? ns,string text)
     {var n=tree.Add(NewId(),new(kind,name,ns,text));var result=Wrap(n.Id);Record("create",n.Id,null,null,null,null,true);return result;}
