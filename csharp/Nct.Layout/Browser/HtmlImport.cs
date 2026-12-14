@@ -136,11 +136,16 @@ public sealed class StreamingImport:IDisposable
         // Template content fragments host their template's children.
         var contentOf=new Dictionary<ulong,ulong>();
         foreach(var r in records)if(r.Kind==2&&kids.TryGetValue(r.Id,out var direct))foreach(var c in direct)if(byId[c].Kind==11)contentOf[r.Id]=c;
+        // Reverse content map, first-wins to match the former
+        // First() scan exactly (snapshot ids are unique, so the
+        // winner is unambiguous in practice).
+        var hostOf=new Dictionary<ulong,ulong>();
+        foreach(var kv in contentOf)if(!hostOf.ContainsKey(kv.Value))hostOf[kv.Value]=kv.Key;
         BrowserDocument.Node ParentFor(ulong snapshotParent)
         {
             if(!byId.TryGetValue(snapshotParent,out var p))throw new InvalidOperationException("Snapshot parent is missing.");
             if(p.Kind==0)return Document.DocumentNode;
-            if(p.Kind==11){var hostId=contentOf.First(kv=>kv.Value==snapshotParent).Key;return Document.TemplateContentOf(map[hostId])??throw new InvalidOperationException("Template element has no contents fragment.");}
+            if(p.Kind==11){if(!hostOf.TryGetValue(snapshotParent,out var hostId))throw new InvalidOperationException("Snapshot content fragment has no host.");return Document.TemplateContentOf(map[hostId])??throw new InvalidOperationException("Template element has no contents fragment.");}
             return map[snapshotParent];
         }
         // A boundary script owns this state: the snapshot's older
@@ -148,11 +153,79 @@ public sealed class StreamingImport:IDisposable
         // mirror's Record between syncs (never by this body, whose
         // flag is cleared above).
         bool ScriptOwned(BrowserDocument.Node node,string detail)=>Document.ImportScriptOwned.Contains((node.Id,detail));
-        List<ulong> ExpectedChildren(ulong snapshotParent)
+        // Indexed reconciliation (Stage 4 integration fix): the
+        // expected order per snapshot parent and the mirror order
+        // per parent node are computed once per sync and consulted
+        // by id. The per-record decisions below (at/have/safe, the
+        // transient at<0 skip, clamping, script-owned skips) are
+        // unchanged; only the linear scans are gone.
+        var expectedMemo=new Dictionary<ulong,(List<ulong> Ids,Dictionary<ulong,int> At)>();
+        (List<ulong> Ids,Dictionary<ulong,int> At) ExpectedOrder(ulong snapshotParent)
         {
-            if(!kids.TryGetValue(snapshotParent,out var list))return [];
-            if(byId[snapshotParent].Kind==2&&contentOf.TryGetValue(snapshotParent,out var content)&&kids.TryGetValue(content,out var contentKids))return [.. contentKids];
-            return [.. list.Where(id=>byId[id].Kind is not (5 or 11))];
+            if(!expectedMemo.TryGetValue(snapshotParent,out var m))
+            {
+                List<ulong> ids;
+                if(!kids.TryGetValue(snapshotParent,out var list))ids=[];
+                else if(byId[snapshotParent].Kind==2&&contentOf.TryGetValue(snapshotParent,out var content)&&kids.TryGetValue(content,out var contentKids))ids=[.. contentKids];
+                else ids=[.. list.Where(id=>byId[id].Kind is not (5 or 11))];
+                var at=new Dictionary<ulong,int>(ids.Count);
+                for(int i=0;i<ids.Count;i++)if(!at.ContainsKey(ids[i]))at[ids[i]]=i;
+                m=(ids,at);expectedMemo[snapshotParent]=m;
+            }
+            return m;
+        }
+        // Mirror order shadow per parent node id: materialized once
+        // per sync from Children, then kept exact by mirroring every
+        // Insert this body performs (attribute/text ops never
+        // reorder). First-wins At matches FindIndex exactly.
+        var mirrorMemo=new Dictionary<string,(List<string> Ids,Dictionary<string,int> At)>();
+        // Which shadow currently lists each child: a cross-parent
+        // move must evict the child from its old shadow, or a later
+        // record under the old parent would decide from stale order.
+        var shadowHome=new Dictionary<string,string>();
+        (List<string> Ids,Dictionary<string,int> At) MirrorOrder(BrowserDocument.Node parent)
+        {
+            if(!mirrorMemo.TryGetValue(parent.Id,out var m))
+            {
+                var ids=parent.Children.Select(n=>n.Id).ToList();
+                var at=new Dictionary<string,int>(ids.Count);
+                for(int i=0;i<ids.Count;i++)if(!at.ContainsKey(ids[i]))at[ids[i]]=i;
+                m=(ids,at);mirrorMemo[parent.Id]=m;
+                foreach(var id in ids)shadowHome[id]=parent.Id;
+            }
+            return m;
+        }
+        // Recompute positions over [lo,hi] after a list edit; entries
+        // outside the span keep their positions, so appends stay O(1).
+        void ReindexRange(string parentId,int lo,int hi)
+        {
+            var m=mirrorMemo[parentId];
+            if(lo<0)lo=0;if(hi>=m.Ids.Count)hi=m.Ids.Count-1;
+            for(int i=lo;i<=hi;i++)m.At[m.Ids[i]]=i;
+        }
+        void MirrorMoved(BrowserDocument.Node parent,string childId,int from,int to)
+        {
+            if(shadowHome.TryGetValue(childId,out var oldHome)&&oldHome!=parent.Id&&mirrorMemo.TryGetValue(oldHome,out var old))
+            {
+                int oi=old.Ids.IndexOf(childId);
+                if(oi>=0){old.Ids.RemoveAt(oi);ReindexRange(oldHome,oi,old.Ids.Count-1);}
+            }
+            var m=mirrorMemo[parent.Id];
+            if(from<0&&to>=m.Ids.Count)
+            {
+                // Pure append: no element shifts, one index write.
+                m.Ids.Add(childId);m.At[childId]=to;
+            }
+            else
+            {
+                if(from>=0)m.Ids.RemoveAt(from);
+                m.Ids.Insert(to,childId);
+                // Insert-only (from<0) shifts everything from to to
+                // the end; a same-parent move only spans [min,max].
+                if(from<0)ReindexRange(parent.Id,to,m.Ids.Count-1);
+                else ReindexRange(parent.Id,from<to?from:to,from<to?to:from);
+            }
+            shadowHome[childId]=parent.Id;
         }
         foreach(var r in records)
         {
@@ -168,24 +241,23 @@ public sealed class StreamingImport:IDisposable
             }
             else if(r.Kind is 3 or 4){if(node.Text!=r.Text&&!ScriptOwned(node,"#text"))Document.SetText(node,r.Text);}
             if(r.Kind==2)continue; // template element itself is ordered below; its children live in content.
-            var expected=ExpectedChildren(r.Parent);
-            int at=expected.IndexOf(r.Id);
+            var expected=ExpectedOrder(r.Parent);
+            if(!expected.At.TryGetValue(r.Id,out var at))continue;
             // Transient template nesting: mid-parse a node can be
             // parented directly to the template element while the
             // snapshot already hosts its content fragment, so the
             // node has no position in the content's child list yet.
             // Leave it detached; a later sync nests it properly.
-            if(at<0)continue;
-            var current=parent.Children.ToList();
-            int have=current.FindIndex(n=>n.Id==node.Id);
+            var mirror=MirrorOrder(parent);
+            int have=mirror.At.TryGetValue(node.Id,out var h)?h:-1;
             // Clamp the target into the range the move allows: record
             // order is not document order, so a node can be positioned
             // past siblings the mirror has not placed yet. The exact
             // position converges on later syncs; the post-Finish sync
             // places every node exactly.
-            int room=current.Count-(have>=0?1:0);
+            int room=mirror.Ids.Count-(have>=0?1:0);
             int safe=at>room?room:at;
-            if(have!=safe&&!ScriptOwned(node,"#position"))Document.Insert(parent,node,safe);
+            if(have!=safe&&!ScriptOwned(node,"#position")){Document.Insert(parent,node,safe);MirrorMoved(parent,node.Id,have,safe);}
             parents[r.Id]=r.Parent;
         }
         // Order template elements among their siblings.
@@ -194,17 +266,16 @@ public sealed class StreamingImport:IDisposable
             if(r.Kind!=2)continue;
             var node=map[r.Id];var parent=ParentFor(r.Parent);
             parents[r.Id]=r.Parent;
-            var expected=ExpectedChildren(r.Parent);
-            int at=expected.IndexOf(r.Id);
+            var expected=ExpectedOrder(r.Parent);
+            if(!expected.At.TryGetValue(r.Id,out var at))continue;
             // Same transient as above for a template nested directly
             // under another template element: order it once the
             // content fragment hosts it.
-            if(at<0)continue;
-            var current=parent.Children.ToList();
-            int have=current.FindIndex(n=>n.Id==node.Id);
-            int room=current.Count-(have>=0?1:0);
+            var mirror=MirrorOrder(parent);
+            int have=mirror.At.TryGetValue(node.Id,out var h)?h:-1;
+            int room=mirror.Ids.Count-(have>=0?1:0);
             int safe=at>room?room:at;
-            if(have!=safe&&!ScriptOwned(node,"#position"))Document.Insert(parent,node,safe);
+            if(have!=safe&&!ScriptOwned(node,"#position")){Document.Insert(parent,node,safe);MirrorMoved(parent,node.Id,have,safe);}
         }
         // Detach orphans top-down: only orphans whose recorded parent is
         // not itself orphaned are removed; nested orphans leave with them.
