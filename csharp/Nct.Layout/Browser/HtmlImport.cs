@@ -110,6 +110,13 @@ public sealed class StreamingImport:IDisposable
     public void Sync(IEnumerable<SnapshotRecord> records)
     {
         ObjectDisposedException.ThrowIf(disposed,this);if(finished)throw new InvalidOperationException("Import already finished.");
+        // Sync's own reconciliation must not bank script-ownership
+        // tombstones: boundary scripts bank them between syncs, and
+        // this body restores the flag when it leaves.
+        var bankScriptTombstones=Document.BankScriptTombstones;
+        Document.BankScriptTombstones=false;
+        try
+        {
         var byId=new Dictionary<ulong,SnapshotRecord>();var kids=new Dictionary<ulong,List<ulong>>();
         foreach(var r in records){byId[r.Id]=r;if(!kids.TryGetValue(r.Parent,out var list))kids[r.Parent]=list=[];list.Add(r.Id);}
         BrowserDocument.Node Materialize(SnapshotRecord r)
@@ -136,6 +143,11 @@ public sealed class StreamingImport:IDisposable
             if(p.Kind==11){var hostId=contentOf.First(kv=>kv.Value==snapshotParent).Key;return Document.TemplateContentOf(map[hostId])??throw new InvalidOperationException("Template element has no contents fragment.");}
             return map[snapshotParent];
         }
+        // A boundary script owns this state: the snapshot's older
+        // value must not revert it. Tombstones are banked by the
+        // mirror's Record between syncs (never by this body, whose
+        // flag is cleared above).
+        bool ScriptOwned(BrowserDocument.Node node,string detail)=>Document.ImportScriptOwned.Contains((node.Id,detail));
         List<ulong> ExpectedChildren(ulong snapshotParent)
         {
             if(!kids.TryGetValue(snapshotParent,out var list))return [];
@@ -151,10 +163,10 @@ public sealed class StreamingImport:IDisposable
             if(r.Kind is 1 or 2)
             {
                 var want=r.Attrs.ToDictionary(a=>a.Name,a=>a.Value,StringComparer.Ordinal);
-                foreach(var existing in node.Attributes.Select(a=>a.Key).ToList())if(!want.ContainsKey(existing))Document.RemoveAttribute(node,existing);
-                foreach(var (name,value) in r.Attrs)Document.SetAttribute(node,name,value);
+                foreach(var existing in node.Attributes.Select(a=>a.Key).ToList())if(!want.ContainsKey(existing)&&!ScriptOwned(node,existing))Document.RemoveAttribute(node,existing);
+                foreach(var (name,value) in r.Attrs)if(!ScriptOwned(node,name))Document.SetAttribute(node,name,value);
             }
-            else if(r.Kind is 3 or 4){if(node.Text!=r.Text)Document.SetText(node,r.Text);}
+            else if(r.Kind is 3 or 4){if(node.Text!=r.Text&&!ScriptOwned(node,"#text"))Document.SetText(node,r.Text);}
             if(r.Kind==2)continue; // template element itself is ordered below; its children live in content.
             var expected=ExpectedChildren(r.Parent);
             int at=expected.IndexOf(r.Id);
@@ -173,7 +185,7 @@ public sealed class StreamingImport:IDisposable
             // places every node exactly.
             int room=current.Count-(have>=0?1:0);
             int safe=at>room?room:at;
-            if(have!=safe)Document.Insert(parent,node,safe);
+            if(have!=safe&&!ScriptOwned(node,"#position"))Document.Insert(parent,node,safe);
             parents[r.Id]=r.Parent;
         }
         // Order template elements among their siblings.
@@ -192,7 +204,7 @@ public sealed class StreamingImport:IDisposable
             int have=current.FindIndex(n=>n.Id==node.Id);
             int room=current.Count-(have>=0?1:0);
             int safe=at>room?room:at;
-            if(have!=safe)Document.Insert(parent,node,safe);
+            if(have!=safe&&!ScriptOwned(node,"#position"))Document.Insert(parent,node,safe);
         }
         // Detach orphans top-down: only orphans whose recorded parent is
         // not itself orphaned are removed; nested orphans leave with them.
@@ -207,7 +219,13 @@ public sealed class StreamingImport:IDisposable
             map.Remove(id);parents.Remove(id);
         }
         foreach(var id in orphans){map.Remove(id);parents.Remove(id);}
+        }
+        finally{Document.BankScriptTombstones=bankScriptTombstones;}
     }
+    /// <summary>Looks up a mirrored node by its native session identity,
+    /// for per-boundary script execution. Null when the node was never
+    /// materialized or was detached as an orphan by a later sync.</summary>
+    public BrowserDocument.Node? TryGetNode(ulong id)=>map.TryGetValue(id,out var node)?node:null;
     /// <summary>Ends the import: the document leaves its importing state
     /// and the doctype diagnostic (when a doctype was seen) matches the
     /// one-shot import wording.</summary>
