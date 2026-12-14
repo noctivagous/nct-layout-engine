@@ -1036,6 +1036,55 @@ var rf2ListK2 = rf2LayoutK2.Fragments.ToList();
 int rf2ImgIdxK2 = rf2ListK2.FindIndex(f => f.SourceNodeId == rf2ImgK2.Id && f.Text is null);
 int rf2TextIdxK2 = rf2ListK2.FindIndex(f => f.Text == "Working");
 Check(rf2ImgIdxK2 >= 0 && rf2TextIdxK2 > rf2ImgIdxK2, "RF2-K2: the z-index:400 flex item's text orders after (above) the absolute background img");
+
+// RF2-K2B (NASA scrim residual): the slide's z-200 scrim is a direct
+// child of the z-999 slide; the z-400 flex item reaches the slide's
+// stacking context through a transparent absolute z-auto wrapper, so
+// the headline must order above the scrim (and the scrim above the
+// background img). Pre-fix the chain model buried the 400 under the
+// wrapper's (2,0) step and the scrim painted over the text.
+var rf2DocK2B = new BrowserDocument();
+var rf2BodyK2B = rf2DocK2B.CreateElement("body"); rf2DocK2B.Insert(rf2DocK2B.DocumentNode, rf2BodyK2B);
+var rf2SlideK2B = rf2DocK2B.CreateElement("div"); rf2DocK2B.Insert(rf2BodyK2B, rf2SlideK2B);
+rf2DocK2B.SetAttribute(rf2SlideK2B, "style", "position:relative;z-index:999;width:600px;height:300px");
+var rf2FgK2B = rf2DocK2B.CreateElement("div"); rf2DocK2B.Insert(rf2SlideK2B, rf2FgK2B);
+rf2DocK2B.SetAttribute(rf2FgK2B, "style", "position:absolute;left:0;top:0;width:300px;height:200px;display:flex;flex-direction:column");
+var rf2InnerK2B = rf2DocK2B.CreateElement("div"); rf2DocK2B.Insert(rf2FgK2B, rf2InnerK2B);
+rf2DocK2B.SetAttribute(rf2InnerK2B, "style", "display:flex;z-index:400");
+rf2DocK2B.Insert(rf2InnerK2B, rf2DocK2B.CreateText("Working"));
+var rf2ScrimK2B = rf2DocK2B.CreateElement("div"); rf2DocK2B.Insert(rf2SlideK2B, rf2ScrimK2B);
+rf2DocK2B.SetAttribute(rf2ScrimK2B, "style", "position:absolute;left:0;top:0;width:600px;height:300px;z-index:200;background:#000");
+var rf2FigK2B = rf2DocK2B.CreateElement("figure"); rf2DocK2B.Insert(rf2SlideK2B, rf2FigK2B);
+rf2DocK2B.SetAttribute(rf2FigK2B, "style", "position:absolute;left:0;top:0;width:600px;height:300px;margin:0");
+var rf2ImgK2B = rf2DocK2B.CreateElement("img"); rf2DocK2B.Insert(rf2FigK2B, rf2ImgK2B);
+rf2DocK2B.SetAttribute(rf2ImgK2B, "style", "position:absolute;left:0;top:0;width:600px;height:300px");
+var rf2StylesK2B = Cascade.Compute(rf2DocK2B, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutK2B = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocK2B, rf2StylesK2B), rf2StylesK2B, 800, new FixedMeasurer());
+var rf2ListK2B = rf2LayoutK2B.Fragments.ToList();
+int rf2ImgIdxK2B = rf2ListK2B.FindIndex(f => f.SourceNodeId == rf2ImgK2B.Id && f.Text is null);
+int rf2ScrimIdxK2B = rf2ListK2B.FindIndex(f => f.SourceNodeId == rf2ScrimK2B.Id && f.Text is null);
+int rf2TextIdxK2B = rf2ListK2B.FindIndex(f => f.Text == "Working");
+Check(rf2ImgIdxK2B >= 0 && rf2ScrimIdxK2B > rf2ImgIdxK2B, "RF2-K2B: the z-200 scrim orders after (above) the absolute background img");
+Check(rf2TextIdxK2B > rf2ScrimIdxK2B, "RF2-K2B: the z-400 flex item's text orders after (above) the z-200 scrim, hoisted through the z-auto wrapper");
+
+// RF2-K2C (control): in-flow text directly inside the same z-auto
+// wrapper, with no participating descendant, still paints WITH the
+// wrapper -- below the z-200 scrim.
+var rf2DocK2C = new BrowserDocument();
+var rf2BodyK2C = rf2DocK2C.CreateElement("body"); rf2DocK2C.Insert(rf2DocK2C.DocumentNode, rf2BodyK2C);
+var rf2SlideK2C = rf2DocK2C.CreateElement("div"); rf2DocK2C.Insert(rf2BodyK2C, rf2SlideK2C);
+rf2DocK2C.SetAttribute(rf2SlideK2C, "style", "position:relative;z-index:999;width:600px;height:300px");
+var rf2FgK2C = rf2DocK2C.CreateElement("div"); rf2DocK2C.Insert(rf2SlideK2C, rf2FgK2C);
+rf2DocK2C.SetAttribute(rf2FgK2C, "style", "position:absolute;left:0;top:0;width:300px;height:200px");
+rf2DocK2C.Insert(rf2FgK2C, rf2DocK2C.CreateText("Plain"));
+var rf2ScrimK2C = rf2DocK2C.CreateElement("div"); rf2DocK2C.Insert(rf2SlideK2C, rf2ScrimK2C);
+rf2DocK2C.SetAttribute(rf2ScrimK2C, "style", "position:absolute;left:0;top:0;width:600px;height:300px;z-index:200;background:#000");
+var rf2StylesK2C = Cascade.Compute(rf2DocK2C, [CssStylesheet.CreateUserAgent()]);
+var rf2LayoutK2C = DocumentLayout.Layout(BoxGeneration.Generate(rf2DocK2C, rf2StylesK2C), rf2StylesK2C, 800, new FixedMeasurer());
+var rf2ListK2C = rf2LayoutK2C.Fragments.ToList();
+int rf2ScrimIdxK2C = rf2ListK2C.FindIndex(f => f.SourceNodeId == rf2ScrimK2C.Id && f.Text is null);
+int rf2TextIdxK2C = rf2ListK2C.FindIndex(f => f.Text == "Plain");
+Check(rf2TextIdxK2C >= 0 && rf2ScrimIdxK2C > rf2TextIdxK2C, "RF2-K2C: in-flow text inside a z-auto wrapper orders before (below) the z-200 scrim");
 Console.WriteLine("Render-fixes tranche (RF + RF2) checks passed");
 
 sealed class FaceMeasurer : ITextMeasurer

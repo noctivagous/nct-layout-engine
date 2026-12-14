@@ -266,6 +266,7 @@ public static class DocumentLayout
         {
             if (keys.TryGetValue(fragment.BoxId, out var hit)) return hit;
             var steps = new List<(int Layer, int Z)>();
+            var kinds = new List<StepKind>();
             if (ResolveBox(fragment) is { } node)
             {
                 var chain = new List<TreeDocument<BoxData>.Node>();
@@ -276,6 +277,7 @@ public static class DocumentLayout
                     var step = StackStep(styles, chain[i], parentElementStyle);
                     if (step.Layer != 1) anyStacked = true;
                     steps.Add(step);
+                    kinds.Add(StepKindOf(styles, chain[i], parentElementStyle));
                     // The next (deeper) box's parent element is the
                     // nearest ancestor box that carries a source id;
                     // anonymous boxes pass their element through.
@@ -283,6 +285,7 @@ public static class DocumentLayout
                         && styles.TryGetValue(ancestorId, out var ancestorStyle))
                         parentElementStyle = ancestorStyle;
                 }
+                HoistParticipants(steps, kinds);
             }
             // An unresolved fragment keeps a root-level in-flow key:
             // it must never sort before the root element's own box.
@@ -333,6 +336,57 @@ public static class DocumentLayout
         if (z is { } zz)
             return zz < 0 ? (0, zz) : zz > 0 ? (3, zz) : (2, 0);
         return (2, 0);
+    }
+
+    /// <summary>How one box on a fragment's ancestor chain takes part
+    /// in stacking: a Participant carries an integer z-index into its
+    /// nearest ancestor stacking context (positioned with z-index, or
+    /// a flex/grid item with z-index); a Transparent box is positioned
+    /// with z-index:auto and forms no context; anything else is
+    /// in-flow.</summary>
+    private enum StepKind { InFlow, Transparent, Participant }
+
+    private static StepKind StepKindOf(IReadOnlyDictionary<string, ComputedStyle> styles, TreeDocument<BoxData>.Node box, ComputedStyle? parentStyle)
+    {
+        if (box.Value.SourceNodeId is not { } id || !styles.TryGetValue(id, out var style)) return StepKind.InFlow;
+        var raw = style.Get("z-index");
+        bool hasZ = raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _);
+        if (!hasZ) return (style.Get("position") ?? "static") is "static" ? StepKind.InFlow : StepKind.Transparent;
+        if ((style.Get("position") ?? "static") is not "static") return StepKind.Participant;
+        var parentDisplay = parentStyle?.Get("display");
+        return parentDisplay is "flex" or "inline-flex" or "grid" or "inline-grid" ? StepKind.Participant : StepKind.InFlow;
+    }
+
+    /// <summary>A positioned z-index:auto ancestor forms no stacking
+    /// context, so a participating descendant (integer z-index) is
+    /// ordered directly in the ancestor context -- the transparent
+    /// steps between the context root and the participant must not
+    /// bury the participant's z under their (2,0). NASA's hero is
+    /// exactly this: the z-400 flex item sits inside an absolute
+    /// z-auto wrapper, and the slide's z-200 scrim (a direct child
+    /// of the z-999 slide) must sort UNDER the headline, not over
+    /// it (render-fixes batch 2, cluster K2 residual). Within one
+    /// context segment (the steps after a participant, or after the
+    /// root), transparent steps preceding a participant are dropped
+    /// for this fragment's key; a segment with no participant keeps
+    /// its steps unchanged, so in-flow content of a z-auto wrapper
+    /// still paints with the wrapper.</summary>
+    private static void HoistParticipants(List<(int Layer, int Z)> steps, List<StepKind> kinds)
+    {
+        if (steps.Count != kinds.Count || steps.Count < 3) return;
+        var kept = new List<(int Layer, int Z)>(steps.Count) { steps[0] };
+        var buffered = new List<(int Layer, int Z)>();
+        for (int i = 1; i < steps.Count; i++)
+        {
+            if (kinds[i] == StepKind.Transparent) { buffered.Add(steps[i]); continue; }
+            if (kinds[i] == StepKind.Participant) buffered.Clear();
+            else kept.AddRange(buffered);
+            buffered.Clear();
+            kept.Add(steps[i]);
+        }
+        kept.AddRange(buffered);
+        steps.Clear();
+        steps.AddRange(kept);
     }
 
     private static int CompareStackKeys((int Layer, int Z)[] a, (int Layer, int Z)[] b)
