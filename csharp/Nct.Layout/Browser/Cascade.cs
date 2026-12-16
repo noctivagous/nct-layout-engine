@@ -904,9 +904,33 @@ public static class Cascade
         var fontSizeAnchor = new Dictionary<string, FontSizeAnchor>(StringComparer.Ordinal);
         // A fresh winner set with its offer functions (shorthand
         // expansion included), for one element or one pseudo-element.
-        (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet(Dictionary<string, int>? rankOverride = null)
+        (Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> Winners, Dictionary<string, List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>> Runners, Action<CssDeclaration, int, SelectorSpecificity, int, string?> Offer, Action<string, string, int, SelectorSpecificity, int> OfferValue) NewOfferSet(Dictionary<string, int>? rankOverride = null)
         {
             var winners = new Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>(StringComparer.Ordinal);
+            // T2e: the runner-up stack per property (top-16 losers by
+            // cascade key). revert / revert-layer roll back to the
+            // previous origin / layer, which winner resolution has
+            // already collapsed away; the retained losers restore
+            // it at computed-value time.
+            var runners = new Dictionary<string, List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>>(StringComparer.Ordinal);
+            const int MaxRunners = 16;
+            void KeepRunner(string property, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value) entry)
+            {
+                if (!runners.TryGetValue(property, out var list)) runners[property] = list = new List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>();
+                if (list.Count >= MaxRunners)
+                {
+                    // Drop the weakest: the list is small, scan it.
+                    int drop = 0;
+                    for (int i = 1; i < list.Count; i++)
+                        if (CascadeKey(list[i]).CompareTo(CascadeKey(list[drop])) < 0) drop = i;
+                    if (CascadeKey(entry).CompareTo(CascadeKey(list[drop])) <= 0) return;
+                    list[drop] = entry;
+                    return;
+                }
+                list.Add(entry);
+            }
+            static (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence) CascadeKey((int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value) e) =>
+                (e.Tier, e.LayerKey, e.Specificity, e.Order, e.Sequence);
             int sequence = 0;
             void OfferValue(string property, string value, int tier, SelectorSpecificity specificity, int order, string? layer = null)
             {
@@ -944,9 +968,15 @@ public static class Cascade
                 var seq = sequence++;
                 var layerKey = LayerKeyOf(rankOverride ?? layerRank, tier, layer);
                 (int, int, SelectorSpecificity, int, int) key = (tier, layerKey, specificity, order, seq);
-                if (!winners.TryGetValue(property, out var current) ||
-                    key.CompareTo((current.Tier, current.LayerKey, current.Specificity, current.Order, current.Sequence)) > 0)
-                    winners[property] = (tier, layerKey, specificity, order, seq, value);
+                var entry = (tier, layerKey, specificity, order, seq, value);
+                if (!winners.TryGetValue(property, out var current))
+                    winners[property] = entry;
+                else if (key.CompareTo((current.Tier, current.LayerKey, current.Specificity, current.Order, current.Sequence)) > 0)
+                {
+                    winners[property] = entry;
+                    KeepRunner(property, current);
+                }
+                else KeepRunner(property, entry);
             }
             void Offer(CssDeclaration declaration, int tier, SelectorSpecificity specificity, int order, string? layer = null)
             {
@@ -1124,7 +1154,7 @@ public static class Cascade
                     foreach (var (longhand, value) in CssShorthand.ExpandAxisPair("interest-delay-start", "interest-delay-end", declaration.Value))
                         OfferValue(longhand, value, tier, specificity, order, layer);
             }
-            return (winners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
+            return (winners, runners, Offer, (string p, string v, int t, SelectorSpecificity s, int o) => OfferValue(p, v, t, s, o, null));
         }
         double rootFontPx = 16;
         bool rootSeen = false;
@@ -1160,7 +1190,7 @@ public static class Cascade
             }
             if (matchedShadow.Count > 0)
             {
-                var (hostWinners, hostOffer, _) = NewOfferSet(outer.LayerRank);
+                var (hostWinners, hostRunners, hostOffer, _) = NewOfferSet(outer.LayerRank);
                 foreach (var (docRule, docOrigin, docOrder) in hostDocRules)
                     foreach (var declaration in docRule.Declarations) hostOffer(declaration, TierOf(docOrigin, declaration.Important), docRule.Selector.Specificity, docOrder, docRule.Layer);
                 if (hostNode.GetAttribute("style") is { } hostInline)
@@ -1188,7 +1218,7 @@ public static class Cascade
                         || string.Equals(hostNode.Name, "textarea", StringComparison.OrdinalIgnoreCase));
                 bool hostQuirksForm = document.CompatMode == HtmlCompatMode.Quirks
                     && string.Equals(hostNode.Name, "form", StringComparison.OrdinalIgnoreCase);
-                var (overlayResolved, overlayFontPx, _) = ResolveStyle(hostWinners, resolveParent, seedFontPx, seedAnchor, rootFontPx, media, initialValues, hostCutTextAlign, hostQuirksTextEntry, hostQuirksForm);
+                var (overlayResolved, overlayFontPx, _) = ResolveStyle(hostWinners, hostRunners, resolveParent, seedFontPx, seedAnchor, rootFontPx, media, initialValues, hostCutTextAlign, hostQuirksTextEntry, hostQuirksForm);
                 var merged = new Dictionary<string, string>(seedParentStyle.Values, StringComparer.Ordinal);
                 foreach (var (property, winner) in hostWinners)
                     merged[property] = overlayResolved.Get(property) ?? winner.Value;
@@ -1213,7 +1243,7 @@ public static class Cascade
         foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
             var offerStart = computeWatch.ElapsedTicks;
-            var (winners, Offer, OfferValue) = NewOfferSet();
+            var (winners, runners, Offer, OfferValue) = NewOfferSet();
             if (rulesByElement.TryGetValue(element.Id, out var elementRules))
                 foreach (var (rule, origin, order) in elementRules)
                     foreach (var declaration in rule.Declarations)
@@ -1602,7 +1632,7 @@ public static class Cascade
                     || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
             bool quirksForm = document.CompatMode == HtmlCompatMode.Quirks
                 && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
-            var (style, fontPx, anchor) = ResolveStyle(winners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
+            var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
@@ -1617,7 +1647,7 @@ public static class Cascade
             {
                 foreach (var pseudo in new[] { "before", "after" })
                 {
-                    var (pw, pOffer, _) = NewOfferSet();
+                    var (pw, pRunners, pOffer, _) = NewOfferSet();
                     bool any = false;
                     foreach (var (rule, origin, order, rulePseudo) in elementPseudoRules)
                     {
@@ -1625,7 +1655,7 @@ public static class Cascade
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
-                    var (pStyle, _, _) = ResolveStyle(pw, style, fontPx, anchor, rootFontPx, media, initialValues);
+                    var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues);
                     pseudos[element.Id + "::" + pseudo] = pStyle;
                 }
             }
@@ -1712,6 +1742,7 @@ public static class Cascade
     /// anchor).</summary>
     private static (ComputedStyle Style, double FontPx, FontSizeAnchor Anchor) ResolveStyle(
         Dictionary<string, (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)> winners,
+        Dictionary<string, List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>> runners,
         ComputedStyle? parentStyle, double parentFontPx, FontSizeAnchor parentAnchor, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
         bool quirksTextEntry = false, bool quirksForm = false)
@@ -1974,10 +2005,11 @@ public static class Cascade
             // entry: kevlar's stamped icon svg (component CSS sets
             // display:inherit on it) silently lost its box and
             // vanished from layout while its wrapper span and div
-            // boxed normally. revert / revert-layer need the
-            // pre-cascade origin stack, which winner resolution
-            // has already collapsed; they take the unset path
-            // (recorded approximation).
+            // boxed normally. revert / revert-layer roll back
+            // through the retained runner-up stack (ApplyRevert,
+            // T2e); a normal-weight winner with nothing to roll
+            // back to, and any important winner, take the unset
+            // path (recorded approximation).
             static bool IsWideKeyword(string value, out string keyword)
             {
                 keyword = value.Trim().ToLowerInvariant();
@@ -2001,6 +2033,118 @@ public static class Cascade
                 if (resolved is null && CssPropertyTail.Initials.TryGetValue(property, out var tailInitial)) resolved = tailInitial;
                 if (resolved is null) values.Remove(property);
                 else values[property] = resolved;
+            }
+            // T2e: revert / revert-layer rollback (CSS Cascading
+            // 5). Every other wide keyword resolves in place
+            // above, but revert needs the declaration the cascade
+            // would have produced one step back -- the previous
+            // origin (revert) or the previous layer of the same
+            // origin (revert-layer, falling back to the previous
+            // origin when its origin has no earlier layer) -- and
+            // winner resolution has already collapsed that stack
+            // away. NewOfferSet retains the losing declarations
+            // per property (KeepRunner, the top 16 by cascade
+            // key); this walks that stack strongest-first from
+            // the winning declaration's position and resolves the
+            // first declaration sorting into the rollback target.
+            // A target carrying var() substitutes against the
+            // resolved customs (a failure is invalid at
+            // computed-value time: the unset path, as in the
+            // winner loop); a target carrying a further revert /
+            // revert-layer steps the walk on from its own
+            // position. Only normal-weight winners roll back, per
+            // the T2e stop-note (06b): an important winner keeps
+            // the unset path below (the important-layer reversal
+            // is the deferred hard part), as do inherit /
+            // initial / unset winners. Assigns values[property]
+            // (or removes it) exactly as ApplyWideKeyword does,
+            // and returns the string the font-size supply must
+            // take: the resolved value, the inner keyword it
+            // resolved through, or the outer keyword on the
+            // fallback paths (which reproduce today's supply
+            // behaviour); null leaves the supply alone (the
+            // removal paths).
+            string? ApplyRevert(string property, string keyword)
+            {
+                // No winner (a shorthand-only longhand), an
+                // important winner, or no retained stack: revert
+                // with nothing to roll back to behaves as unset --
+                // which is also today's behaviour on this path.
+                if (!winners.TryGetValue(property, out var winner) || winner.Tier >= 3
+                    || !runners.TryGetValue(property, out var stack) || stack.Count == 0)
+                { ApplyWideKeyword(property, keyword); return keyword; }
+                // The cascade position rolled back from: the
+                // winning declaration first, then each
+                // revert-valued target stepped onto. Every step
+                // moves strictly down the cascade key, so the walk
+                // terminates.
+                (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence) pos =
+                    (winner.Tier, winner.LayerKey, winner.Specificity, winner.Order, winner.Sequence);
+                var stepKeyword = keyword;
+                while (true)
+                {
+                    // This engine has no user origin (TierOf folds
+                    // it into the author tiers): origin class 0 is
+                    // the UA tiers, 1 the author tiers.
+                    int posOrigin = pos.Tier == 0 ? 0 : 1;
+                    (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)? target = null;
+                    for (int pass = 0; pass < 2 && target is null; pass++)
+                    {
+                        foreach (var runner in stack)
+                        {
+                            if (runner.Tier >= 3) continue;
+                            (int, int, SelectorSpecificity, int, int) rkey = (runner.Tier, runner.LayerKey, runner.Specificity, runner.Order, runner.Sequence);
+                            if (rkey.CompareTo(pos) >= 0) continue;
+                            int rOrigin = runner.Tier == 0 ? 0 : 1;
+                            bool inTarget;
+                            if (stepKeyword == "revert" || pass == 1)
+                                inTarget = rOrigin < posOrigin;
+                            else
+                                inTarget = rOrigin == posOrigin && runner.LayerKey < pos.LayerKey;
+                            if (!inTarget) continue;
+                            if (target is null || rkey.CompareTo((target.Value.Tier, target.Value.LayerKey, target.Value.Specificity, target.Value.Order, target.Value.Sequence)) > 0)
+                                target = runner;
+                        }
+                        // A revert-layer with no earlier layer in
+                        // its origin falls back to the previous
+                        // origin (CSS Cascading 5); revert goes
+                        // there directly.
+                        if (stepKeyword == "revert") break;
+                    }
+                    if (target is null) { ApplyWideKeyword(property, keyword); return keyword; }
+                    var raw = target.Value.Value;
+                    string resolved = raw;
+                    if (raw.Contains("var(", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sub = SubstituteVars(raw, n => customs.TryGetValue(n, out var cv) ? cv : null);
+                        if (sub is null) { ApplyWideKeyword(property, "unset"); return null; }
+                        resolved = sub;
+                    }
+                    if (IsWideKeyword(resolved, out var inner))
+                    {
+                        if (inner is "revert" or "revert-layer")
+                        {
+                            pos = (target.Value.Tier, target.Value.LayerKey, target.Value.Specificity, target.Value.Order, target.Value.Sequence);
+                            stepKeyword = inner;
+                            continue;
+                        }
+                        ApplyWideKeyword(property, inner);
+                        return inner;
+                    }
+                    if (property == "display")
+                    {
+                        // As in the winner loop, a display value box
+                        // generation does not implement is invalid
+                        // at computed-value time -- but unlike that
+                        // loop there is no pre-winner value left to
+                        // keep (it holds this winner's keyword), so
+                        // the unset path stands in.
+                        if (!CssSupports.IsImplementedDisplayValue(resolved)) { ApplyWideKeyword(property, "unset"); return null; }
+                        resolved = CssSupports.NormalizeDisplayValue(resolved);
+                    }
+                    values[property] = resolved;
+                    return resolved;
+                }
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
@@ -2056,14 +2200,25 @@ public static class Cascade
                     // below resolves it); a longhand with its own
                     // stronger winner keeps that winner.
                     if (values.TryGetValue(longhand, out var current) && !IsWideKeyword(current, out _)) continue;
-                    ApplyWideKeyword(longhand, shorthandKeyword);
-                    if (shorthand == "font" && longhand == "font-size") ownFontSizeRaw = shorthandKeyword;
+                    string? longhandFontRaw;
+                    if (shorthandKeyword is "revert" or "revert-layer")
+                        longhandFontRaw = ApplyRevert(longhand, shorthandKeyword);
+                    else { ApplyWideKeyword(longhand, shorthandKeyword); longhandFontRaw = shorthandKeyword; }
+                    if (shorthand == "font" && longhand == "font-size" && longhandFontRaw is not null) ownFontSizeRaw = longhandFontRaw;
                 }
             }
             foreach (var property in values.Keys.ToArray())
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
-                if (IsWideKeyword(values[property], out var keyword)) ApplyWideKeyword(property, keyword);
+                if (IsWideKeyword(values[property], out var keyword))
+                {
+                    if (keyword is "revert" or "revert-layer")
+                    {
+                        var fontRaw = ApplyRevert(property, keyword);
+                        if (property == "font-size" && fontRaw is not null) ownFontSizeRaw = fontRaw;
+                    }
+                    else ApplyWideKeyword(property, keyword);
+                }
             }
             // Logical properties (CSS Logical Properties 1): a
             // logical longhand's resolved value also lands on the
