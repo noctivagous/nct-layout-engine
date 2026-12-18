@@ -1292,7 +1292,16 @@ public static class DocumentLayout
                 if (c.Value.Control == ControlKind.Hidden) continue;
                 var info = InlineInfo(c, fontSize, face);
                 if (!leadSet) { segLead = info.Lead; if (info.Content || info.Lead > 0) leadSet = true; }
-                if (info.Content)
+                // A content-less child still contributes its own width
+                // when it has one: an empty inline's padding and border
+                // render, so they belong in the max-content size exactly
+                // as InlineMinWidth counts them in the min-content size
+                // (a padded-but-empty inline measured its extras in min
+                // and dropped them here, so min exceeded max and the
+                // IntrinsicWidths guard threw). Width-less content-less
+                // nodes keep the old path: only their boundary spacing
+                // joins the run.
+                if (info.Content || info.Width > 0)
                 {
                     if (have) segment += pend > 0 ? pend : info.Lead;
                     segment += info.Width; have = true; pend = info.Trail;
@@ -1490,7 +1499,12 @@ public static class DocumentLayout
                     else
                     {
                         var info = InlineInfo(child, fontSize, face);
-                        if (info.Content)
+                        // Mirror of the InlineInfo child loop above: a
+                        // content-less inline with its own width (empty
+                        // padded/bordered box) contributes that width
+                        // here too, so max stays above the min walk's
+                        // own-extras floor instead of throwing.
+                        if (info.Content || info.Width > 0)
                         {
                             // Inline content that follows a run of
                             // floats sits BESIDE the floats at the
