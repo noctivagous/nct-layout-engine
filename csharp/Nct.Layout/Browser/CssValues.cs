@@ -128,6 +128,7 @@ public readonly record struct CssCalc
         if (!trimmed.StartsWith("calc(", StringComparison.OrdinalIgnoreCase)
             && !trimmed.StartsWith("min(", StringComparison.OrdinalIgnoreCase)
             && !trimmed.StartsWith("max(", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.StartsWith("round(", StringComparison.OrdinalIgnoreCase)
             && !trimmed.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase))
         {
             if (CssLength.TryParse(trimmed, out var length)) return FromLength(length);
@@ -236,6 +237,36 @@ public readonly record struct CssCalc
         return new(new ClampNode(NodeOf(min), NodeOf(value), NodeOf(max)));
     }
 
+    private enum RoundStrategy { Nearest, Up, Down, ToZero }
+
+    /// <summary>Builds a round() value from its strategy and two
+    /// arguments, with the same typing rule as min()/max()/clamp():
+    /// all numbers fold now, all lengths keep a node, a mix is
+    /// invalid. A zero B cannot divide: like calc()'s division by
+    /// zero it throws, so the declaration falls back.</summary>
+    private static CssCalc BuildRound(RoundStrategy strategy, CssCalc a, CssCalc b)
+    {
+        if (a.IsNumber && b.IsNumber)
+        {
+            if (b.Number == 0) throw new FormatException("round(): the rounding interval must not be zero.");
+            return new(RoundQuotient(strategy, a.Number / b.Number) * b.Number);
+        }
+        if (a.IsNumber || b.IsNumber)
+            throw new FormatException("round(): the arguments must be both numbers or both lengths/percentages.");
+        return new(new RoundNode(strategy, NodeOf(a), NodeOf(b)));
+    }
+
+    /// <summary>Rounds the quotient to a whole count of intervals:
+    /// nearest breaks ties towards positive infinity, up and down
+    /// go to the ceiling and floor, to-zero truncates.</summary>
+    private static double RoundQuotient(RoundStrategy strategy, double quotient) => strategy switch
+    {
+        RoundStrategy.Up => Math.Ceiling(quotient),
+        RoundStrategy.Down => Math.Floor(quotient),
+        RoundStrategy.ToZero => Math.Truncate(quotient),
+        _ => Math.Floor(quotient + 0.5),
+    };
+
     /// <summary>A node in a function-typed value's tree. Evaluation
     /// happens against the resolution context at ResolveLength time:
     /// a node that cannot resolve (a percentage with no base in any
@@ -292,6 +323,24 @@ public readonly record struct CssCalc
         }
     }
 
+    private sealed record RoundNode(RoundStrategy Strategy, Node A, Node B) : Node
+    {
+        public override bool IsNumberTyped => false;
+        public override double EvalNumber() => throw new InvalidOperationException("A round() of lengths has no number value.");
+        public override double? EvalLength(CssLengthContext context)
+        {
+            // A zero or unresolvable interval, or an unresolvable A,
+            // makes the value unresolvable (the declaration falls
+            // back), the same contract as a percentage with no base.
+            if (A.EvalLength(context) is not { } a) return null;
+            if (B.EvalLength(context) is not { } b || b == 0) return null;
+            var quotient = a / b;
+            if (!double.IsFinite(quotient)) return null;
+            var result = RoundQuotient(Strategy, quotient) * b;
+            return double.IsFinite(result) ? result : null;
+        }
+    }
+
     /// <summary>An arithmetic combination involving a function node.
     /// Addition and subtraction combine two length-typed sides;
     /// multiplication and division pair a number side (a NumberNode:
@@ -337,8 +386,8 @@ public readonly record struct CssCalc
         return new(terms);
     }
 
-    private enum TokKind { Value, Plus, Minus, Star, Slash, LParen, RParen, Comma, FuncMin, FuncMax, FuncClamp }
-    private readonly record struct Tok(TokKind Kind, CssCalc Leaf);
+    private enum TokKind { Value, Plus, Minus, Star, Slash, LParen, RParen, Comma, FuncMin, FuncMax, FuncClamp, FuncRound, Ident }
+    private readonly record struct Tok(TokKind Kind, CssCalc Leaf, string Text = "");
 
     private static List<Tok> Tokenize(string source)
     {
@@ -373,6 +422,7 @@ public readonly record struct CssCalc
                     "min" => TokKind.FuncMin,
                     "max" => TokKind.FuncMax,
                     "clamp" => TokKind.FuncClamp,
+                    "round" => TokKind.FuncRound,
                     _ => null
                 };
                 if (funcKind is { } kind)
@@ -380,7 +430,13 @@ public readonly record struct CssCalc
                     while (i < source.Length && char.IsWhiteSpace(source[i])) i++;
                     if (i < source.Length && source[i] == '(') { tokens.Add(new(kind, default)); i++; continue; }
                 }
-                throw new FormatException($"Unsupported identifier '{name}' in a calc value.");
+                // A bare word (a round() rounding strategy, or anything
+                // else the value grammar does not place): carried as an
+                // identifier token so the parser can accept the strategy
+                // in position and still reject the token everywhere else
+                // (the old blanket throw becomes a parse-time throw).
+                tokens.Add(new(TokKind.Ident, default, name));
+                continue;
             }
             throw new FormatException($"Unexpected character '{c}' in a calc value.");
         }
@@ -459,7 +515,8 @@ public readonly record struct CssCalc
                 TokKind.FuncMin => ParseMinMax(isMin: true),
                 TokKind.FuncMax => ParseMinMax(isMin: false),
                 TokKind.FuncClamp => ParseClamp(),
-                _ => throw new FormatException("Expected a value or '(' in a calc value.")
+                TokKind.FuncRound => ParseRound(),
+                _ => throw new FormatException("Expected a value, a function or '(' in a calc value.")
             };
         }
 
@@ -497,6 +554,37 @@ public readonly record struct CssCalc
             if (Peek != TokKind.RParen) throw new FormatException("clamp() takes exactly three arguments.");
             pos++;
             return BuildClamp(min, value, max);
+        }
+
+        /// <summary>Parses a round() argument list: an optional
+        /// rounding strategy (nearest, up, down or to-zero, default
+        /// nearest) followed by two calc-sum arguments A and B.
+        /// The strategy arrives as an identifier token, which the
+        /// parser accepts only here and rejects everywhere else.</summary>
+        private CssCalc ParseRound()
+        {
+            var strategy = RoundStrategy.Nearest;
+            if (Peek == TokKind.Ident)
+            {
+                strategy = tokens[pos].Text.ToLowerInvariant() switch
+                {
+                    "nearest" => RoundStrategy.Nearest,
+                    "up" => RoundStrategy.Up,
+                    "down" => RoundStrategy.Down,
+                    "to-zero" => RoundStrategy.ToZero,
+                    var other => throw new FormatException($"round() takes nearest, up, down or to-zero as its strategy, not '{other}'."),
+                };
+                pos++;
+                if (Peek != TokKind.Comma) throw new FormatException("round() takes an optional strategy, then two values.");
+                pos++;
+            }
+            var a = ParseExpression();
+            if (Peek != TokKind.Comma) throw new FormatException("round() takes two values, A and B.");
+            pos++;
+            var b = ParseExpression();
+            if (Peek != TokKind.RParen) throw new FormatException("round() takes two values, A and B.");
+            pos++;
+            return BuildRound(strategy, a, b);
         }
     }
 }

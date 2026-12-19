@@ -42,7 +42,7 @@ public static class CssSupports
 {
     private static readonly HashSet<string> KnownProperties = new(StringComparer.Ordinal)
     {
-        "align-content", "align-items", "align-self", "background", "background-attachment", "background-color",
+        "align-content", "align-items", "align-self", "aspect-ratio", "background", "background-attachment", "background-color",
         "background-clip", "background-image", "background-origin", "background-position", "background-repeat",
         "background-size",
         "border", "border-bottom", "border-bottom-color", "border-bottom-style", "border-bottom-width",
@@ -59,7 +59,7 @@ public static class CssSupports
         "max-height", "max-width", "min-height", "min-width", "opacity", "outline", "outline-color",
         "outline-offset", "outline-style", "outline-width", "overflow", "padding",
         "padding-bottom", "padding-left", "padding-right", "padding-top", "position", "right",
-        "table-layout", "text-align", "top", "transform", "transform-origin", "vertical-align",
+        "table-layout", "text-align", "text-decoration", "top", "transform", "transform-origin", "vertical-align",
         "visibility", "white-space", "width", "word-break", "-webkit-box-orient", "-webkit-line-clamp",
     };
 

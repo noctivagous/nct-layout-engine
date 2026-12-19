@@ -230,8 +230,8 @@ public static class GridFormatting
             : new(GridTrackKind.Fixed, length.Resolve(context) ?? 0);
     }
 
-    /// <summary>True for a calc()/min()/max()/clamp() track size.
-    /// CssCalc already evaluates all four (including nesting, e.g.
+    /// <summary>True for a calc()/min()/max()/round()/clamp() track
+    /// size. CssCalc already evaluates all five (including nesting, e.g.
     /// MDN's `max(1rem, calc(50vw - 720px + 1rem))` first track,
     /// which plain CssLength.Parse rejects -- and one rejected
     /// track drops the whole template to the fallback).</summary>
@@ -239,6 +239,7 @@ public static class GridFormatting
         token.StartsWith("calc(", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("min(", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("max(", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("round(", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Resolves a math-function track size to a fixed
