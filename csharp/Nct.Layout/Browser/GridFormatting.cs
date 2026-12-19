@@ -21,8 +21,10 @@ public readonly record struct GridTrack(GridTrackKind Kind, double Value = 0, Gr
 /// covers repeat() with a numeric count, minmax(), min-content
 /// and max-content; named lines are collected alongside the tracks
 /// (ParseTemplateLines) and line-name placement resolves against
-/// them; repeat(auto-fill / auto-fit) raises
-/// FormatException. Two bounds keep untrusted CSS from forcing
+/// them; repeat(auto-fill / auto-fit) resolves its repetition
+/// count from the available size the caller passes (T4 usa-gov:
+/// repeat(auto-fit,minmax(275px,1fr)) fell back to one column and
+/// stacked every card vertically, +2126px). Two bounds keep untrusted CSS from forcing
 /// unbounded work: repeat() cannot nest (the grammar admits no
 /// repeat() inside a repeat() body, and Chrome drops such a
 /// declaration), and a template may expand to at most
@@ -66,15 +68,21 @@ public static class GridFormatting
     /// placement (grid-column: content-start and friends) resolves
     /// against this table (render-fixes batch 2, clusters I5/J4 --
     /// before this, bracket groups were skipped and items naming
-    /// lines could only auto-place).</summary>
-    public static (IReadOnlyList<GridTrack> Tracks, IReadOnlyList<IReadOnlyList<string>> LineNames) ParseTemplateLines(string source, CssLengthContext context)
+    /// lines could only auto-place). HasAutoFit reports whether any
+    /// repeat() used the auto-fit keyword, so the caller can
+    /// collapse the tracks no item occupies (auto-fill keeps them);
+    /// autoAvailable/autoGap size the repetition count (below), and
+    /// an indefinite axis resolves every auto repetition to one
+    /// track.</summary>
+    public static (IReadOnlyList<GridTrack> Tracks, IReadOnlyList<IReadOnlyList<string>> LineNames, bool HasAutoFit) ParseTemplateLines(string source, CssLengthContext context, double autoAvailable = double.PositiveInfinity, double autoGap = 0)
     {
         ArgumentNullException.ThrowIfNull(source);
         var builder = new TemplateBuilder();
+        bool hasAutoFit = false;
         foreach (var token in CssShorthand.Tokenize(source))
-            ExpandToken(token, builder, insideRepeat: false, context);
+            ExpandToken(token, builder, insideRepeat: false, context, autoAvailable, autoGap, ref hasAutoFit);
         if (builder.Tracks.Count == 0) throw new FormatException("Empty grid template.");
-        return (builder.Tracks, builder.Lines);
+        return (builder.Tracks, builder.Lines, hasAutoFit);
     }
 
     /// <summary>Accumulates tracks and the line-name lists around
@@ -96,7 +104,7 @@ public static class GridFormatting
         }
     }
 
-    private static void ExpandToken(string token, TemplateBuilder builder, bool insideRepeat, CssLengthContext context)
+    private static void ExpandToken(string token, TemplateBuilder builder, bool insideRepeat, CssLengthContext context, double autoAvailable, double autoGap, ref bool hasAutoFit)
     {
         if (token.StartsWith('[') && token.EndsWith(']'))
         {
@@ -110,10 +118,21 @@ public static class GridFormatting
                 throw new FormatException($"repeat() cannot be nested in a grid template: '{token}'.");
             var inner = token[7..^1];
             int comma = TopLevelComma(inner);
-            if (comma < 0 || !int.TryParse(inner[..comma].Trim(), out int count) || count < 1)
+            if (comma < 0)
+                throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
+            var countRaw = inner[..comma].Trim();
+            bool autoFit = countRaw.Equals("auto-fit", StringComparison.OrdinalIgnoreCase);
+            bool autoFill = !autoFit && countRaw.Equals("auto-fill", StringComparison.OrdinalIgnoreCase);
+            int count = 0;
+            if (!autoFit && !autoFill && (!int.TryParse(countRaw, out count) || count < 1))
                 throw new FormatException($"Unsupported repeat() in grid template: '{token}'.");
             var body = new TemplateBuilder();
-            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true, context);
+            foreach (var bodyToken in CssShorthand.Tokenize(inner[(comma + 1)..].Trim())) ExpandToken(bodyToken, body, insideRepeat: true, context, autoAvailable, autoGap, ref hasAutoFit);
+            if (autoFit || autoFill)
+            {
+                count = AutoRepeatCount(body.Tracks, context, autoAvailable, autoGap, token);
+                if (autoFit) hasAutoFit = true;
+            }
             if ((long)body.Tracks.Count * count > MaxExpandedTracks - builder.Tracks.Count)
                 throw new FormatException($"repeat() would expand a grid template past {MaxExpandedTracks} tracks: '{token}'.");
             for (int i = 0; i < count; i++)
@@ -131,6 +150,49 @@ public static class GridFormatting
             throw new FormatException($"A grid template may expand to at most {MaxExpandedTracks} tracks.");
         builder.AddTrack(ParseSingle(token, context));
     }
+
+    /// <summary>Resolves an auto-fill/auto-fit repetition count
+    /// from the axis's available size (CSS Grid 7.2.3.2): the
+    /// largest count whose minima plus gaps still fit, at least
+    /// one; an indefinite axis resolves to one track. Only
+    /// definite minima count (fixed, percentage with a base, a
+    /// minmax() with a definite min end): an auto, content-sized
+    /// or fraction minimum, or a zero total minimum, throws, and
+    /// the caller falls back exactly as it does for any other
+    /// unreadable template -- the old single-column fallback is
+    /// preserved for those shapes. A multi-track body sums its
+    /// minima (over-counting against sibling fixed tracks is
+    /// self-correcting: auto-fit collapses the surplus empties,
+    /// auto-fill keeps them at their fr share).</summary>
+    private static int AutoRepeatCount(IReadOnlyList<GridTrack> body, CssLengthContext context, double available, double gap, string token)
+    {
+        double minSum = 0;
+        foreach (var track in body) minSum += TrackMinimum(track, context, token);
+        if (!double.IsFinite(available)) return 1;
+        double unit = minSum + gap;
+        if (!(unit > 0))
+            throw new FormatException($"repeat(auto-fill/auto-fit, ...) needs a positive track minimum in this slice (got {minSum}px): '{token}'.");
+        long raw = (long)Math.Floor((available + gap) / unit);
+        if (raw > MaxExpandedTracks) return MaxExpandedTracks + 1;
+        return (int)Math.Max(1, raw);
+    }
+
+    private static double TrackMinimum(GridTrack track, CssLengthContext context, string token) => track.Kind switch
+    {
+        GridTrackKind.Fixed => track.Value,
+        GridTrackKind.Percent => context.PercentBase is { } basis ? track.Value / 100 * basis
+            : throw new FormatException($"repeat(auto-fill/auto-fit, ...) cannot resolve a percentage minimum without a base: '{token}'."),
+        GridTrackKind.MinMax => TrackEndMinimum(track.MinKind, track.MinValue, context, token),
+        _ => throw new FormatException($"repeat(auto-fill/auto-fit, ...) needs definite track minimums in this slice: '{token}'."),
+    };
+
+    private static double TrackEndMinimum(GridTrackKind kind, double value, CssLengthContext context, string token) => kind switch
+    {
+        GridTrackKind.Fixed => value,
+        GridTrackKind.Percent => context.PercentBase is { } basis ? value / 100 * basis
+            : throw new FormatException($"repeat(auto-fill/auto-fit, ...) cannot resolve a percentage minimum without a base: '{token}'."),
+        _ => throw new FormatException($"repeat(auto-fill/auto-fit, ...) needs a definite minimum end in this slice: '{token}'."),
+    };
 
     private static int TopLevelComma(string value)
     {

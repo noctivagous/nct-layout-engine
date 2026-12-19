@@ -4917,15 +4917,15 @@ public static class DocumentLayout
             var areas = ParseGridAreas(style?.Get("grid-template-areas"));
             IReadOnlyList<GridTrack>? colTemplate = null, rowTemplate = null;
             IReadOnlyList<IReadOnlyList<string>>? colLineNames = null, rowLineNames = null;
-            bool colTemplateFailed = false;
+            bool colTemplateFailed = false, colAutoFit = false, rowAutoFit = false;
             if (style?.Get("grid-template-columns") is { } colRaw && colRaw != "none")
             {
-                try { (colTemplate, colLineNames) = GridFormatting.ParseTemplateLines(colRaw, widthContext); }
+                try { (colTemplate, colLineNames, colAutoFit) = GridFormatting.ParseTemplateLines(colRaw, widthContext, contentWidth, columnGap); }
                 catch (FormatException) { note($"grid-template-columns '{colRaw}' is not supported in this slice; a single column is used."); colTemplateFailed = true; }
             }
             if (style?.Get("grid-template-rows") is { } rowRaw && rowRaw != "none")
             {
-                try { (rowTemplate, rowLineNames) = GridFormatting.ParseTemplateLines(rowRaw, widthContext); }
+                try { (rowTemplate, rowLineNames, rowAutoFit) = GridFormatting.ParseTemplateLines(rowRaw, widthContext, definiteContentHeight ?? double.PositiveInfinity, rowGap); }
                 catch (FormatException) { note($"grid-template-rows '{rowRaw}' is not supported; rows size to content."); }
             }
             if (colTemplateFailed || (colTemplate is null && areas is null))
@@ -5025,6 +5025,23 @@ public static class DocumentLayout
             // grid-auto-columns initial value (auto) -- the same
             // padding the row axis applies to its template below.
             if (colTracks.Count < columns) colTracks = colTracks.Concat(Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), columns - colTracks.Count)).ToArray();
+            // repeat(auto-fit, ...) collapses the tracks no item
+            // occupies (T4): unoccupied columns become zero-width
+            // fixed tracks before sizing, so fr distribution only
+            // sees live tracks, while line numbers stay stable for
+            // explicitly placed items. auto-fill keeps its empties
+            // (no flag, no collapse). A gap adjoining a collapsed
+            // track collapses with it (trackX/CellWidth below).
+            var collapsedCols = new HashSet<int>();
+            if (colAutoFit)
+            {
+                var occupied = new bool[columns];
+                foreach (var p in placed) for (int oc = p.Col; oc < p.Col + p.ColSpan && oc < columns; oc++) occupied[oc] = true;
+                var adjusted = colTracks.ToList();
+                for (int cc = 0; cc < columns && cc < adjusted.Count; cc++)
+                    if (!occupied[cc]) { adjusted[cc] = new(GridTrackKind.Fixed, 0); collapsedCols.Add(cc); }
+                colTracks = adjusted;
+            }
             (double Min, double Max) ColMeasure(int col)
             {
                 double min = 0, max = 0;
@@ -5038,14 +5055,24 @@ public static class DocumentLayout
                 }
                 return (min, max);
             }
-            var trackWidths = GridFormatting.ResolveTracks(colTracks, contentWidth, columnGap, ColMeasure, GridStretchAllowed(style, "justify-content"));
+            // Sizing sees the gaps the collapsed tracks gave up:
+            // ResolveTracks subtracts a gap per track pair, so the
+            // available size is widened by the collapsed pairs'
+            // share (trackX/CellWidth already place the live gaps).
+            int liveColGaps = 0;
+            for (int c = 1; c < colTracks.Count; c++) if (!collapsedCols.Contains(c - 1) && !collapsedCols.Contains(c)) liveColGaps++;
+            double colAvail = contentWidth + (colTracks.Count - 1 - liveColGaps) * columnGap;
+            var trackWidths = GridFormatting.ResolveTracks(colTracks, colAvail, columnGap, ColMeasure, GridStretchAllowed(style, "justify-content"));
             var trackX = new double[columns];
-            for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + columnGap;
+            for (int c = 1; c < columns; c++) trackX[c] = trackX[c - 1] + trackWidths[c - 1] + (collapsedCols.Contains(c - 1) || collapsedCols.Contains(c) ? 0 : columnGap);
             double CellWidth(int index)
             {
                 double w = 0;
                 for (int c = placed[index].Col; c < placed[index].Col + placed[index].ColSpan; c++) w += trackWidths[c];
-                return w + columnGap * (placed[index].ColSpan - 1);
+                int gaps = 0;
+                for (int c = placed[index].Col + 1; c < placed[index].Col + placed[index].ColSpan; c++)
+                    if (!collapsedCols.Contains(c - 1) && !collapsedCols.Contains(c)) gaps++;
+                return w + columnGap * gaps;
             }
 
             // ---- item measure at final widths (drives row sizing) ----
@@ -5075,6 +5102,21 @@ public static class DocumentLayout
             // ---- row sizing ----
             IReadOnlyList<GridTrack> rowTracks = rowTemplate ?? Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), rowCount).ToArray();
             if (rowTracks.Count < rowCount) rowTracks = rowTracks.Concat(Enumerable.Repeat(new GridTrack(GridTrackKind.Auto), rowCount - rowTracks.Count)).ToArray();
+            // Row-axis mirror of the auto-fit column collapse
+            // above: grid-auto-flow rarely leaves row holes, but
+            // an explicitly placed item can skip a row, and an
+            // auto-fit rows template must collapse it the same
+            // way rather than size it.
+            var collapsedRows = new HashSet<int>();
+            if (rowAutoFit)
+            {
+                var rowOccupied = new bool[rowCount];
+                foreach (var p in placed) for (int rr = p.Row; rr < p.Row + p.RowSpan && rr < rowCount; rr++) rowOccupied[rr] = true;
+                var rowAdjusted = rowTracks.ToList();
+                for (int rr = 0; rr < rowCount && rr < rowAdjusted.Count; rr++)
+                    if (!rowOccupied[rr]) { rowAdjusted[rr] = new(GridTrackKind.Fixed, 0); collapsedRows.Add(rr); }
+                rowTracks = rowAdjusted;
+            }
             (double Min, double Max) RowMeasure(int row)
             {
                 double h = 0;
@@ -5082,14 +5124,21 @@ public static class DocumentLayout
                     if (placed[index].Row == row && placed[index].RowSpan == 1) h = Math.Max(h, NaturalHeight(index));
                 return (h, h);
             }
-            var rowHeights = GridFormatting.ResolveTracks(rowTracks, definiteContentHeight ?? double.PositiveInfinity, rowGap, RowMeasure, GridStretchAllowed(style, "align-content"));
+            // Row-axis mirror of the collapsed-gap widening above.
+            int liveRowGaps = 0;
+            for (int r = 1; r < rowTracks.Count; r++) if (!collapsedRows.Contains(r - 1) && !collapsedRows.Contains(r)) liveRowGaps++;
+            double rowAvail = (definiteContentHeight ?? double.PositiveInfinity) + (rowTracks.Count - 1 - liveRowGaps) * rowGap;
+            var rowHeights = GridFormatting.ResolveTracks(rowTracks, rowAvail, rowGap, RowMeasure, GridStretchAllowed(style, "align-content"));
             var rowY = new double[rowCount];
-            for (int r = 1; r < rowCount; r++) rowY[r] = rowY[r - 1] + rowHeights[r - 1] + rowGap;
+            for (int r = 1; r < rowCount; r++) rowY[r] = rowY[r - 1] + rowHeights[r - 1] + (collapsedRows.Contains(r - 1) || collapsedRows.Contains(r) ? 0 : rowGap);
             double CellHeight(int index)
             {
                 double h = 0;
                 for (int r = placed[index].Row; r < placed[index].Row + placed[index].RowSpan && r < rowCount; r++) h += rowHeights[r];
-                return h + rowGap * (placed[index].RowSpan - 1);
+                int gaps = 0;
+                for (int r = placed[index].Row + 1; r < placed[index].Row + placed[index].RowSpan; r++)
+                    if (!collapsedRows.Contains(r - 1) && !collapsedRows.Contains(r)) gaps++;
+                return h + rowGap * gaps;
             }
 
             // ---- final layout: stretch auto-sized items to their

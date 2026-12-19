@@ -215,13 +215,25 @@ public static class BoxGeneration
         int counter = 0;
         string NewId() => $"box{++counter}";
         string DisplayOf(BrowserDocument.Node node) => styles.TryGetValue(node.Id, out var style) ? style.Get("display") ?? "inline" : "inline";
+        // A content-visibility:hidden subtree takes no part in
+        // box generation (CSS Contain 3, Tier-3 slice E): the
+        // element itself keeps its principal box (sized as if
+        // empty -- section 121 pins the kept fragment), but its
+        // children, text and generated content produce nothing
+        // (T4 usa-gov: the script-set hidden banner rendered its
+        // whole 96px subtree). content-visibility is not
+        // inherited: only the element's own computed value
+        // hides its subtree.
+        bool SubtreeHidden(BrowserDocument.Node node) => DisplayOf(node) != "none"
+            && styles.TryGetValue(node.Id, out var own) && own.Get("content-visibility") == "hidden";
         // Shadow DOM (slice 109): an element with a shadow root
         // renders the shadow root's children instead of its light
         // children. No slot assignment: a <slot> element renders
         // its own fallback children like any other element, and
         // light children without a slot produce no boxes.
         IReadOnlyList<BrowserDocument.Node> EffectiveChildren(BrowserDocument.Node node) =>
-            document.ShadowRootOf(node) is { } shadow ? shadow.Children : node.Children;
+            document.ShadowRootOf(node) is { } shadow ? shadow.Children
+            : SubtreeHidden(node) ? [] : node.Children;
         BoxKind KindFor(string display, string tag)
         {
             switch (display)
@@ -689,12 +701,15 @@ public static class BoxGeneration
         void BuildPseudo(BrowserDocument.Node origin, TreeDocument<BoxData>.Node parentBox, string pseudo)
         {
             if (pseudoStyles is null) return;
+            // Generated content belongs to the origin's subtree:
+            // a content-visibility:hidden origin produces none.
+            if (SubtreeHidden(origin)) return;
             var key = origin.Id + "::" + pseudo;
             if (!pseudoStyles.TryGetValue(key, out var pStyle)) return;
             var content = pStyle.Get("content");
             if (content is null) return;
             var pDisplay = pStyle.Get("display") ?? "inline";
-            if (pDisplay == "none") return;
+            if (pDisplay == "none" || pStyle.Get("content-visibility") == "hidden") return;
             var text = CssContent.ResolveText(content, name => origin.GetAttribute(name), out var unsupported);
             if (text is null) return;
             if (unsupported)
