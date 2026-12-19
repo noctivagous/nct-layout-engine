@@ -4487,6 +4487,29 @@ public static class DocumentLayout
                     {
                         double content = column ? ContentMain() : Math.Max(0, MinContentOuter(node, fontSize, style?.Get("white-space")) - m.Left - m.Right);
                         autoMinMain = Math.Min(Math.Max(0, content), maxMain);
+                        // The content-based minimum is capped by the
+                        // specified size suggestion: the preferred
+                        // main size when definite and not automatic
+                        // (width for row items, height for column
+                        // items -- flex-basis is not the preferred
+                        // size). Without the cap an item with a
+                        // definite preferred size never shrinks below
+                        // its min-content even when the author
+                        // constrained it smaller (debian .column:
+                        // width:50% with 1024px image content floored
+                        // at 1066 where Chrome floors at 682).
+                        // autoMinMain is border-box, so a content-box
+                        // specified size grows by the item's edges.
+                        double? specifiedMain = column
+                            ? Length(itemStyle, "height", Ctx(itemFont, FaceOf(itemStyle, FontFace.Default), definiteContentHeight, contentWidth, 0))
+                            : Length(itemStyle, "width", itemContext);
+                        if (specifiedMain is { } specM)
+                        {
+                            double specBorder = itemStyle?.Get("box-sizing") == "border-box" ? specM
+                                : specM + (column ? itemPadding.Top + itemPadding.Bottom + itemBorder.Top + itemBorder.Bottom
+                                                 : itemPadding.Left + itemPadding.Right + itemBorder.Left + itemBorder.Right);
+                            autoMinMain = Math.Min(autoMinMain, Math.Max(0, specBorder));
+                        }
                     }
                 }
                 flexItems.Add(new(id, Math.Max(0, hypothetical), grow, shrink, minMain, maxMain, column ? m.Top : m.Left, column ? m.Bottom : m.Right,
