@@ -1356,7 +1356,8 @@ public static class Cascade
         }
         // The incremental path collects the dirty element set from
         // the consumed marks (no matching here) and lets the resolve
-        // loop rebuild each dirty element's rule lists from scratch.
+        // loop refresh each dirty element's rule lists by role
+        // (retain-plus-retest: only the role's scope is re-proved).
         Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> rulesByElement;
         Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>> pseudoMatches;
         HashSet<string>? dirtyIds = null;
@@ -1855,21 +1856,27 @@ public static class Cascade
             }
         }
         long offerTicks = 0, resolveStyleTicks = 0, rematchTicks = 0;
-        // Rebuilds one dirty element's rule lists by role. Only
-        // rules that can flip for the role are tested (argued at
-        // each role): Changed tests rightmost rules keyed on the
-        // pass's changed keys (its own features moved); Fringe
-        // tests ancestor/:has rules keyed on changed keys (a
-        // neighbour's change reaches it through a scope);
-        // Structural tests the sibling/positional/:has rules scoped
-        // by its own keys (position moved); New tests everything
-        // its own keys can reach (no prior lists). Keyless rules
-        // are tested according to the role; keyless-stable sets
-        // persist across attr-only passes. Membership comes from
-        // the demand-driven shared match (one bucket walk per
-        // needed rule per pass, memoized).
+        // Rebuilds one dirty element's rule lists by role:
+        // retain-plus-retest. Entries outside the role's retest
+        // scope cannot flip (argued at each role) and are kept
+        // from the prior lists; only the scope is re-proved and
+        // merged. Replacing the lists (rather than merging) would
+        // drop the element's own still-matching rules — e.g. a
+        // Fringe head losing its `head{display:none}` entry.
+        // Changed tests rightmost rules keyed on the pass's
+        // changed keys (its own features moved); Fringe tests
+        // ancestor/:has rules keyed on changed keys (a neighbour's
+        // change reaches it through a scope); Structural tests the
+        // sibling/positional/:has rules scoped by its own keys
+        // (position moved); New tests everything its own keys can
+        // reach (no prior lists). Keyless rules are tested
+        // according to the role; keyless-stable sets persist
+        // across attr-only passes. Membership comes from the
+        // demand-driven shared match (one bucket walk per needed
+        // rule per pass, memoized).
         var rebuildKeys = new HashSet<string>(StringComparer.Ordinal);
         var testedRules = new HashSet<int>();
+        var retestScope = new HashSet<int>();
         void RefreshMatches(BrowserDocument.Node element, int role)
         {
             var rmStart = computeWatch.ElapsedTicks;
@@ -1880,6 +1887,47 @@ public static class Cascade
                 testedRules.Clear();
                 List<(CssRule Rule, CssOrigin Origin, int Order)>? list = null;
                 List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>? plist = null;
+                // The retest scope: every rule the role re-proves
+                // below. Prior entries outside it are retained
+                // verbatim; entries inside it are dropped and
+                // re-derived from current matches.
+                retestScope.Clear();
+                if ((role & RoleNew) == 0)
+                {
+                    if ((role & RoleChanged) != 0)
+                    {
+                        retestScope.UnionWith(scopeChanged!);
+                        retestScope.UnionWith(idx!.KeylessRightmost);
+                        if (langChanged) retestScope.UnionWith(idx.LangRules);
+                    }
+                    if ((role & RoleFringe) != 0)
+                    {
+                        retestScope.UnionWith(scopeChangedAncestor!);
+                        retestScope.UnionWith(scopeChangedHas!);
+                        retestScope.UnionWith(idx!.KeylessHasRules);
+                        if (langChanged)
+                        {
+                            retestScope.UnionWith(idx.LangRules);
+                            retestScope.UnionWith(idx.KeylessLangRules);
+                        }
+                    }
+                    if ((role & RoleStructural) != 0)
+                    {
+                        retestScope.UnionWith(scopeSibPos!);
+                        retestScope.UnionWith(idx!.HasRules);
+                        retestScope.UnionWith(idx.KeylessRightmost);
+                    }
+                    if (rulesByElement.TryGetValue(element.Id, out var priorList))
+                    {
+                        list = new List<(CssRule, CssOrigin, int)>(priorList.Count);
+                        foreach (var e in priorList) if (!retestScope.Contains(e.Order)) list.Add(e);
+                    }
+                    if (pseudoMatches.TryGetValue(element.Id, out var priorPseudo))
+                    {
+                        plist = new List<(CssRule, CssOrigin, int, string)>(priorPseudo.Count);
+                        foreach (var e in priorPseudo) if (!retestScope.Contains(e.Order)) plist.Add(e);
+                    }
+                }
                 void TestRule(int ridx, bool origin)
                 {
                     if (!testedRules.Add(ridx * 2 + (origin ? 1 : 0))) return;
@@ -1966,6 +2014,8 @@ public static class Cascade
                         foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
                     }
                 }
+                if (list is not null && list.Count == 0) list = null;
+                if (plist is not null && plist.Count == 0) plist = null;
                 if (list is null) rulesByElement.Remove(element.Id);
                 else rulesByElement[element.Id] = list;
                 if (plist is null) pseudoMatches.Remove(element.Id);
