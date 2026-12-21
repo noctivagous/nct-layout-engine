@@ -786,6 +786,15 @@ public sealed class BrowserSelector
         public bool HasState;
         public bool HasAncestorScan;
         public bool HasHost;
+        /// <summary>True when the rightmost compound has no direct
+        /// positive keyable test (#, ., tag, attribute) but carries
+        /// a :not at some depth (:not(.a), :not(:not(.a)),
+        /// :not(.a):hover): elements that match it need not carry
+        /// any of its decomposed keys, so keyed candidate lookup
+        /// cannot reach it — every dirty element re-tests it, like
+        /// a keyless rule. (A :not alongside a direct positive test,
+        /// div:not(.a), stays keyed: non-divs cannot match.)</summary>
+        public bool RightmostNegated;
         public readonly List<(char Kind, string Name)> RightmostKeys = new();
         public readonly List<(char Kind, string Name)> AncestorKeys = new();
         public readonly List<(char Kind, string Name)> HasArgKeys = new();
@@ -817,7 +826,36 @@ public sealed class BrowserSelector
             foreach (var t in part.Tests) CollectTest(t, bucket, info, ref wide);
             if (pi < parts.Count - 1 && (bucket.Count == before || wide)) info.HasKeylessAncestorCompound = true;
         }
+        // Rightmost negation: no direct positive keyable test but a
+        // :not at some depth of the rightmost compound (see the
+        // RightmostNegated note). The recursion descends into
+        // :is/:where/:not arguments; :has arguments are search
+        // spaces, not element tests, and stay out.
+        if (parts.Count > 0)
+        {
+            var last = parts[parts.Count - 1];
+            bool direct = false;
+            foreach (var t in last.Tests)
+                if (t.Kind is '#' or '.' or 't' or '[') { direct = true; break; }
+            if (!direct)
+                foreach (var t in last.Tests)
+                    if (TestOrArgsContainNot(t)) { info.RightmostNegated = true; break; }
+        }
         return info;
+    }
+
+    private static bool TestOrArgsContainNot(Simple t)
+    {
+        if (t.Kind == ':' && t.Name == "not") return true;
+        if (t.Args is null) return false;
+        // :has() arguments describe other elements' features, not
+        // the candidate's own negation — do not descend.
+        if (t.Name == "has") return false;
+        foreach (var a in t.Args)
+            foreach (var p in a.parts)
+                foreach (var s in p.Tests)
+                    if (TestOrArgsContainNot(s)) return true;
+        return false;
     }
 
     private static void CollectTest(Simple t, List<(char Kind, string Name)> bucket, SelectorInvalidationInfo info, ref bool wide)

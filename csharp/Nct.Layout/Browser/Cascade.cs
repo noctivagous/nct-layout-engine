@@ -766,6 +766,12 @@ public static class Cascade
         public readonly Dictionary<string, List<int>> AncestorByKey = new(StringComparer.Ordinal);
         public readonly Dictionary<string, List<int>> HasArgByKey = new(StringComparer.Ordinal);
         public readonly List<int> KeylessRightmost = new();
+        /// <summary>Rightmost-negated rules (:not without a direct
+        /// positive test — see SelectorInvalidationInfo): keyed
+        /// lookup cannot reach them from elements that match, so
+        /// every dirty element re-tests them in every role, like
+        /// keyless rules.</summary>
+        public readonly List<int> NegatedRightmost = new();
         public readonly HashSet<int> KeylessSet = new();
         /// <summary>Keyless-rightmost rules whose verdicts survive
         /// attr-only passes (universal, :root, :empty,
@@ -1066,6 +1072,7 @@ public static class Cascade
                 // without structure, interaction or child changes.
                 if (!info.HasState && !info.HasHas && !info.HasAncestorScan) index.KeylessStable.Add(i);
             }
+            if (info.RightmostNegated) index.NegatedRightmost.Add(i);
             if (info.HasAncestorScan) index.LangRules.Add(i);
             if (info.HasSiblingCombinator || info.HasStructural) index.SibPosRules.Add(i);
             if (info.HasHas) index.HasRules.Add(i);
@@ -1366,6 +1373,13 @@ public static class Cascade
         HashSet<int>? scopeChangedAncestor = null;
         HashSet<int>? scopeChangedHas = null;
         HashSet<int>? scopeSibPos = null;
+        // Negated-rightmost rules gated by changed keys, per role
+        // (a negated rule can only flip where a changed key reaches
+        // its scope — the set-based analogue of TestKeyed, since
+        // keyed lookup cannot enumerate them from the element).
+        HashSet<int>? negChangedScope = null;
+        HashSet<int>? negFringeScope = null;
+        HashSet<int>? negStructScope = null;
         bool langChanged = false;
         RuleIndex? idx = null;
         string? affectNote = null;
@@ -1513,6 +1527,14 @@ public static class Cascade
             }
             scopeSibPos = new HashSet<int>(idx.SibPosRules);
             scopeSibPos.UnionWith(idx.HasRules);
+            negChangedScope = new HashSet<int>(scopeChanged!);
+            negChangedScope.IntersectWith(idx.NegatedRightmost);
+            negFringeScope = new HashSet<int>(scopeChangedAncestor!);
+            negFringeScope.UnionWith(scopeChangedHas!);
+            negFringeScope.IntersectWith(idx.NegatedRightmost);
+            negStructScope = new HashSet<int>(scopeSibPos);
+            negStructScope.UnionWith(idx.HasRules);
+            negStructScope.IntersectWith(idx.NegatedRightmost);
             affectSrc.Append($" dirty={dirty.Count} attrs=[{string.Join(",", takenMarks!.AttrKinds)}] chkeys={changedKeys.Count} gR={scopeChanged!.Count} gA={scopeChangedAncestor!.Count} gH={scopeChangedHas!.Count}");
             affectNote = affectSrc.ToString();
             matchMs = computeWatch.ElapsedMilliseconds;
@@ -1871,7 +1893,11 @@ public static class Cascade
         // (position moved); New tests everything its own keys can
         // reach (no prior lists). Keyless rules are tested
         // according to the role; keyless-stable sets persist
-        // across attr-only passes. Membership comes from the
+        // across attr-only passes. Rightmost-negated rules (:not
+        // without a direct positive test) are unreachable by keyed
+        // lookup, so they are re-tested set-based through the
+        // role's changed-key-gated negated subset (New elements
+        // test them all). Membership comes from the
         // demand-driven shared match (one bucket walk per needed
         // rule per pass, memoized).
         var rebuildKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -1898,6 +1924,7 @@ public static class Cascade
                     {
                         retestScope.UnionWith(scopeChanged!);
                         retestScope.UnionWith(idx!.KeylessRightmost);
+                        retestScope.UnionWith(negChangedScope!);
                         if (langChanged) retestScope.UnionWith(idx.LangRules);
                     }
                     if ((role & RoleFringe) != 0)
@@ -1905,6 +1932,7 @@ public static class Cascade
                         retestScope.UnionWith(scopeChangedAncestor!);
                         retestScope.UnionWith(scopeChangedHas!);
                         retestScope.UnionWith(idx!.KeylessHasRules);
+                        retestScope.UnionWith(negFringeScope!);
                         if (langChanged)
                         {
                             retestScope.UnionWith(idx.LangRules);
@@ -1916,6 +1944,7 @@ public static class Cascade
                         retestScope.UnionWith(scopeSibPos!);
                         retestScope.UnionWith(idx!.HasRules);
                         retestScope.UnionWith(idx.KeylessRightmost);
+                        retestScope.UnionWith(negStructScope!);
                     }
                     if (rulesByElement.TryGetValue(element.Id, out var priorList))
                     {
@@ -1927,6 +1956,28 @@ public static class Cascade
                         plist = new List<(CssRule, CssOrigin, int, string)>(priorPseudo.Count);
                         foreach (var e in priorPseudo) if (!retestScope.Contains(e.Order)) plist.Add(e);
                     }
+                }
+                // Negation (:not without a direct positive test) is
+                // unreachable by keyed lookup, so it is re-tested
+                // set-based: the role's changed-key-gated negated
+                // subset (New elements, with no prior lists, test
+                // them all). Runs after retain-seeding so the
+                // re-proved entries merge with (not clobbered by)
+                // the retained ones.
+                void TestNegated(IEnumerable<int> scope)
+                {
+                    foreach (var ridx in scope)
+                    {
+                        TestRule(ridx, origin: false);
+                        if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true);
+                    }
+                }
+                if ((role & RoleNew) != 0) TestNegated(idx!.NegatedRightmost);
+                else
+                {
+                    if ((role & RoleChanged) != 0) TestNegated(negChangedScope!);
+                    if ((role & RoleFringe) != 0) TestNegated(negFringeScope!);
+                    if ((role & RoleStructural) != 0) TestNegated(negStructScope!);
                 }
                 void TestRule(int ridx, bool origin)
                 {
