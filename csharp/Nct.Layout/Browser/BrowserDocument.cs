@@ -79,6 +79,12 @@ public sealed class BrowserDocument
     public long JournalBaseVersion {get;private set;}
     public long JournalBaseStructuralVersion {get;private set;}
     public long Version {get;private set;}
+    /// <summary>Bumps on every Record no subscriber observes (parser
+    /// imports and sync internals stay silent by design). The
+    /// tracked-invalidation cascade snapshots it alongside Version: a
+    /// move it cannot see in the marks forces a full pass, because
+    /// silent structure changes are indescribable to the dirty set.</summary>
+    public long SilentVersion {get;private set;}
     /// <summary>Revision of the document tree and connected shadow trees used by layout.</summary>
     public long LayoutEpoch {get;private set;}
     // Counts all forest mutations, including creation of detached nodes.
@@ -254,7 +260,7 @@ public sealed class BrowserDocument
         // still banked so the next sync does not revert it.
         // Sync's own body clears the banking flag and stays
         // silent, as does parser-side structure.
-        if(!importing||BankScriptTombstones){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);}
+        if(!importing||BankScriptTombstones){var entry=new BrowserMutation(kind,id,oldParent,oldIndex,newParent,newIndex,Version,structural?tree.Version:null,attribute,oldValue);mutations.Add(entry);Mutated?.Invoke(entry);}else SilentVersion++;
         if(importing&&BankScriptTombstones)BankScriptTombstone(kind,id,attribute);
     }
     // Only script-reachable effects are banked; parser-side

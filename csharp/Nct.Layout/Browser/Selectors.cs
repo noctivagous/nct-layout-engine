@@ -447,6 +447,7 @@ public sealed class BrowserSelector
     private bool Match(BrowserDocument document,BrowserDocument.Node scope,BrowserDocument.Node node,int index,InteractionState? interaction) =>
         MatchCore(document,scope,node,index,out _,interaction);
 
+
     /// <summary>Match, also reporting the node that matched the
     /// selector's leftmost compound (the anchor point a :has()
     /// argument is judged against). In origin mode the final
@@ -758,6 +759,139 @@ public sealed class BrowserSelector
     /// scoped cascade evaluates it against the host
     /// explicitly.</summary>
     public bool UsesHost=>parts.Any(static p=>p.Tests.Any(static t=>t.Kind==':'&&(t.Name=="host"||t.Name=="host-context")));
+
+    /// <summary>The number of compounds (ancestor hops + the rightmost
+    /// one). A count above one means the selector has a non-rightmost
+    /// side whose keylessness forces wide re-testing.</summary>
+    public int CompoundCount=>parts.Count;
+
+    /// <summary>Invalidation features of one selector, for the tracked-invalidation
+    /// cascade (Tranche A): which change classes can alter this selector's matched
+    /// set, and which feature keys govern it. Keys are (kind, name) with kind one
+    /// of '#' (id), '.' (class token), 't' (lowercased tag), '[' (attribute name,
+    /// exact case — the match reads the attribute by this exact name). Rightmost
+    /// keys come from the selector's rightmost compound (the elements it matches
+    /// directly); ancestor keys from every other compound (elements elsewhere in
+    /// the tree whose change can alter a match through them); :has argument keys
+    /// name features inside :has() search spaces. A selector whose rightmost
+    /// compound carries no key (universal / pseudo-only) matches by tests no key
+    /// change describes, so any self-change re-tests it.</summary>
+    public sealed class SelectorInvalidationInfo
+    {
+        public bool HasSiblingCombinator;
+        public bool HasStructural;
+        public bool HasHas;
+        public bool HasSiblingAnchoredHas;
+        public bool HasDynamic;
+        public bool HasState;
+        public bool HasAncestorScan;
+        public bool HasHost;
+        public readonly List<(char Kind, string Name)> RightmostKeys = new();
+        public readonly List<(char Kind, string Name)> AncestorKeys = new();
+        public readonly List<(char Kind, string Name)> HasArgKeys = new();
+        /// <summary>True when some non-rightmost compound carries no
+        /// keyable test at all (:lang, :root, a bare structural test):
+        /// no key change can describe its matches, so any tree change
+        /// re-tests the rule.</summary>
+        public bool HasKeylessAncestorCompound;
+        public IEnumerable<(char Kind, string Name)> AllKeys => RightmostKeys.Concat(AncestorKeys).Concat(HasArgKeys);
+    }
+
+    /// <summary>Extracts this selector's invalidation features (see
+    /// SelectorInvalidationInfo). :not/:is/:where are transparent — their
+    /// arguments' features behave as the carrying compound's own. :has
+    /// arguments match OTHER elements (the search space), so their features
+    /// land in HasArgKeys; the anchor relation decides whether a sibling
+    /// insertion can satisfy the argument without touching the anchor.</summary>
+    public SelectorInvalidationInfo GetInvalidationInfo()
+    {
+        var info = new SelectorInvalidationInfo();
+        for (int pi = 0; pi < parts.Count; pi++)
+        {
+            var part = parts[pi];
+            if (pi > 0 && part.Relation is Relation.NextSibling or Relation.Sibling)
+                info.HasSiblingCombinator = true;
+            var bucket = pi == parts.Count - 1 ? info.RightmostKeys : info.AncestorKeys;
+            int before = bucket.Count;
+            bool wide = false;
+            foreach (var t in part.Tests) CollectTest(t, bucket, info, ref wide);
+            if (pi < parts.Count - 1 && (bucket.Count == before || wide)) info.HasKeylessAncestorCompound = true;
+        }
+        return info;
+    }
+
+    private static void CollectTest(Simple t, List<(char Kind, string Name)> bucket, SelectorInvalidationInfo info, ref bool wide)
+    {
+        (char Kind, string Name)? key = t.Kind switch
+        {
+            '#' => ('#', t.Name),
+            '.' => ('.', t.Name),
+            't' => ('t', t.Name.ToLowerInvariant()),
+            '[' => ('[', t.Name),
+            _ => null
+        };
+        if (key is { } k) bucket.Add(k);
+        if (t.Kind != ':') return;
+        // Dynamic pseudos are gated by the interaction snapshot (a change
+        // there forces a full pass until Tranche A4), so they never need a
+        // DOM-change widening. :has arguments are covered by the arg-key
+        // index (or the keyless-:has bucket); :host never matches in a
+        // document-scope pass. Every other keyless pseudo test can move
+        // matches without any key changing, so it widens the compound.
+        if (DynamicPseudos.Contains(t.Name)) { info.HasDynamic = true; return; }
+        if (t.Name == "has")
+        {
+            info.HasHas = true;
+            if (t.Args is null) return;
+            for (int ai = 0; ai < t.Args.Count; ai++)
+            {
+                var sub = t.Args[ai].GetInvalidationInfo();
+                info.HasArgKeys.AddRange(sub.RightmostKeys);
+                info.HasArgKeys.AddRange(sub.AncestorKeys);
+                info.HasArgKeys.AddRange(sub.HasArgKeys);
+                if (sub.HasSiblingCombinator) info.HasSiblingCombinator = true;
+                if (sub.HasStructural) info.HasStructural = true;
+                if (sub.HasDynamic) info.HasDynamic = true;
+                if (sub.HasState) info.HasState = true;
+                if (t.Anchors is not null && ai < t.Anchors.Count
+                    && t.Anchors[ai] is Relation.NextSibling or Relation.Sibling)
+                    info.HasSiblingAnchoredHas = true;
+            }
+            return;
+        }
+        if (t.Name is "host" or "host-context") { info.HasHost = true; return; }
+        wide = true;
+        if (StatePseudos.Contains(t.Name) || t.Name is "link" or "any-link") info.HasState = true;
+        else if (t.Name is "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
+            or "first-child" or "last-child" or "only-child" or "first-of-type" or "last-of-type" or "only-of-type"
+            or "empty") info.HasStructural = true;
+        else if (t.Name is "lang" or "dir") info.HasAncestorScan = true;
+        if (t.Name is "not" or "is" or "where")
+        {
+            if (t.Args is null) return;
+            foreach (var a in t.Args)
+            {
+                var sub = a.GetInvalidationInfo();
+                bucket.AddRange(sub.RightmostKeys);
+                bucket.AddRange(sub.AncestorKeys);
+                bucket.AddRange(sub.HasArgKeys);
+                if (sub.HasSiblingCombinator) info.HasSiblingCombinator = true;
+                if (sub.HasStructural) info.HasStructural = true;
+                if (sub.HasHas) info.HasHas = true;
+                if (sub.HasSiblingAnchoredHas) info.HasSiblingAnchoredHas = true;
+                if (sub.HasDynamic) info.HasDynamic = true;
+                if (sub.HasState) info.HasState = true;
+                if (sub.HasAncestorScan) info.HasAncestorScan = true;
+                if (sub.HasHost) info.HasHost = true;
+                // A fully keyless non-dynamic argument (a bare :lang, a
+                // state test with no keyable companion) matches by
+                // criteria no key describes — even alongside keyed
+                // siblings in the same transparent merge.
+                if (sub.RightmostKeys.Count == 0 && sub.AncestorKeys.Count == 0 && sub.HasArgKeys.Count == 0
+                    && !sub.HasDynamic) wide = true;
+            }
+        }
+    }
 
     /// <summary>True when node is the named element or one of its
     /// ancestors — the shape of :hover, :active and :focus-within,

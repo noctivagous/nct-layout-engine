@@ -163,6 +163,15 @@ public sealed class CssStylesheet
     private readonly List<string> layerOrder = [];
     private int nextOrder;
     private int anonymousLayers;
+    /// <summary>The cascade-relevant content identity: every rule
+    /// addition and layer registration folds into it, so two sheets
+    /// parsed from identical text carry the same hash. The tracked
+    /// cascade compares this instead of reference identity — the
+    /// host re-collects (and rebuilds the UA sheet per pass), so
+    /// references never survive a pass while content usually does.
+    /// Diagnostics, font faces and base URIs do not participate:
+    /// they cannot alter cascade matching or winner resolution.</summary>
+    internal int ContentHash { get; private set; }
     public CssOrigin Origin { get; init; } = CssOrigin.Author;
     /// <summary>The URL this sheet was fetched from: the base
     /// against which relative URLs inside the sheet resolve. A
@@ -183,7 +192,7 @@ public sealed class CssStylesheet
     public IReadOnlyList<string> LayerOrder => layerOrder.AsReadOnly();
     internal void RegisterLayer(string name)
     {
-        if (!layerOrder.Contains(name)) layerOrder.Add(name);
+        if (!layerOrder.Contains(name)) { layerOrder.Add(name); ContentHash = HashCode.Combine(ContentHash, name); }
     }
     /// <summary>A generated name segment for an anonymous layer;
     /// the parser composes it into the layer path and registers
@@ -220,11 +229,21 @@ public sealed class CssStylesheet
     /// (--name), whose names are case-sensitive by specification.</summary>
     internal static string NormalizeProperty(string property) => property.StartsWith("--", StringComparison.Ordinal) ? property : property.ToLowerInvariant();
     internal void AddDiagnostic(string diagnostic) => diagnostics.Add(diagnostic);
-    internal void AddRule(CssRule rule) => rules.Add(rule);
+    internal void AddRule(CssRule rule) { rules.Add(rule); NoteRule(rule); }
+    private void NoteRule(CssRule rule)
+    {
+        var h = new HashCode();
+        h.Add(rule.Selector.Source);
+        foreach (var d in rule.Declarations) h.Add(d);
+        h.Add(rule.Media);
+        h.Add(rule.Supports);
+        h.Add(rule.Layer);
+        ContentHash = HashCode.Combine(ContentHash, h.ToHashCode());
+    }
     internal void AddFontFace(CssFontFaceRule rule) => fontFaces.Add(rule);
     internal int NextOrder() => nextOrder++;
     public CssStylesheet Add(string selector, params CssDeclaration[] declarations)
-    { rules.Add(new(BrowserSelector.Parse(selector, nextOrder++), declarations)); return this; }
+    { var rule = new CssRule(BrowserSelector.Parse(selector, nextOrder++), declarations); rules.Add(rule); NoteRule(rule); return this; }
     public CssStylesheet Add(string selector, string declarations) => Add(selector, ParseDeclarations(declarations));
     /// <summary>Parses a declaration block or an inline style attribute. Property names are ASCII-lowercased; a trailing !important is recognised.
     /// Declaration-level error recovery follows CSS: a malformed declaration (no colon,
@@ -695,6 +714,415 @@ public static class Cascade
     /// computation) reads as absent and the overlay stays off.</summary>
     internal static (BrowserDocument Document, long Version, IReadOnlyDictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement, Dictionary<string, int> LayerRank, int RuleCount)? LastDocumentCascade { get; private set; }
 
+    // ---- Tranche A1: tracked invalidation -----------------------------------
+    // A per-document cascade tracker. Between passes the host's DOM mutations
+    // arrive here through the document's own Mutated event (id-keyed marks —
+    // no new DOM plumbing); a pass consumes the marks, re-matches only the
+    // rules whose invalidation keys intersect the change, re-resolves only
+    // the dirty elements (plus whatever the propagation compare pulls in),
+    // and reuses every other element's stored result. Anything the widening
+    // rules below do not cover falls back to today's full path for that pass
+    // (a documented rule, never a silent approximation). The tracker holds no
+    // document reference — marks are id strings — so a dead document's event
+    // dies with it and the ConditionalWeakTable entry goes with it.
+    private sealed class InvalidationMarks
+    {
+        /// <summary>Attribute changes with the baseline needed to
+        /// name the changed keys: the names touched plus the class,
+        /// id and removed-attribute state from before the pass's
+        /// first mark on the element. A rule can only flip for an
+        /// element when it tests a changed key (or is keyless), so
+        /// the rebuild tests exactly those.</summary>
+        public Dictionary<string, AttrChangeDetail> AttrChanged = new(StringComparer.Ordinal);
+        public sealed class AttrChangeDetail
+        {
+            public HashSet<string> Names = new(StringComparer.Ordinal);
+            public string? BaseClass;
+            public string? BaseId;
+            public bool ClassMarked;
+            public bool IdMarked;
+            public HashSet<string> RemovedAttrs = new(StringComparer.Ordinal);
+        }
+        /// <summary>Diagnostic only: attribute names touched per
+        /// pass (lets the field logs show what the DCL churn is).</summary>
+        public HashSet<string> AttrKinds = new(StringComparer.Ordinal);
+        public HashSet<string> TextChanged = new(StringComparer.Ordinal);
+        /// <summary>Structural parents with the all-children index
+        /// from which members shift (-1 when unknown: detach and
+        /// move always know theirs; treat unknown as everything).
+        /// Members before the index keep position (dirty for
+        /// :has-anchored matches); members at/after it shift
+        /// (their subtrees re-resolve for position-dependent
+        /// matches with descendant continuation).</summary>
+        public Dictionary<string, int> StructuralParents = new(StringComparer.Ordinal);
+        public HashSet<string> InsertedRoots = new(StringComparer.Ordinal);
+        public bool IsEmpty => AttrChanged.Count == 0 && TextChanged.Count == 0
+            && StructuralParents.Count == 0 && InsertedRoots.Count == 0;
+    }
+
+    private sealed class RuleIndex
+    {
+        public readonly Dictionary<string, List<int>> RightmostByKey = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<int>> AncestorByKey = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<int>> HasArgByKey = new(StringComparer.Ordinal);
+        public readonly List<int> KeylessRightmost = new();
+        public readonly HashSet<int> KeylessSet = new();
+        /// <summary>Keyless-rightmost rules whose verdicts survive
+        /// attr-only passes (universal, :root, :empty,
+        /// positional-only, dynamic): retained across them, rebuilt
+        /// on structural passes and snapshots.</summary>
+        public readonly HashSet<int> KeylessStable = new();
+        /// <summary>Rules with :lang/:dir-ancestor or bare
+        /// :lang/:dir compounds: a lang/dir change re-tests them on
+        /// the changed subtree.</summary>
+        public readonly HashSet<int> LangRules = new();
+        /// <summary>Rules with a sibling combinator or positional
+        /// test: structural members re-test the keyed ones.</summary>
+        public readonly HashSet<int> SibPosRules = new();
+        /// <summary>Every rule carrying :has (keyed or not):
+        /// structural members re-test the keyed ones.</summary>
+        public readonly HashSet<int> HasRules = new();
+        /// <summary>Keyless-rightmost rules carrying :has: fringe
+        /// elements re-test them (their spaces can cross a change).</summary>
+        public readonly List<int> KeylessHasRules = new();
+        /// <summary>Keyless-rightmost :lang/:dir rules: re-tested
+        /// wherever a lang/dir change reaches.</summary>
+        public readonly List<int> KeylessLangRules = new();
+        /// <summary>Whether any rule tests the style attribute.
+        /// Without one, a style-attribute change cannot move any
+        /// match (keys and tests never mention it), so it reuses
+        /// every rule list and only re-resolves values.</summary>
+        public bool AnyStyleRule;
+        public static string Key(char kind, string name) => kind + "\u0001" + name;
+        public void Add(Dictionary<string, List<int>> map, char kind, string name, int rule)
+        {
+            var key = Key(kind, name);
+            if (!map.TryGetValue(key, out var list)) map[key] = list = new List<int>();
+            if (!list.Contains(rule)) list.Add(rule);
+        }
+    }
+
+    private sealed class TrackedCascade
+    {
+        public long Version = -1;
+        public long SilentVersion = -1;
+        public List<CssStylesheet> SheetRefs = new();
+        public InteractionState? Interaction;
+        public CssMediaContext Media = CssMediaContext.Default;
+        public IReadOnlyDictionary<string, string>? InitialValues;
+        public RuleIndex Index = new();
+        public Dictionary<string, ComputedStyle> Styles = new(StringComparer.Ordinal);
+        public Dictionary<string, ComputedStyle> Pseudos = new(StringComparer.Ordinal);
+        public Dictionary<string, double> FontPx = new(StringComparer.Ordinal);
+        public Dictionary<string, FontSizeAnchor> Anchors = new(StringComparer.Ordinal);
+        public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement = new(StringComparer.Ordinal);
+        public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>> PseudoMatches = new(StringComparer.Ordinal);
+        /// <summary>Keyless-rightmost matched sets retained across
+        /// attr/text-only passes (no structure moved, so nothing
+        /// they test changed). Rebuilt on any structural pass.</summary>
+        public Dictionary<int, HashSet<string>> KeylessMatched = new();
+        public Dictionary<int, HashSet<string>> KeylessOriginMatched = new();
+        private InvalidationMarks marks = new();
+
+        public void OnMutated(BrowserDocument document, BrowserMutation m)
+        {
+            lock (marks)
+            {
+                switch (m.Kind)
+                {
+                    case "create":
+                    case "release":
+                    case "template":
+                    case "shadow":
+                        // No layout effect (detached create/release, template
+                        // contents, shadow attach — shadow trees never enter
+                        // the document cascade). The version still moved, so
+                        // the pass runs; with empty marks everything reuses.
+                        break;
+                    case "move":
+                        // A moved subtree resolves fully under its new
+                        // ancestors/siblings (matches and inherited inputs
+                        // both change); a fresh insert (no old parent) is
+                        // the same case with only the new side. The old
+                        // and new parents shift from the recorded indices
+                        // (a null index means the position is unknown, so
+                        // the whole group resolves).
+                        if (m.OldParentId is not null) NoteStructural(m.OldParentId, m.OldIndex);
+                        if (m.NewParentId is not null) NoteStructural(m.NewParentId, m.NewIndex);
+                        marks.InsertedRoots.Add(m.NodeId);
+                        break;
+                    case "detach":
+                        if (m.OldParentId is not null) NoteStructural(m.OldParentId, m.OldIndex);
+                        break;
+                    case "text":
+                        marks.TextChanged.Add(m.NodeId);
+                        break;
+                    default:
+                        // "attribute" (and any future layout-affecting kind).
+                        if (m.Attribute is not null)
+                        {
+                            if (!marks.AttrChanged.TryGetValue(m.NodeId, out var detail))
+                            {
+                                marks.AttrChanged[m.NodeId] = detail = new InvalidationMarks.AttrChangeDetail();
+                                var node = document.GetById(m.NodeId);
+                                detail.BaseClass = node?.GetAttribute("class");
+                                detail.BaseId = node?.GetAttribute("id");
+                            }
+                            detail.Names.Add(m.Attribute);
+                            marks.AttrKinds.Add(m.Attribute);
+                            // The earliest old value wins: later marks
+                            // in the same interval only move further.
+                            if (m.Attribute == "class" && !detail.ClassMarked)
+                            { detail.BaseClass = m.OldValue; detail.ClassMarked = true; }
+                            else if (m.Attribute == "id" && !detail.IdMarked)
+                            { detail.BaseId = m.OldValue; detail.IdMarked = true; }
+                            else if (m.Attribute != "class" && m.Attribute != "id" && m.OldValue is not null
+                                && document.GetById(m.NodeId)?.GetAttribute(m.Attribute) is null)
+                                detail.RemovedAttrs.Add(m.Attribute);
+                        }
+                        else marks.TextChanged.Add(m.NodeId);
+                        break;
+                }
+            }
+        }
+
+        private void NoteStructural(string parentId, int? fromIndex)
+        {
+            int from = fromIndex ?? -1;
+            if (marks.StructuralParents.TryGetValue(parentId, out var cur))
+            {
+                if (cur == -1) return;
+                if (from == -1 || from < cur) marks.StructuralParents[parentId] = from;
+            }
+            else marks.StructuralParents[parentId] = from;
+        }
+
+        public InvalidationMarks TakeMarks()
+        {
+            lock (marks)
+            {
+                var taken = marks;
+                marks = new InvalidationMarks();
+                return taken;
+            }
+        }
+
+        /// <summary>Decide full vs incremental. Returns null when the
+        /// incremental path may run (consuming the taken marks); otherwise
+        /// the documented fallback reason for a full pass. Sheets are
+        /// compared by reference identity — a re-parsed sheet is a new
+        /// object and correctly forces a full pass with a rebuilt index.</summary>
+        public string? TryBegin(BrowserDocument document, IReadOnlyList<CssStylesheet> sheets, CssMediaContext media, InteractionState? interaction, IReadOnlyDictionary<string, string>? initialValues, out InvalidationMarks taken)
+        {
+            taken = TakeMarks();
+            if (Version < 0) return "no-prior-pass";
+            if (document.SilentVersion != SilentVersion) return "silent-mutations";
+            if (!SheetsEqual(SheetRefs, sheets)) return "sheets-changed";
+            if (!media.Equals(Media)) return "media-changed";
+            if (!Equals(interaction, Interaction)) return "interaction-changed";
+            if (!ReferenceEquals(initialValues, InitialValues)) return "initial-values-changed";
+            return null;
+        }
+
+        public void Reset()
+        {
+            Version = -1;
+            SilentVersion = -1;
+            SheetRefs = new List<CssStylesheet>();
+            Index = new RuleIndex();
+            Styles = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+            Pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+            FontPx = new Dictionary<string, double>(StringComparer.Ordinal);
+            Anchors = new Dictionary<string, FontSizeAnchor>(StringComparer.Ordinal);
+            RulesByElement = new Dictionary<string, List<(CssRule, CssOrigin, int)>>(StringComparer.Ordinal);
+            PseudoMatches = new Dictionary<string, List<(CssRule, CssOrigin, int, string)>>(StringComparer.Ordinal);
+            KeylessMatched = new Dictionary<int, HashSet<string>>();
+            KeylessOriginMatched = new Dictionary<int, HashSet<string>>();
+        }
+    }
+
+    /// <summary>Sheets match when every position carries the same
+    /// origin and cascade content: reference-identical sheets match
+    /// trivially, and re-parsed sheets match when their content hash
+    /// (folded at rule/layer add time), rule count and layer count
+    /// agree. The residual 32-bit-collision risk is accepted and
+    /// noted: a collision would reuse styles across changed sheets,
+    /// and the shadow oracle guards every proving run.</summary>
+    private static bool SheetsEqual(List<CssStylesheet> a, IReadOnlyList<CssStylesheet> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (ReferenceEquals(x, y)) continue;
+            if (x.Origin != y.Origin || x.ContentHash != y.ContentHash
+                || x.Rules.Count != y.Rules.Count || x.LayerOrder.Count != y.LayerOrder.Count) return false;
+        }
+        return true;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BrowserDocument, TrackedCascade> Tracked = new();
+
+    /// <summary>Re-entry guard for the shadow oracle: the inner full
+    /// pass must not itself go incremental (or recurse).</summary>
+    [ThreadStatic]
+    private static bool ShadowFullOnly;
+
+    /// <summary>Whether the shadow oracle runs: every incremental pass also
+    /// computes the full cascade and diffs every computed value, throwing on
+    /// the first divergence. Off by default; the A1 proving runs set
+    /// NCT_CASCADE_SHADOW=1.</summary>
+    public static bool ShadowInvalidationEnabled =>
+        string.Equals(Environment.GetEnvironmentVariable("NCT_CASCADE_SHADOW"), "1", StringComparison.Ordinal);
+
+    /// <summary>Diffs left by the most recent shadow comparison (empty when
+    /// the paths agreed). A diagnostics surface only, like LastTimings.</summary>
+    public static IReadOnlyList<string> LastShadowDiffs { get; private set; } = [];
+
+    /// <summary>The most recent document-scope pass's incremental profile:
+    /// whether it ran incrementally, the fallback reason when it did not,
+    /// and the dirty/rematched counts when it did.</summary>
+    public static (bool WasIncremental, string? FallbackReason, int DirtyElements, int RematchedRules, string? AffectNote) LastIncremental
+    { get; private set; } = (false, "no-prior-pass", 0, 0, null);
+
+    private static void AddElementKeys(BrowserDocument.Node element, HashSet<string> into)
+    {
+        if (element.Name is { Length: > 0 } tag) into.Add(RuleIndex.Key('t', tag.ToLowerInvariant()));
+        if (element.GetAttribute("id") is { Length: > 0 } idAttr) into.Add(RuleIndex.Key('#', idAttr));
+        AddClassKeys(element.GetAttribute("class"), into);
+        // Attribute names are exact-case keys (the match reads the
+        // attribute by the test's exact name); the selector side adds
+        // both the raw and the lowercased spelling (below), so an
+        // HTML case difference still intersects here.
+        foreach (var kv in element.Attributes) into.Add(RuleIndex.Key('[', kv.Key));
+    }
+
+    private static void AddClassKeys(string? classAttr, HashSet<string> into)
+    {
+        if (classAttr is null) return;
+        foreach (var token in classAttr.Split([' ', '\t', '\r', '\n', '\f'], StringSplitOptions.RemoveEmptyEntries))
+            into.Add(RuleIndex.Key('.', token));
+    }
+
+    /// <summary>The keys whose tests could flip for this change:
+    /// keys present now but absent from the baseline, keys in the
+    /// baseline but gone now, and every touched non-class/id
+    /// attribute name (a value flip keeps the key but can flip
+    /// value tests). Tag never changes. A rule that tests none of
+    /// these (and is not keyless) cannot change verdicts anywhere
+    /// for this change.</summary>
+    private static void AddChangedKeys(BrowserDocument.Node element, InvalidationMarks.AttrChangeDetail detail, HashSet<string> into)
+    {
+        var live = new HashSet<string>(StringComparer.Ordinal);
+        var baseline = new HashSet<string>(StringComparer.Ordinal);
+        AddElementKeys(element, live);
+        if (element.Name is { Length: > 0 } tag) baseline.Add(RuleIndex.Key('t', tag.ToLowerInvariant()));
+        if (detail.BaseId is { Length: > 0 } baseId) baseline.Add(RuleIndex.Key('#', baseId));
+        AddClassKeys(detail.BaseClass, baseline);
+        foreach (var kv in element.Attributes)
+            if (!detail.RemovedAttrs.Contains(kv.Key)) baseline.Add(RuleIndex.Key('[', kv.Key));
+        foreach (var k in live) if (!baseline.Contains(k)) into.Add(k);
+        foreach (var k in baseline) if (!live.Contains(k)) into.Add(k);
+        foreach (var name in detail.Names)
+            if (name != "class" && name != "id") into.Add(RuleIndex.Key('[', name));
+    }
+
+    private static RuleIndex BuildRuleIndex((CssRule rule, CssOrigin Origin)[] allRules)
+    {
+        var index = new RuleIndex();
+        for (int i = 0; i < allRules.Length; i++)
+        {
+            var info = allRules[i].rule.Selector.GetInvalidationInfo();
+            foreach (var (kind, name) in info.RightmostKeys)
+            {
+                index.Add(index.RightmostByKey, kind, name, i);
+                // HTML attribute tests match case-insensitively through
+                // the parser's normalisation, but the key join is exact:
+                // carry both spellings so the intersection cannot miss.
+                if (kind == '[') index.Add(index.RightmostByKey, kind, name.ToLowerInvariant(), i);
+            }
+            foreach (var (kind, name) in info.AncestorKeys)
+            {
+                index.Add(index.AncestorByKey, kind, name, i);
+                if (kind == '[') index.Add(index.AncestorByKey, kind, name.ToLowerInvariant(), i);
+            }
+            foreach (var (kind, name) in info.HasArgKeys)
+            {
+                index.Add(index.HasArgByKey, kind, name, i);
+                if (kind == '[') index.Add(index.HasArgByKey, kind, name.ToLowerInvariant(), i);
+            }
+            if (info.RightmostKeys.Count == 0)
+            {
+                index.KeylessRightmost.Add(i);
+                index.KeylessSet.Add(i);
+                if (info.HasHas) index.KeylessHasRules.Add(i);
+                if (info.HasAncestorScan) index.KeylessLangRules.Add(i);
+                // Stable unless the verdict can move under an
+                // attr-only pass: state pseudos read attributes,
+                // :has args read other elements, :lang/:dir read
+                // ancestors. Everything else (universal, :root,
+                // :empty, positional-only, dynamic) is frozen
+                // without structure, interaction or child changes.
+                if (!info.HasState && !info.HasHas && !info.HasAncestorScan) index.KeylessStable.Add(i);
+            }
+            if (info.HasAncestorScan) index.LangRules.Add(i);
+            if (info.HasSiblingCombinator || info.HasStructural) index.SibPosRules.Add(i);
+            if (info.HasHas) index.HasRules.Add(i);
+            if (!index.AnyStyleRule)
+                foreach (var (kind, name) in info.RightmostKeys.Concat(info.AncestorKeys).Concat(info.HasArgKeys))
+                    if (kind == '[' && name == "style") { index.AnyStyleRule = true; break; }
+        }
+        return index;
+    }
+
+    private static bool StylesEqual(ComputedStyle a, ComputedStyle b)
+    {
+        if (a.MarginTopFromUserAgent != b.MarginTopFromUserAgent
+            || a.MarginBottomFromUserAgent != b.MarginBottomFromUserAgent) return false;
+        if (a.Values.Count != b.Values.Count) return false;
+        foreach (var (key, value) in a.Values)
+            if (!b.Values.TryGetValue(key, out var other) || other != value) return false;
+        return true;
+    }
+
+    private static List<string> DiffComputedStyles(
+        IReadOnlyDictionary<string, ComputedStyle> fullElements,
+        IReadOnlyDictionary<string, ComputedStyle> incrElements,
+        IReadOnlyDictionary<string, ComputedStyle> fullPseudos,
+        IReadOnlyDictionary<string, ComputedStyle> incrPseudos)
+    {
+        var diffs = new List<string>();
+        void DiffOne(string id, ComputedStyle f, ComputedStyle? g)
+        {
+            if (g is null) { diffs.Add($"{id}: missing in incremental"); return; }
+            if (StylesEqual(f, g)) return;
+            foreach (var (key, value) in f.Values)
+                if (!g.Values.TryGetValue(key, out var other) || other != value)
+                { diffs.Add($"{id} {key}: full='{value}' incr='{other ?? "<absent>"}'"); if (diffs.Count >= 10) return; }
+            foreach (var (key, value) in g.Values)
+                if (!f.Values.ContainsKey(key))
+                { diffs.Add($"{id} {key}: full=<absent> incr='{value}'"); if (diffs.Count >= 10) return; }
+            if (f.MarginTopFromUserAgent != g.MarginTopFromUserAgent || f.MarginBottomFromUserAgent != g.MarginBottomFromUserAgent)
+                diffs.Add($"{id}: margin-origin flags differ");
+        }
+        foreach (var (id, f) in fullElements)
+        {
+            DiffOne(id, f, incrElements.TryGetValue(id, out var g) ? g : null);
+            if (diffs.Count >= 10) break;
+        }
+        if (diffs.Count < 10)
+            foreach (var (id, g) in incrElements)
+                if (!fullElements.ContainsKey(id)) { diffs.Add($"{id}: extra in incremental"); if (diffs.Count >= 10) break; }
+        if (diffs.Count < 10)
+            foreach (var (id, f) in fullPseudos)
+            {
+                DiffOne(id, f, incrPseudos.TryGetValue(id, out var g) ? g : null);
+                if (diffs.Count >= 10) break;
+            }
+        return diffs;
+    }
+
     /// <summary>Equality for matched-set memo keys: the selector
     /// text compares ordinally (exact text only — a differently
     /// spaced or cased text is a miss, never a wrong hit).</summary>
@@ -779,6 +1207,24 @@ public static class Cascade
             if (layer is null) return important ? int.MinValue : int.MaxValue;
             var r = rank.TryGetValue(layer, out var found) ? found : rank.Count;
             return important ? -r : r;
+        }
+        // Tranche A1: full vs incremental for document-scope
+        // computations. A scoped (shadow) computation always runs the
+        // full path — the tracker's marks, matches and stored styles
+        // are document-scoped. The fallback reasons are the documented
+        // full-cascade rules: anything the widening below does not
+        // cover runs today's path for that pass.
+        TrackedCascade? tctx = null;
+        InvalidationMarks? takenMarks = null;
+        string? incrementalFallback = "scoped-computation";
+        bool wantShadow = false;
+        if (scopeRoot is null)
+        {
+            incrementalFallback = null;
+            tctx = Tracked.GetValue(document, static doc => { var s = new TrackedCascade(); doc.Mutated += m => s.OnMutated(doc, m); return s; });
+            if (ShadowFullOnly) incrementalFallback = "shadow-full";
+            else incrementalFallback = tctx.TryBegin(document, stylesheets, media, interaction, initialValues, out takenMarks);
+            wantShadow = ShadowInvalidationEnabled;
         }
         // Rule matching, indexed (responsiveness work): a full
         // document walk per rule made the cascade scale as
@@ -865,36 +1311,218 @@ public static class Cascade
             matchMemo[memoKey] = computed;
             return computed;
         }
-        var matches = allRules.Select((entry, index) =>
-            (entry.rule, entry.Origin, order: index, ids: MatchedSet(entry.rule, origin: false))).ToArray();
-        var matchMs = computeWatch.ElapsedMilliseconds;
-        var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
-        var rulesByElement = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>(StringComparer.Ordinal);
-        foreach (var (rule, origin, order, ids) in matches)
-            foreach (var id in ids)
-            {
-                if (!rulesByElement.TryGetValue(id, out var list)) rulesByElement[id] = list = new List<(CssRule, CssOrigin, int)>();
-                list.Add((rule, origin, order));
-            }
-        // Pseudo-element rules get the same treatment: their
-        // origin matches are computed ONCE per rule (indexed like
-        // element rules), not once per element per rule. The
-        // per-element × per-rule MatchesOrigin scan this replaces
-        // was the cascade's dominant cost on real pages — a
-        // framework sheet carries hundreds of ::before/::after
-        // rules, and 4,350 elements × 2 pseudos × hundreds of
-        // rules is millions of ancestor-walking matches.
-        var pseudoMatches = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>>(StringComparer.Ordinal);
-        foreach (var (rule, origin, order) in pseudoRules)
+        // The full match runs for the fallback path and for the
+        // shadow oracle (which compares it against the incremental
+        // pass). The incremental path skips it unless shadowed.
+        bool needFullMatch = incrementalFallback is not null || (tctx is not null && wantShadow);
+        Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>? fullRulesByElement = null;
+        Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>>? fullPseudoMatches = null;
+        long matchMs = 0;
+        if (needFullMatch)
         {
-            var pseudo = rule.Selector.PseudoElement;
-            if (pseudo is not "before" and not "after") continue;
-            var ids = MatchedSet(rule, origin: true);
-            foreach (var id in ids)
+            var matches = allRules.Select((entry, index) =>
+                (entry.rule, entry.Origin, order: index, ids: MatchedSet(entry.rule, origin: false))).ToArray();
+            matchMs = computeWatch.ElapsedMilliseconds;
+            var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
+            fullRulesByElement = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>(StringComparer.Ordinal);
+            foreach (var (rule, origin, order, ids) in matches)
             {
-                if (!pseudoMatches.TryGetValue(id, out var list)) pseudoMatches[id] = list = new List<(CssRule, CssOrigin, int, string)>();
-                list.Add((rule, origin, order, pseudo));
+                foreach (var id in ids)
+                {
+                    if (!fullRulesByElement.TryGetValue(id, out var list)) fullRulesByElement[id] = list = new List<(CssRule, CssOrigin, int)>();
+                    list.Add((rule, origin, order));
+                }
             }
+            // Pseudo-element rules get the same treatment: their
+            // origin matches are computed ONCE per rule (indexed like
+            // element rules), not once per element per rule. The
+            // per-element × per-rule MatchesOrigin scan this replaces
+            // was the cascade's dominant cost on real pages — a
+            // framework sheet carries hundreds of ::before/::after
+            // rules, and 4,350 elements × 2 pseudos × hundreds of
+            // rules is millions of ancestor-walking matches.
+            fullPseudoMatches = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>>(StringComparer.Ordinal);
+            foreach (var (rule, origin, order) in pseudoRules)
+            {
+                var pseudo = rule.Selector.PseudoElement;
+                if (pseudo is not "before" and not "after") continue;
+                var ids = MatchedSet(rule, origin: true);
+                foreach (var id in ids)
+                {
+                    if (!fullPseudoMatches.TryGetValue(id, out var list)) fullPseudoMatches[id] = list = new List<(CssRule, CssOrigin, int, string)>();
+                    list.Add((rule, origin, order, pseudo));
+                }
+            }
+        }
+        // The incremental path collects the dirty element set from
+        // the consumed marks (no matching here) and lets the resolve
+        // loop rebuild each dirty element's rule lists from scratch.
+        Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> rulesByElement;
+        Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>> pseudoMatches;
+        HashSet<string>? dirtyIds = null;
+        Dictionary<string, int>? dirtyRoles = null;
+        HashSet<int>? scopeChanged = null;
+        HashSet<int>? scopeChangedAncestor = null;
+        HashSet<int>? scopeChangedHas = null;
+        HashSet<int>? scopeSibPos = null;
+        bool langChanged = false;
+        RuleIndex? idx = null;
+        string? affectNote = null;
+        bool structuralUnchanged = true;
+        // Dirty elements carry a role: Changed (own features moved),
+        // Fringe (a neighbour's change can reach them through an
+        // ancestor, sibling or :has scope), Structural (position or
+        // siblings moved) or New (no prior lists). The rebuild tests
+        // exactly the rules that can flip for the role.
+        const int RoleChanged = 1;
+        const int RoleFringe = 2;
+        const int RoleStructural = 4;
+        const int RoleNew = 8;
+        if (tctx is not null && incrementalFallback is null)
+        {
+            idx = tctx.Index;
+            structuralUnchanged = takenMarks!.StructuralParents.Count == 0 && takenMarks.InsertedRoots.Count == 0;
+            var dirty = new HashSet<string>(StringComparer.Ordinal);
+            var roles = new Dictionary<string, int>(StringComparer.Ordinal);
+            var changedKeys = new HashSet<string>(StringComparer.Ordinal);
+            dirtyRoles = roles;
+            void MarkDirty(BrowserDocument.Node e, int role)
+            {
+                dirty.Add(e.Id);
+                if (roles.TryGetValue(e.Id, out var cur)) roles[e.Id] = cur | role;
+                else roles[e.Id] = role;
+            }
+            void AddSubtree(BrowserDocument.Node e, int role)
+            {
+                foreach (var d in document.Descendants(e))
+                    if (d.Kind == BrowserNodeKind.Element) MarkDirty(d, role);
+            }
+            void AddChainAndUncles(BrowserDocument.Node e, int role)
+            {
+                // The ancestor chain (:has anchors above the change)
+                // plus every ancestor's sibling group (a
+                // sibling-anchored :has can anchor at an uncle).
+                for (var a = e.Parent; a is not null; a = a.Parent)
+                {
+                    if (a.Kind == BrowserNodeKind.Element) MarkDirty(a, role);
+                    foreach (var s in a.Children)
+                        if (s.Kind == BrowserNodeKind.Element) MarkDirty(s, role);
+                }
+            }
+            void AddFollowingSubtrees(BrowserDocument.Node e, int role)
+            {
+                // A sibling combinator with descendant continuation
+                // reads the changed element from following subtrees
+                // (E.foo + F .desc flips D under F).
+                var par = e.Parent;
+                if (par is null) return;
+                bool past = false;
+                foreach (var s in par.Children)
+                {
+                    if (!past) { if (s.Id == e.Id) past = true; continue; }
+                    if (s.Kind != BrowserNodeKind.Element) continue;
+                    MarkDirty(s, role);
+                    AddSubtree(s, role);
+                }
+            }
+            var affectSrc = new System.Text.StringBuilder();
+            affectSrc.Append($"buckets=kr{idx.KeylessRightmost.Count}");
+            int affectMark = dirty.Count;
+            void NoteSrc(string label)
+            {
+                affectSrc.Append($" {label}+{dirty.Count - affectMark}");
+                affectMark = dirty.Count;
+            }
+            var langKey = RuleIndex.Key('[', "lang");
+            var dirKey = RuleIndex.Key('[', "dir");
+            foreach (var (id, detail) in takenMarks!.AttrChanged)
+            {
+                var node = document.GetById(id);
+                // Detached or released: drop its inversion entries
+                // (the stored styles prune at commit). Nothing else
+                // can observe it.
+                if (node is null || node.Kind != BrowserNodeKind.Element || !document.IsConnected(node))
+                {
+                    tctx.RulesByElement.Remove(id);
+                    tctx.PseudoMatches.Remove(id);
+                    roles.Remove(id);
+                    continue;
+                }
+                var ck = new HashSet<string>(StringComparer.Ordinal);
+                AddChangedKeys(node, detail, ck);
+                foreach (var k in ck) changedKeys.Add(k);
+                if (ck.Contains(langKey) || ck.Contains(dirKey)) langChanged = true;
+                MarkDirty(node, RoleChanged);
+                AddSubtree(node, RoleFringe);
+                AddChainAndUncles(node, RoleFringe);
+                AddFollowingSubtrees(node, RoleFringe);
+            }
+            NoteSrc("attr");
+            foreach (var (pid, from) in takenMarks.StructuralParents)
+            {
+                var pnode = document.GetById(pid);
+                if (pnode is null || !document.IsConnected(pnode)) continue;
+                // The parent itself can flip :empty; every member
+                // re-resolves for position and sibling-combinator
+                // scope; members at/after the shift index additionally
+                // resolve their subtrees (a position-tested ancestor
+                // with descendant continuation reads the new
+                // position). The chain and uncles cover :has anchors
+                // looking down at the group.
+                if (pnode.Kind == BrowserNodeKind.Element) MarkDirty(pnode, RoleStructural);
+                int n = 0;
+                foreach (var child in pnode.Children)
+                {
+                    if (child.Kind == BrowserNodeKind.Element)
+                    {
+                        MarkDirty(child, RoleStructural);
+                        if (from < 0 || n >= from) AddSubtree(child, RoleStructural);
+                    }
+                    n++;
+                }
+                AddChainAndUncles(pnode, RoleFringe);
+            }
+            NoteSrc("struct");
+            foreach (var rid in takenMarks.InsertedRoots)
+            {
+                var rnode = document.GetById(rid);
+                if (rnode is null || !document.IsConnected(rnode)) continue;
+                MarkDirty(rnode, RoleNew);
+                AddSubtree(rnode, RoleNew);
+                AddChainAndUncles(rnode, RoleFringe);
+            }
+            NoteSrc("ins");
+            // Text edits need no cascade work at all: the text node
+            // persists (a removal is a structural detach instead),
+            // so :empty cannot flip; :has search spaces are
+            // element-only; and content never enters winner
+            // resolution. The marks are consumed and dropped.
+            NoteSrc("text");
+            // Rules keyed on any changed key, by map. A rule that
+            // tests none of these (and is not keyless) cannot flip
+            // for any element this pass.
+            scopeChanged = new HashSet<int>();
+            scopeChangedAncestor = new HashSet<int>();
+            scopeChangedHas = new HashSet<int>();
+            foreach (var k in changedKeys)
+            {
+                if (idx.RightmostByKey.TryGetValue(k, out var rl)) foreach (var r in rl) scopeChanged!.Add(r);
+                if (idx.AncestorByKey.TryGetValue(k, out var al)) foreach (var r in al) scopeChangedAncestor!.Add(r);
+                if (idx.HasArgByKey.TryGetValue(k, out var hl)) foreach (var r in hl) scopeChangedHas!.Add(r);
+            }
+            scopeSibPos = new HashSet<int>(idx.SibPosRules);
+            scopeSibPos.UnionWith(idx.HasRules);
+            affectSrc.Append($" dirty={dirty.Count} attrs=[{string.Join(",", takenMarks!.AttrKinds)}] chkeys={changedKeys.Count} gR={scopeChanged!.Count} gA={scopeChangedAncestor!.Count} gH={scopeChangedHas!.Count}");
+            affectNote = affectSrc.ToString();
+            matchMs = computeWatch.ElapsedMilliseconds;
+            rulesByElement = tctx.RulesByElement;
+            pseudoMatches = tctx.PseudoMatches;
+            dirtyIds = dirty;
+        }
+        else
+        {
+            rulesByElement = fullRulesByElement!;
+            pseudoMatches = fullPseudoMatches!;
         }
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
@@ -1226,7 +1854,125 @@ public static class Cascade
                 effSeedFontPx = overlayFontPx;
             }
         }
-        long offerTicks = 0, resolveStyleTicks = 0;
+        long offerTicks = 0, resolveStyleTicks = 0, rematchTicks = 0;
+        // Rebuilds one dirty element's rule lists by role. Only
+        // rules that can flip for the role are tested (argued at
+        // each role): Changed tests rightmost rules keyed on the
+        // pass's changed keys (its own features moved); Fringe
+        // tests ancestor/:has rules keyed on changed keys (a
+        // neighbour's change reaches it through a scope);
+        // Structural tests the sibling/positional/:has rules scoped
+        // by its own keys (position moved); New tests everything
+        // its own keys can reach (no prior lists). Keyless rules
+        // are tested according to the role; keyless-stable sets
+        // persist across attr-only passes. Membership comes from
+        // the demand-driven shared match (one bucket walk per
+        // needed rule per pass, memoized).
+        var rebuildKeys = new HashSet<string>(StringComparer.Ordinal);
+        var testedRules = new HashSet<int>();
+        void RefreshMatches(BrowserDocument.Node element, int role)
+        {
+            var rmStart = computeWatch.ElapsedTicks;
+            try
+            {
+                rebuildKeys.Clear();
+                AddElementKeys(element, rebuildKeys);
+                testedRules.Clear();
+                List<(CssRule Rule, CssOrigin Origin, int Order)>? list = null;
+                List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>? plist = null;
+                void TestRule(int ridx, bool origin)
+                {
+                    if (!testedRules.Add(ridx * 2 + (origin ? 1 : 0))) return;
+                    var (rule, o) = (allRules[ridx].rule, allRules[ridx].Origin);
+                    if (rule.Selector.PseudoElement is null && origin) return;
+                    bool isKeyless = idx!.KeylessSet.Contains(ridx);
+                    HashSet<string>? set = null;
+                    if (isKeyless && idx.KeylessStable.Contains(ridx))
+                    {
+                        var retained = origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched;
+                        if (structuralUnchanged) retained.TryGetValue(ridx, out set);
+                    }
+                    if (set is null)
+                    {
+                        set = MatchedSet(rule, origin);
+                        if (isKeyless && idx.KeylessStable.Contains(ridx) && !structuralUnchanged)
+                            (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched)[ridx] = set;
+                    }
+                    if (!set.Contains(element.Id)) return;
+                    if (origin)
+                    {
+                        var pseudo = rule.Selector.PseudoElement!;
+                        if (pseudo is "before" or "after")
+                        {
+                            plist ??= new List<(CssRule, CssOrigin, int, string)>();
+                            plist.Add((rule, o, ridx, pseudo));
+                        }
+                        return;
+                    }
+                    list ??= new List<(CssRule, CssOrigin, int)>();
+                    list.Add((rule, o, ridx));
+                }
+                void TestKeyed(HashSet<int> scope)
+                {
+                    foreach (var k in rebuildKeys)
+                    {
+                        if (!idx!.RightmostByKey.TryGetValue(k, out var rl)) continue;
+                        foreach (var ridx in rl)
+                        {
+                            if (!scope.Contains(ridx)) continue;
+                            TestRule(ridx, origin: false);
+                            if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true);
+                        }
+                    }
+                }
+                if ((role & RoleNew) != 0)
+                {
+                    // No prior lists: every keyed rule plus keyless.
+                    foreach (var k in rebuildKeys)
+                    {
+                        if (!idx!.RightmostByKey.TryGetValue(k, out var rl)) continue;
+                        foreach (var ridx in rl)
+                        {
+                            TestRule(ridx, origin: false);
+                            if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true);
+                        }
+                    }
+                    if (langChanged) foreach (var ridx in idx!.LangRules) { TestRule(ridx, origin: false); }
+                    foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                }
+                else
+                {
+                    if ((role & RoleChanged) != 0)
+                    {
+                        TestKeyed(scopeChanged!);
+                        if (langChanged) foreach (var ridx in idx!.LangRules) { TestRule(ridx, origin: false); }
+                        foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                    }
+                    if ((role & RoleFringe) != 0)
+                    {
+                        TestKeyed(scopeChangedAncestor!);
+                        TestKeyed(scopeChangedHas!);
+                        foreach (var ridx in idx!.KeylessHasRules) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                        if (langChanged)
+                        {
+                            foreach (var ridx in idx!.LangRules) { TestRule(ridx, origin: false); }
+                            foreach (var ridx in idx!.KeylessLangRules) { TestRule(ridx, origin: false); }
+                        }
+                    }
+                    if ((role & RoleStructural) != 0)
+                    {
+                        TestKeyed(scopeSibPos!);
+                        TestKeyed(idx!.HasRules);
+                        foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                    }
+                }
+                if (list is null) rulesByElement.Remove(element.Id);
+                else rulesByElement[element.Id] = list;
+                if (plist is null) pseudoMatches.Remove(element.Id);
+                else pseudoMatches[element.Id] = plist;
+            }
+            finally { rematchTicks += computeWatch.ElapsedTicks - rmStart; }
+        }
         // Descendants is preorder, so an element's parent is always computed before the element itself.
         // In a scoped computation the walk starts inside the scope;
         // the scope's own parent style is the caller's seed (the
@@ -1242,6 +1988,26 @@ public static class Cascade
         // (geometry backlog, heights cluster, 2026-12-05).
         foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
+            if (dirtyIds is not null && !dirtyIds.Contains(element.Id)
+                && tctx!.Styles.TryGetValue(element.Id, out var reused)
+                && tctx.FontPx.TryGetValue(element.Id, out var reusedPx)
+                && tctx.Anchors.TryGetValue(element.Id, out var reusedAnchor))
+            {
+                // Clean: reuse the stored result. The walk is
+                // preorder, so descendants read this entry as their
+                // parent style exactly as if it recomputed.
+                result.Add(element.Id, reused);
+                fontSizePx[element.Id] = reusedPx;
+                fontSizeAnchor[element.Id] = reusedAnchor;
+                if (scopeRoot is null && !rootSeen && (element.Parent is null || element.Parent.Kind != BrowserNodeKind.Element))
+                { rootFontPx = reusedPx; rootSeen = true; }
+                if (tctx.Pseudos.TryGetValue(element.Id + "::before", out var reusedBefore))
+                    pseudos[element.Id + "::before"] = reusedBefore;
+                if (tctx.Pseudos.TryGetValue(element.Id + "::after", out var reusedAfter))
+                    pseudos[element.Id + "::after"] = reusedAfter;
+                continue;
+            }
+            if (dirtyIds is not null && dirtyRoles!.TryGetValue(element.Id, out var elementRole)) RefreshMatches(element, elementRole);
             var offerStart = computeWatch.ElapsedTicks;
             var (winners, runners, Offer, OfferValue) = NewOfferSet();
             if (rulesByElement.TryGetValue(element.Id, out var elementRules))
@@ -1637,6 +2403,26 @@ public static class Cascade
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
             fontSizeAnchor[element.Id] = anchor;
+            // Inherited propagation: a dirty element whose resolved
+            // values changed pulls its descendants in — preorder
+            // reaches them after this mark lands. Unchanged values
+            // stop the propagation here; the stored subtree stays
+            // valid. Elements new since the prior pass have no prior
+            // entry; their subtrees are already dirty from the marks.
+            if (dirtyIds is not null && tctx!.Styles.TryGetValue(element.Id, out var prior)
+                && !StylesEqual(prior, style))
+            {
+                // Inherited values changed under this element: pull
+                // the subtree in as Fringe (their own features are
+                // unchanged; only ancestor-fed values moved).
+                foreach (var d in document.Descendants(element))
+                    if (d.Kind == BrowserNodeKind.Element)
+                    {
+                        dirtyIds.Add(d.Id);
+                        if (dirtyRoles!.TryGetValue(d.Id, out var cur)) dirtyRoles[d.Id] = cur | RoleFringe;
+                        else dirtyRoles[d.Id] = RoleFringe;
+                    }
+            }
             // The document element (the first element in document
             // scope whose parent is not an element) sets the rem
             // base for everything after it in the walk, including
@@ -1663,10 +2449,98 @@ public static class Cascade
         // The :host-merged host style publishes as the host's
         // entry, so the caller merges it over the document style.
         if (overlayHost is not null && effSeedStyle is not null) result[overlayHost.Id] = effSeedStyle;
+        bool wasIncremental = tctx is not null && incrementalFallback is null && !ShadowFullOnly;
+        if (wasIncremental && wantShadow)
+        {
+            // Shadow oracle: the full cascade over the same inputs,
+            // diffed value-by-value against the incremental result.
+            // A divergence throws (resetting the tracker, so the next
+            // pass rebuilds from a full one) — the proving runs set
+            // NCT_CASCADE_SHADOW=1 to arm it. The inner full pass does
+            // not snapshot (ShadowFullOnly) and its statics publish is
+            // overwritten below.
+            ShadowFullOnly = true;
+            try
+            {
+                var (shadowElements, shadowPseudos) = ComputeCore(document, stylesheets, media, initialValues, interaction);
+                var diffs = DiffComputedStyles(shadowElements, result, shadowPseudos, pseudos);
+                LastShadowDiffs = diffs;
+                if (diffs.Count > 0)
+                {
+                    tctx!.Reset();
+                    throw new InvalidOperationException("Cascade shadow divergence (incremental vs full): " + string.Join(" | ", diffs.Take(3)));
+                }
+            }
+            finally { ShadowFullOnly = false; }
+        }
+        try
+        {
+            if (wasIncremental)
+            {
+                // Commit: the fresh result becomes the stored
+                // baseline; inversion entries and stored styles for
+                // detached elements prune away.
+                var live = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var el in allElements) live.Add(el.Id);
+                foreach (var dead in tctx!.Styles.Keys.Where(k => !live.Contains(k)).ToArray())
+                {
+                    tctx.Styles.Remove(dead);
+                    tctx.FontPx.Remove(dead);
+                    tctx.Anchors.Remove(dead);
+                    tctx.Pseudos.Remove(dead + "::before");
+                    tctx.Pseudos.Remove(dead + "::after");
+                }
+                foreach (var dead in tctx.RulesByElement.Keys.Where(k => !live.Contains(k)).ToArray()) tctx.RulesByElement.Remove(dead);
+                foreach (var dead in tctx.PseudoMatches.Keys.Where(k => !live.Contains(k)).ToArray()) tctx.PseudoMatches.Remove(dead);
+                tctx.Styles = result;
+                tctx.Pseudos = pseudos;
+                tctx.FontPx = fontSizePx;
+                tctx.Anchors = fontSizeAnchor;
+                tctx.Version = document.Version;
+                tctx.SilentVersion = document.SilentVersion;
+                LastIncremental = (true, null, dirtyIds!.Count, dirtyIds.Count, affectNote);
+            }
+            else if (tctx is not null && !ShadowFullOnly)
+            {
+                // Snapshot the full pass: index, rule lists and results
+                // become the next incremental pass's baseline. No
+                // per-rule matched sets are retained: every dirty
+                // element rebuilds its lists from scratch, so the
+                // tracker holds no match state beyond the lists the
+                // resolve loop itself reads.
+                tctx.Index = BuildRuleIndex(allRules);
+                tctx.RulesByElement = rulesByElement;
+                tctx.PseudoMatches = pseudoMatches;
+                tctx.Styles = result;
+                tctx.Pseudos = pseudos;
+                tctx.FontPx = fontSizePx;
+                tctx.Anchors = fontSizeAnchor;
+                tctx.SheetRefs = new List<CssStylesheet>(stylesheets);
+                tctx.Interaction = interaction;
+                tctx.Media = media;
+                tctx.InitialValues = initialValues;
+                tctx.Version = document.Version;
+                tctx.SilentVersion = document.SilentVersion;
+                LastIncremental = (false, incrementalFallback, 0, 0, null);
+            }
+        }
+        catch
+        {
+            // Never retain a half-patched tracker: the next pass
+            // rebuilds from a full one.
+            if (tctx is not null && !ShadowFullOnly) tctx.Reset();
+            throw;
+        }
         if (scopeRoot is null)
             LastDocumentCascade = (document, document.Version, rulesByElement, layerRank, allRules.Length);
+        else LastIncremental = (false, "scoped-computation", 0, 0, null);
         LastInlineDiagnostics = inlineDiagnostics;
-        LastTimings = (matchMs, computeWatch.ElapsedMilliseconds - matchMs,
+        // The incremental match cost is the per-element list
+        // rebuild; the full path's is the whole-document match.
+        long matchMsFinal = wasIncremental
+            ? (long)(rematchTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency)
+            : matchMs;
+        LastTimings = (matchMsFinal, computeWatch.ElapsedMilliseconds - matchMs,
             (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
             (long)(resolveStyleTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
             allRules.Length, fallbackRules, allElements.Length, distinctSelectors.Count, memoHits);
