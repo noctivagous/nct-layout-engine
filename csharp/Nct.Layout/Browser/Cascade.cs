@@ -1130,16 +1130,13 @@ public static class Cascade
         return diffs;
     }
 
-    /// <summary>Equality for matched-set memo keys: the selector
-    /// text compares ordinally (exact text only — a differently
-    /// spaced or cased text is a miss, never a wrong hit).</summary>
-    private sealed class SelectorTextKeyComparer : IEqualityComparer<(string Text, bool Origin)>
-    {
-        public bool Equals((string Text, bool Origin) x, (string Text, bool Origin) y) =>
-            x.Origin == y.Origin && string.Equals(x.Text, y.Text, StringComparison.Ordinal);
-        public int GetHashCode((string Text, bool Origin) key) =>
-            HashCode.Combine(StringComparer.Ordinal.GetHashCode(key.Text), key.Origin);
-    }
+    /// <summary>Matched-set memo keys are rule indices, not selector
+    /// text: the memo lives and dies inside one ComputeCore call,
+    /// so an index identifies the exact rule object with two-int
+    /// hashing instead of long-string hashing on every per-element
+    /// membership test. (Two different rules sharing source text
+    /// compute separately — same verdicts, marginally repeated work
+    /// in a rare case.)</summary>
 
     /// <summary>Each computed style's extracted custom-property
     /// set, cached on the style object itself: children inherit
@@ -1278,7 +1275,7 @@ public static class Cascade
         // so cascade outcomes are unchanged by construction. The key
         // is the exact source text: whitespace and case differences
         // are a safe miss, never a wrong hit.
-        var matchMemo = new Dictionary<(string Text, bool Origin), HashSet<string>>(new SelectorTextKeyComparer());
+        var matchMemo = new Dictionary<(int Rule, bool Origin), HashSet<string>>();
         var distinctSelectors = new HashSet<string>(StringComparer.Ordinal);
         var memoHits = 0;
         HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
@@ -1309,10 +1306,11 @@ public static class Cascade
             }
             return ids;
         }
-        HashSet<string> MatchedSet(CssRule rule, bool origin)
+        HashSet<string> MatchedSet(int ridx, bool origin)
         {
+            var rule = allRules[ridx].rule;
             distinctSelectors.Add(rule.Selector.Source);
-            var memoKey = (rule.Selector.Source, origin);
+            var memoKey = (ridx, origin);
             if (matchMemo.TryGetValue(memoKey, out var memoIds)) { memoHits++; return memoIds; }
             var computed = ComputeMatchedSet(rule, origin);
             matchMemo[memoKey] = computed;
@@ -1328,7 +1326,7 @@ public static class Cascade
         if (needFullMatch)
         {
             var matches = allRules.Select((entry, index) =>
-                (entry.rule, entry.Origin, order: index, ids: MatchedSet(entry.rule, origin: false))).ToArray();
+                (entry.rule, entry.Origin, order: index, ids: MatchedSet(index, origin: false))).ToArray();
             matchMs = computeWatch.ElapsedMilliseconds;
             var pseudoRules = allRules.Select((entry, index) => (entry.rule, entry.Origin, order: index)).Where(e => e.rule.Selector.PseudoElement is not null).ToArray();
             fullRulesByElement = new Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>>(StringComparer.Ordinal);
@@ -1353,7 +1351,7 @@ public static class Cascade
             {
                 var pseudo = rule.Selector.PseudoElement;
                 if (pseudo is not "before" and not "after") continue;
-                var ids = MatchedSet(rule, origin: true);
+                var ids = MatchedSet(order, origin: true);
                 foreach (var id in ids)
                 {
                     if (!fullPseudoMatches.TryGetValue(id, out var list)) fullPseudoMatches[id] = list = new List<(CssRule, CssOrigin, int, string)>();
@@ -1993,7 +1991,7 @@ public static class Cascade
                     }
                     if (set is null)
                     {
-                        set = MatchedSet(rule, origin);
+                        set = MatchedSet(ridx, origin);
                         if (isKeyless && idx.KeylessStable.Contains(ridx) && !structuralUnchanged)
                             (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched)[ridx] = set;
                     }
