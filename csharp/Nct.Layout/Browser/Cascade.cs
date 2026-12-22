@@ -808,6 +808,27 @@ public static class Cascade
         /// match (keys and tests never mention it), so it reuses
         /// every rule list and only re-resolves values.</summary>
         public bool AnyStyleRule;
+        /// <summary>Every rule carrying a dynamic pseudo
+        /// (:hover/:active/:focus…/:target) or a state pseudo
+        /// (:link/:checked/…) anywhere outside :has arguments:
+        /// the interaction-regime retest scope (Tranche A4).
+        /// Verdicts outside :has args depend only on the
+        /// candidate's own/ancestor interaction state, so they
+        /// re-prove exactly; :has-argument volatility is
+        /// excluded here and keeps the full cascade (see
+        /// HasVolatileHas).</summary>
+        public readonly HashSet<int> DynamicRules = new();
+        /// <summary>Rightmost-negated rules that also carry
+        /// dynamic/state tests: the interaction regime re-tests
+        /// them set-based (keyed lookup cannot reach them).</summary>
+        public readonly HashSet<int> NegatedDynamic = new();
+        /// <summary>Whether any rule carries a dynamic pseudo or
+        /// :checked inside :has arguments (see
+        /// SelectorInvalidationInfo.HasInteractionHasArgs): with
+        /// such rules an interaction change keeps the full
+        /// cascade as its documented rule — no dirty-element
+        /// bound covers the anchors.</summary>
+        public bool HasVolatileHas;
         public static string Key(char kind, string name) => kind + "\u0001" + name;
         public void Add(Dictionary<string, List<int>> map, char kind, string name, int rule)
         {
@@ -940,7 +961,17 @@ public static class Cascade
             if (document.SilentVersion != SilentVersion) return "silent-mutations";
             if (!SheetsEqual(SheetRefs, sheets)) return "sheets-changed";
             if (!media.Equals(Media)) return "media-changed";
-            if (!Equals(interaction, Interaction)) return "interaction-changed";
+            if (!Equals(interaction, Interaction))
+            {
+                // Interaction-only change: the A4 rule-subset
+                // regime re-proves the dynamic/state rules (same
+                // inputs, same verdicts) instead of the full path —
+                // unless a rule carries interaction-volatile :has
+                // arguments, whose anchors no dirty-element bound
+                // covers (documented full cascade).
+                if (Index.HasVolatileHas) return "interaction-changed";
+                return null;
+            }
             if (!ReferenceEquals(initialValues, InitialValues)) return "initial-values-changed";
             return null;
         }
@@ -1090,6 +1121,12 @@ public static class Cascade
                 if (!info.HasState && !info.HasHas && !info.HasAncestorScan) index.KeylessStable.Add(i);
             }
             if (info.RightmostNegated) index.NegatedRightmost.Add(i);
+            if (info.HasInteractionHasArgs) index.HasVolatileHas = true;
+            else if (info.HasDynamic || info.HasState)
+            {
+                index.DynamicRules.Add(i);
+                if (info.RightmostNegated) index.NegatedDynamic.Add(i);
+            }
             if (info.RightmostFrozenShape && info.RightmostKeys.Count == 0 && info.AncestorKeys.Count == 0 && info.HasArgKeys.Count == 0
                 && !info.HasSiblingCombinator && !info.HasStructural && !info.HasHas && !info.HasSiblingAnchoredHas
                 && !info.HasDynamic && !info.HasState && !info.HasAncestorScan && !info.HasHost && !info.HasKeylessAncestorCompound)
@@ -1423,6 +1460,18 @@ public static class Cascade
         RuleIndex? idx = null;
         string? affectNote = null;
         bool structuralUnchanged = true;
+        // A4 interaction regime: the snapshot moved. Declared here
+        // (not in the incremental block) so the retain/retest
+        // closures below capture it: dynamic-subset retained sets
+        // are interaction-versioned and must re-prove whenever it
+        // is set, even though the document did not move.
+        bool interactionRegime = false;
+        // Elements that must re-resolve this pass. Null on every
+        // other path (dirty implies resolve, as today); the regime
+        // sets it to the elements whose rebuilt rule lists differ
+        // plus propagation pulls, so unchanged affected elements
+        // reuse stored styles.
+        HashSet<string>? resolveIds = null;
         // Dirty elements carry a role: Changed (own features moved),
         // Fringe (a neighbour's change can reach them through an
         // ancestor, sibling or :has scope), Structural (position or
@@ -1432,6 +1481,12 @@ public static class Cascade
         const int RoleFringe = 2;
         const int RoleStructural = 4;
         const int RoleNew = 8;
+        // A4: interaction-regime role. The snapshot moved but the
+        // document did not (or alongside DOM marks, unioned): the
+        // dynamic/state rule subset re-proves on the affected set
+        // (chain deltas + their subtrees, checked diff, fragment
+        // targets); everything else reuses stored results.
+        const int RoleInteraction = 16;
         if (tctx is not null && incrementalFallback is null)
         {
             idx = tctx.Index;
@@ -1574,6 +1629,77 @@ public static class Cascade
             negStructScope = new HashSet<int>(scopeSibPos);
             negStructScope.UnionWith(idx.HasRules);
             negStructScope.IntersectWith(idx.NegatedRightmost);
+            // A4 interaction regime (TryBegin let an
+            // interaction-only change through: same sheets, media,
+            // versions, no volatile :has args). Dynamic/state
+            // verdicts are pure functions of (element,
+            // interaction): only elements whose tests can flip need
+            // re-proof — the old/new hover/active/focus chains
+            // (self-tests plus ancestor tests below them, hence
+            // their subtrees), the checked symmetric difference,
+            // and the fragment targets. Unioned with any DOM-mark
+            // dirt from the same pass.
+            interactionRegime = !Equals(interaction, tctx!.Interaction);
+            if (interactionRegime)
+            {
+                resolveIds = new HashSet<string>(StringComparer.Ordinal);
+                var oldIx = tctx.Interaction;
+                int chainCount = 0, checkedCount = 0;
+                void AddChain(string? targetId)
+                {
+                    if (targetId is null) return;
+                    var target = document.GetById(targetId);
+                    if (target is null || !document.IsConnected(target)) return;
+                    chainCount++;
+                    for (var a = target; a is not null; a = a.Parent)
+                        if (a.Kind == BrowserNodeKind.Element) MarkDirty(a, RoleInteraction);
+                    AddSubtree(target, RoleInteraction);
+                }
+                AddChain(oldIx?.HoveredNodeId);
+                AddChain(interaction?.HoveredNodeId);
+                AddChain(oldIx?.ActiveNodeId);
+                AddChain(interaction?.ActiveNodeId);
+                AddChain(oldIx?.FocusedNodeId);
+                AddChain(interaction?.FocusedNodeId);
+                var oldChecked = oldIx?.CheckedNodeIds;
+                var newChecked = interaction?.CheckedNodeIds;
+                if (!ReferenceEquals(oldChecked, newChecked))
+                {
+                    var oldSet = oldChecked is not null ? new HashSet<string>(oldChecked, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+                    if (newChecked is not null)
+                        foreach (var id in newChecked)
+                            if (!oldSet.Remove(id))
+                            {
+                                var node = document.GetById(id);
+                                if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
+                                {
+                                    MarkDirty(node, RoleInteraction);
+                                    AddSubtree(node, RoleInteraction);
+                                    checkedCount++;
+                                }
+                            }
+                    foreach (var id in oldSet)
+                    {
+                        var node = document.GetById(id);
+                        if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
+                        {
+                            MarkDirty(node, RoleInteraction);
+                            AddSubtree(node, RoleInteraction);
+                            checkedCount++;
+                        }
+                    }
+                }
+                void AddFragmentTarget(string? fragmentId)
+                {
+                    if (string.IsNullOrEmpty(fragmentId)) return;
+                    var node = document.GetById(fragmentId);
+                    if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
+                        MarkDirty(node, RoleInteraction);
+                }
+                AddFragmentTarget(oldIx?.FragmentId);
+                AddFragmentTarget(interaction?.FragmentId);
+                affectSrc.Append($" interaction chains={chainCount} checked={checkedCount} dynRules={idx.DynamicRules.Count} negDyn={idx.NegatedDynamic.Count} volatileHas={idx.HasVolatileHas} resolve=deferred");
+            }
             affectSrc.Append($" dirty={dirty.Count} attrs=[{string.Join(",", takenMarks!.AttrKinds)}] chkeys={changedKeys.Count} gR={scopeChanged!.Count} gA={scopeChangedAncestor!.Count} gH={scopeChangedHas!.Count}");
             affectNote = affectSrc.ToString();
             matchMs = computeWatch.ElapsedMilliseconds;
@@ -1942,7 +2068,7 @@ public static class Cascade
         var rebuildKeys = new HashSet<string>(StringComparer.Ordinal);
         var testedRules = new HashSet<int>();
         var retestScope = new HashSet<int>();
-        void RefreshMatches(BrowserDocument.Node element, int role)
+        void RefreshMatches(BrowserDocument.Node element, int role, HashSet<string>? changedOut = null)
         {
             var rmStart = computeWatch.ElapsedTicks;
             try
@@ -1952,6 +2078,12 @@ public static class Cascade
                 testedRules.Clear();
                 List<(CssRule Rule, CssOrigin Origin, int Order)>? list = null;
                 List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>? plist = null;
+                // Hoisted to function scope (not out-var at the
+                // retain site): the A4 change report below compares
+                // the rebuilt lists against these. New-role elements
+                // have no prior lists and always count as changed.
+                List<(CssRule Rule, CssOrigin Origin, int Order)>? priorList = null;
+                List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>? priorPseudo = null;
                 // The retest scope: every rule the role re-proves
                 // below. Prior entries outside it are retained
                 // verbatim; entries inside it are dropped and
@@ -1985,20 +2117,30 @@ public static class Cascade
                         retestScope.UnionWith(idx.KeylessRightmost);
                         retestScope.UnionWith(negStructScope!);
                     }
+                    if ((role & RoleInteraction) != 0)
+                    {
+                        // A4: the whole dynamic/state subset
+                        // re-proves on this element (membership is by
+                        // test, not by key — ancestor-dynamic rules
+                        // reach it through its ancestors).
+                        retestScope.UnionWith(idx!.DynamicRules);
+                    }
                     // Frozen rules (*, :root and their bare
                     // pseudo-element forms) keep prior entries
                     // verbatim in every non-New role: their verdicts
                     // cannot move for existing elements on any pass.
                     retestScope.ExceptWith(idx!.FrozenSet);
-                    if (rulesByElement.TryGetValue(element.Id, out var priorList))
+                    if (rulesByElement.TryGetValue(element.Id, out var retainedList))
                     {
-                        list = new List<(CssRule, CssOrigin, int)>(priorList.Count);
-                        foreach (var e in priorList) if (!retestScope.Contains(e.Order)) list.Add(e);
+                        priorList = retainedList;
+                        list = new List<(CssRule, CssOrigin, int)>(retainedList.Count);
+                        foreach (var e in retainedList) if (!retestScope.Contains(e.Order)) list.Add(e);
                     }
-                    if (pseudoMatches.TryGetValue(element.Id, out var priorPseudo))
+                    if (pseudoMatches.TryGetValue(element.Id, out var retainedPseudo))
                     {
-                        plist = new List<(CssRule, CssOrigin, int, string)>(priorPseudo.Count);
-                        foreach (var e in priorPseudo) if (!retestScope.Contains(e.Order)) plist.Add(e);
+                        priorPseudo = retainedPseudo;
+                        plist = new List<(CssRule, CssOrigin, int, string)>(retainedPseudo.Count);
+                        foreach (var e in retainedPseudo) if (!retestScope.Contains(e.Order)) plist.Add(e);
                     }
                 }
                 // Negation (:not without a direct positive test) is
@@ -2022,6 +2164,10 @@ public static class Cascade
                     if ((role & RoleChanged) != 0) TestNegated(negChangedScope!);
                     if ((role & RoleFringe) != 0) TestNegated(negFringeScope!);
                     if ((role & RoleStructural) != 0) TestNegated(negStructScope!);
+                    // A4: negated dynamic/state rules re-prove
+                    // set-based (unreachable by keyed lookup); the
+                    // rest cannot flip on interaction alone.
+                    if ((role & RoleInteraction) != 0) TestNegated(idx!.NegatedDynamic);
                 }
                 void TestRule(int ridx, bool origin)
                 {
@@ -2054,7 +2200,13 @@ public static class Cascade
                         if (isKeyless && idx.KeylessStable.Contains(ridx))
                         {
                             var retained = origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched;
-                            if (structuralUnchanged) retained.TryGetValue(ridx, out set);
+                            // A4: dynamic-subset sets are
+                            // interaction-versioned — a retained read
+                            // under a new snapshot would reuse stale
+                            // verdicts, so the regime always re-proves
+                            // them (same-document passes keep the
+                            // retention).
+                            if (structuralUnchanged && !(interactionRegime && idx!.DynamicRules.Contains(ridx))) retained.TryGetValue(ridx, out set);
                         }
                         if (set is null)
                         {
@@ -2149,9 +2301,48 @@ public static class Cascade
                         TestKeyed(idx!.HasRules);
                         foreach (var ridx in idx!.KeylessRightmost) { if (!idx.FrozenSet.Contains(ridx)) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); } }
                     }
+                    if ((role & RoleInteraction) != 0)
+                    {
+                        // A4: re-prove exactly the dynamic/state
+                        // subset. Keyed subset rules are reachable
+                        // through the element's own keys; the
+                        // keyless subset re-tests by walk (memoized
+                        // per pass). Ancestor-dynamic rules reach the
+                        // element through its ancestors — TestRule
+                        // evaluates the full match, so the chain
+                        // widening above is sufficient and exact.
+                        TestKeyed(idx!.DynamicRules);
+                        foreach (var ridx in idx!.KeylessRightmost) { if (idx.DynamicRules.Contains(ridx)) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); } }
+                    }
                 }
                 if (list is not null && list.Count == 0) list = null;
                 if (plist is not null && plist.Count == 0) plist = null;
+                if (changedOut is not null)
+                {
+                    // A4: report whether this element's rule lists
+                    // moved. The resolve loop re-resolves exactly
+                    // these elements (plus propagation pulls), so
+                    // affected-but-unchanged elements reuse stored
+                    // styles. Order is rebuild order, not verdict
+                    // order — compare as sets.
+                    bool same = (priorList?.Count ?? 0) == (list?.Count ?? 0)
+                        && (priorPseudo?.Count ?? 0) == (plist?.Count ?? 0);
+                    if (same && list is not null && priorList is not null)
+                    {
+                        var have = new HashSet<int>();
+                        foreach (var e in priorList) have.Add(e.Order);
+                        foreach (var e in list) if (!have.Remove(e.Order)) { same = false; break; }
+                        if (same && plist is not null && priorPseudo is not null)
+                        {
+                            var haveP = new HashSet<int>();
+                            foreach (var e in priorPseudo) haveP.Add(e.Order * 2 + (e.Pseudo == "before" ? 0 : 1));
+                            foreach (var e in plist) if (!haveP.Remove(e.Order * 2 + (e.Pseudo == "before" ? 0 : 1))) { same = false; break; }
+                        }
+                        else if (same && (plist is not null || priorPseudo is not null)) same = false;
+                    }
+                    else if (same && (list is not null || priorList is not null)) same = false;
+                    if (!same) changedOut.Add(element.Id);
+                }
                 if (list is null) rulesByElement.Remove(element.Id);
                 else rulesByElement[element.Id] = list;
                 if (plist is null) pseudoMatches.Remove(element.Id);
@@ -2174,7 +2365,20 @@ public static class Cascade
         // (geometry backlog, heights cluster, 2026-12-05).
         foreach (var element in document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element))
         {
-            if (dirtyIds is not null && !dirtyIds.Contains(element.Id)
+            // Re-prove dirty elements first (as today): on regime
+            // passes RefreshMatches also reports list moves into
+            // resolveIds, which the reuse check below reads. The
+            // check must come after — reuse without re-proof
+            // would never test anything.
+            if (dirtyIds is not null && dirtyRoles!.TryGetValue(element.Id, out var elementRole)) RefreshMatches(element, elementRole, resolveIds);
+            // A4: on regime passes, reuse needs one more condition
+            // — the element must not be in resolveIds (its rebuilt
+            // rule lists moved, or a propagation pull landed).
+            // Everywhere else the condition is exactly today's
+            // (dirty implies resolve). Single && chain so the
+            // out-vars are definitely assigned in the body.
+            bool inResolve = resolveIds is not null && resolveIds.Contains(element.Id);
+            if (dirtyIds is not null && (!dirtyIds.Contains(element.Id) || (resolveIds is not null && !inResolve))
                 && tctx!.Styles.TryGetValue(element.Id, out var reused)
                 && tctx.FontPx.TryGetValue(element.Id, out var reusedPx)
                 && tctx.Anchors.TryGetValue(element.Id, out var reusedAnchor))
@@ -2193,7 +2397,6 @@ public static class Cascade
                     pseudos[element.Id + "::after"] = reusedAfter;
                 continue;
             }
-            if (dirtyIds is not null && dirtyRoles!.TryGetValue(element.Id, out var elementRole)) RefreshMatches(element, elementRole);
             var offerStart = computeWatch.ElapsedTicks;
             var (winners, runners, Offer, OfferValue) = NewOfferSet();
             if (rulesByElement.TryGetValue(element.Id, out var elementRules))
@@ -2601,12 +2804,16 @@ public static class Cascade
                 // Inherited values changed under this element: pull
                 // the subtree in as Fringe (their own features are
                 // unchanged; only ancestor-fed values moved).
+                // A4: pulled elements must also re-resolve on regime
+                // passes (their lists are unchanged, so the
+                // RefreshMatches report alone would let them reuse).
                 foreach (var d in document.Descendants(element))
                     if (d.Kind == BrowserNodeKind.Element)
                     {
                         dirtyIds.Add(d.Id);
                         if (dirtyRoles!.TryGetValue(d.Id, out var cur)) dirtyRoles[d.Id] = cur | RoleFringe;
                         else dirtyRoles[d.Id] = RoleFringe;
+                        resolveIds?.Add(d.Id);
                     }
             }
             // The document element (the first element in document
@@ -2684,6 +2891,11 @@ public static class Cascade
                 tctx.Anchors = fontSizeAnchor;
                 tctx.Version = document.Version;
                 tctx.SilentVersion = document.SilentVersion;
+                // A4: the snapshot this pass computed against becomes
+                // the baseline (no-op for DOM-only passes, where it
+                // is already equal; required after a regime pass or
+                // every later pass would re-enter the regime).
+                tctx.Interaction = interaction;
                 LastIncremental = (true, null, dirtyIds!.Count, dirtyIds.Count, affectNote);
             }
             else if (tctx is not null && !ShadowFullOnly)

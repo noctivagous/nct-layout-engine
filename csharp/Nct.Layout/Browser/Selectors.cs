@@ -786,6 +786,15 @@ public sealed class BrowserSelector
         public bool HasState;
         public bool HasAncestorScan;
         public bool HasHost;
+        /// <summary>True when a :has argument subtree contains a
+        /// dynamic pseudo (:hover/:active/:focus…/:target) or
+        /// :checked — verdicts that move with the interaction
+        /// snapshot, evaluated on OTHER elements than the anchor.
+        /// No dirty-element bound covers them (any anchor can
+        /// reference the hovered/checked element), so an
+        /// interaction change with such rules keeps the full
+        /// cascade as its documented rule (Tranche A4).</summary>
+        public bool HasInteractionHasArgs;
         /// <summary>True when the rightmost compound has no direct
         /// positive keyable test (#, ., tag, attribute) but carries
         /// a :not at some depth (:not(.a), :not(:not(.a)),
@@ -909,6 +918,8 @@ public sealed class BrowserSelector
                 if (sub.HasStructural) info.HasStructural = true;
                 if (sub.HasDynamic) info.HasDynamic = true;
                 if (sub.HasState) info.HasState = true;
+                if (sub.HasInteractionHasArgs) info.HasInteractionHasArgs = true;
+                if (ArgSubtreeHasInteraction(t.Args[ai])) info.HasInteractionHasArgs = true;
                 if (t.Anchors is not null && ai < t.Anchors.Count
                     && t.Anchors[ai] is Relation.NextSibling or Relation.Sibling)
                     info.HasSiblingAnchoredHas = true;
@@ -939,6 +950,7 @@ public sealed class BrowserSelector
                 if (sub.HasState) info.HasState = true;
                 if (sub.HasAncestorScan) info.HasAncestorScan = true;
                 if (sub.HasHost) info.HasHost = true;
+                if (sub.HasInteractionHasArgs) info.HasInteractionHasArgs = true;
                 // A fully keyless non-dynamic argument (a bare :lang, a
                 // state test with no keyable companion) matches by
                 // criteria no key describes — even alongside keyed
@@ -947,6 +959,27 @@ public sealed class BrowserSelector
                     && !sub.HasDynamic) wide = true;
             }
         }
+    }
+
+    /// <summary>True when a :has argument selector's subtree
+    /// contains a dynamic pseudo (:hover/:active/:focus…/:target)
+    /// or :checked — verdicts that move with the interaction
+    /// snapshot. Descends through transparent arguments
+    /// (:not/:is/:where) and nested :has; the anchor relation
+    /// does not matter (any anchor can reference the volatile
+    /// element).</summary>
+    private static bool ArgSubtreeHasInteraction(BrowserSelector arg)
+    {
+        foreach (var part in arg.parts)
+            foreach (var t in part.Tests)
+            {
+                if (t.Kind != ':') continue;
+                if (DynamicPseudos.Contains(t.Name) || t.Name == "checked") return true;
+                if (t.Args is not null)
+                    foreach (var a in t.Args)
+                        if (ArgSubtreeHasInteraction(a)) return true;
+            }
+        return false;
     }
 
     /// <summary>True when node is the named element or one of its
