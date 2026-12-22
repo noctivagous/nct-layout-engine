@@ -795,6 +795,19 @@ public sealed class BrowserSelector
         /// interaction change with such rules keeps the full
         /// cascade as its documented rule (Tranche A4).</summary>
         public bool HasInteractionHasArgs;
+        /// <summary>True when a dynamic pseudo sits in a
+        /// non-rightmost compound (outside :has args): candidates
+        /// under a flipped ancestor flip with it, so the
+        /// interaction regime widens to subtrees. Transparent
+        /// :not/:is/:where arguments count positionally (their
+        /// internal ancestor relations constrain the carrier).</summary>
+        public bool HasAncestorDynamic;
+        /// <summary>True when a dynamic pseudo or :checked sits
+        /// left of a sibling step (outside :has args): candidates
+        /// following a flipped element flip with it, so the
+        /// regime widens to following siblings' subtrees.
+        /// Transparent arguments count positionally.</summary>
+        public bool HasSiblingDynamic;
         /// <summary>True when the rightmost compound has no direct
         /// positive keyable test (#, ., tag, attribute) but carries
         /// a :not at some depth (:not(.a), :not(:not(.a)),
@@ -843,6 +856,12 @@ public sealed class BrowserSelector
             foreach (var t in part.Tests) CollectTest(t, bucket, info, ref wide);
             if (pi < parts.Count - 1 && (bucket.Count == before || wide)) info.HasKeylessAncestorCompound = true;
         }
+        // A4 positional volatility (never crosses :has — that is
+        // HasInteractionHasArgs' territory).
+        bool ancVol = false, sibVol = false;
+        AccumulateVolatileShape(parts, ref ancVol, ref sibVol);
+        if (ancVol) info.HasAncestorDynamic = true;
+        if (sibVol) info.HasSiblingDynamic = true;
         // Rightmost negation: no direct positive keyable test but a
         // :not at some depth of the rightmost compound (see the
         // RightmostNegated note). The recursion descends into
@@ -980,6 +999,48 @@ public sealed class BrowserSelector
                         if (ArgSubtreeHasInteraction(a)) return true;
             }
         return false;
+    }
+
+    /// <summary>Direct volatility of one test: a dynamic pseudo,
+    /// or :checked when checked counts (checked rides the
+    /// interaction snapshot; other state pseudos are
+    /// document-derived and never flip on interaction alone).
+    /// Does NOT descend into arguments — callers recurse
+    /// positionally so :has boundaries stay intact.</summary>
+    private static bool TestVolatileDirect(Simple t, bool includeChecked)
+    {
+        if (t.Kind != ':') return false;
+        if (DynamicPseudos.Contains(t.Name)) return true;
+        return includeChecked && t.Name == "checked";
+    }
+
+    /// <summary>Positional volatility shape of a compound-selector
+    /// part list, for the interaction regime (Tranche A4).
+    /// Ancestor position (non-rightmost compound) forces subtree
+    /// widening; dynamic-or-checked left of a sibling step forces
+    /// following-sibling widening. Descends through transparent
+    /// :not/:is/:where arguments positionally (their internal
+    /// relations constrain the carrier); never crosses :has
+    /// (owned by HasInteractionHasArgs).</summary>
+    private static void AccumulateVolatileShape(IReadOnlyList<Part> parts, ref bool anc, ref bool sib)
+    {
+        for (int pi = 0; pi < parts.Count; pi++)
+        {
+            bool directAnc = false, directSib = false;
+            foreach (var t in parts[pi].Tests)
+            {
+                if (TestVolatileDirect(t, false)) directAnc = true;
+                if (TestVolatileDirect(t, true)) directSib = true;
+            }
+            if (pi < parts.Count - 1 && directAnc) anc = true;
+            if (directSib)
+                for (int k = pi + 1; k < parts.Count; k++)
+                    if (parts[k].Relation is Relation.NextSibling or Relation.Sibling) { sib = true; break; }
+            foreach (var t in parts[pi].Tests)
+                if (t.Kind == ':' && (t.Name == "not" || t.Name == "is" || t.Name == "where") && t.Args is not null)
+                    foreach (var a in t.Args)
+                        AccumulateVolatileShape(a.parts, ref anc, ref sib);
+        }
     }
 
     /// <summary>True when node is the named element or one of its
