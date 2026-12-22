@@ -399,6 +399,86 @@ public sealed class BrowserSelector
         }
     }
 
+    /// <summary>A single simple-selector test in a compound, surfaced for
+    /// candidate-set restriction: the cascade narrows match candidates
+    /// per compound without changing what Matches confirms. Kind is the
+    /// test code the engine matches on ('#' id, '.' class, 't' type,
+    /// '[' attribute, ':' pseudo-class, 'E' pseudo-element); Args carries
+    /// the parsed selectors of functional pseudos (:is/:where/:not/:has).</summary>
+    public readonly record struct SelectorTest(char Kind,string Name,string? Value,IReadOnlyList<BrowserSelector>? Args);
+
+    /// <summary>The rightmost compound's tests in source order: the tests
+    /// every match must satisfy on the candidate node itself. Used with
+    /// RightmostIndexKey/AncestorSubtreeKeys to restrict candidates.</summary>
+    public IReadOnlyList<SelectorTest> RightmostTests()
+    {
+        var tests=parts[parts.Count-1].Tests;
+        var list=new List<SelectorTest>(tests.Count);
+        foreach(var t in tests)list.Add(new(t.Kind,t.Name,t.Value,t.Args));
+        return list;
+    }
+
+    /// <summary>Key alternatives from ancestor compounds connected to the
+    /// rightmost by descendant/child relations only: one id, class or
+    /// type test per compound, walking left while each step stays inside
+    /// the ancestor's subtree (the walk stops at the first sibling
+    /// combinator, past which candidates may live outside any subtree).
+    /// A match's ancestor chain must pass through every such compound,
+    /// so the union of the smallest bucket's subtrees is a superset of
+    /// the matches — never smaller. Empty when no ancestor binds.</summary>
+    public IReadOnlyList<(char Kind,string Name)> AncestorSubtreeKeys()
+    {
+        var keys=new List<(char,string)>();
+        for(int i=parts.Count-2;i>=0;i--)
+        {
+            if(parts[i+1].Relation is not (Relation.Descendant or Relation.Child))break;
+            foreach(var t in parts[i].Tests)
+            {
+                if(t.Kind=='#')keys.Add(('#',t.Name));
+                else if(t.Kind=='.')keys.Add(('.',t.Name));
+                else if(t.Kind=='t')keys.Add(('t',t.Name.ToLowerInvariant()));
+            }
+        }
+        return keys;
+    }
+
+    /// <summary>True when the named pseudo-class never matches anything
+    /// (the NeverMatch set: :visited has no state, the rest are
+    /// unimplemented). A rightmost compound top-level test on one
+    /// makes the whole selector match nothing.</summary>
+    public static bool NeverMatchesPseudo(string name)=>NeverMatchPseudos.Contains(name);
+
+    /// <summary>The sibling step into the rightmost compound, when the
+    /// compound to its left carries a direct id/class/tag key: (IsNext,
+    /// Kind, Name), or null. IsNext distinguishes the adjacent-sibling
+    /// (+) step (the candidate is the keyed node's next sibling) from
+    /// the general-sibling (~) step (any following sibling). A true
+    /// match's left neighbour carries the key test, hence sits in the
+    /// key's bucket — enumerating the bucket's siblings is a superset
+    /// of the matches, never smaller.</summary>
+    public (bool IsNext,char Kind,string Name)? LeftSiblingKey()
+    {
+        if(parts.Count<2)return null;
+        var rel=parts[parts.Count-1].Relation;
+        if(rel is not (Relation.NextSibling or Relation.Sibling))return null;
+        foreach(var t in parts[parts.Count-2].Tests)
+        {
+            if(t.Kind=='#')return (rel==Relation.NextSibling,'#',t.Name);
+            if(t.Kind=='.')return (rel==Relation.NextSibling,'.',t.Name);
+            if(t.Kind=='t')return (rel==Relation.NextSibling,'t',t.Name.ToLowerInvariant());
+        }
+        return null;
+    }
+
+    /// <summary>True for exactly the elements :link matches (an a or
+    /// area element carrying href). Restricting :link candidates to this
+    /// set keeps every match: Matches confirms with the same test.</summary>
+    public static bool IsLinkMatchTarget(BrowserDocument.Node node)=>IsLinkElement(node)&&node.GetAttribute("href") is not null;
+
+    /// <summary>True for exactly the elements :any-link matches (a, area
+    /// or link carrying href). See IsLinkMatchTarget.</summary>
+    public static bool IsAnyLinkMatchTarget(BrowserDocument.Node node)=>(IsLinkElement(node)||TagIs(node,"link"))&&node.GetAttribute("href") is not null;
+
     /// <summary>An index key for this selector's rightmost compound:
     /// one simple test every match must satisfy on the candidate
     /// node itself — an id test if the compound has one, else a

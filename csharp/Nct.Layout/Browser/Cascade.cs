@@ -1495,7 +1495,11 @@ public static class Cascade
         // a rule whose rightmost compound carries an index key
         // (see BrowserSelector.RightmostIndexKey) tests only that
         // key's bucket, confirming each candidate with the full
-        // match. Rules without a key keep the full walk. The
+        // match. Keyless rules resolve a restricted candidate set
+        // instead of the full walk (never-matching pseudos, :root,
+        // dynamic interaction pseudos, :link/:any-link, attribute
+        // presence, keyed-ancestor subtrees — see ResolveCandidates);
+        // only the last-resort full walk counts a fallback rule. The
         // matched sets are then inverted once, so the per-element
         // loop below visits only the rules that matched it
         // instead of scanning every rule per element.
@@ -1552,32 +1556,231 @@ public static class Cascade
         }
         var distinctSelectors = new HashSet<string>(StringComparer.Ordinal);
         var memoHits = 0;
-        HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
+        // Per-computation candidate sets for the keyless path
+        // (live-finish M). Each set is a SUPERSET of the rule's true
+        // matches (proved per rule in ResolveCandidates); the full
+        // Matches/MatchesOrigin confirm still decides every candidate,
+        // so cascade outcomes are unchanged by construction. All are
+        // built lazily, at most once per computation, and shared by
+        // every rule that needs them.
+        Dictionary<string, BrowserDocument.Node>? nodeIndex = null;
+        HashSet<BrowserDocument.Node>? rootSet = null;
+        HashSet<BrowserDocument.Node>? linkSet = null;
+        HashSet<BrowserDocument.Node>? anyLinkSet = null;
+        Dictionary<string, HashSet<BrowserDocument.Node>>? attrBuckets = null;
+        Dictionary<string, BrowserDocument.Node> NodeIndex()
         {
-            var ids = new HashSet<string>(StringComparer.Ordinal);
-            if (rule.Selector.RightmostIndexKey() is { } key)
+            if (nodeIndex is null)
+            {
+                nodeIndex = new Dictionary<string, BrowserDocument.Node>(StringComparer.Ordinal);
+                foreach (var n in allElements) nodeIndex.TryAdd(n.Id, n);
+            }
+            return nodeIndex;
+        }
+        HashSet<BrowserDocument.Node> RootSet()
+        {
+            // :root matches the document element alone (node.Parent is
+            // Document): the same predicate Matches uses, over the same
+            // element list, so the set is exact, not an approximation.
+            if (rootSet is null)
+            {
+                rootSet = new HashSet<BrowserDocument.Node>();
+                foreach (var n in allElements)
+                    if (n.Parent is { Kind: BrowserNodeKind.Document }) rootSet.Add(n);
+            }
+            return rootSet;
+        }
+        (HashSet<BrowserDocument.Node> links, HashSet<BrowserDocument.Node> anyLinks) LinkSets()
+        {
+            // :link matches a/area carrying href, :any-link adds link
+            // (same predicates Matches confirms with); one walk fills
+            // both sets for every link rule in the computation.
+            if (linkSet is null)
+            {
+                linkSet = new HashSet<BrowserDocument.Node>();
+                anyLinkSet = new HashSet<BrowserDocument.Node>();
+                foreach (var n in allElements)
+                {
+                    if (BrowserSelector.IsLinkMatchTarget(n)) linkSet.Add(n);
+                    if (BrowserSelector.IsAnyLinkMatchTarget(n)) anyLinkSet.Add(n);
+                }
+            }
+            return (linkSet, anyLinkSet!);
+        }
+        HashSet<BrowserDocument.Node> AttrBucket(string name)
+        {
+            // An attribute test fails on a null actual, so presence of
+            // the attribute is necessary: the presence bucket is exact.
+            // GetAttribute is the same call Matches makes.
+            attrBuckets ??= new Dictionary<string, HashSet<BrowserDocument.Node>>(StringComparer.Ordinal);
+            if (!attrBuckets.TryGetValue(name, out var set))
+            {
+                set = new HashSet<BrowserDocument.Node>();
+                foreach (var n in allElements)
+                    if (n.GetAttribute(name) is not null) set.Add(n);
+                attrBuckets[name] = set;
+            }
+            return set;
+        }
+        IEnumerable<BrowserDocument.Node> InteractionChain(string? targetId)
+        {
+            // The dynamic pseudos compare by id string (IsSelfOrAncestor:
+            // hover/active/focus-within match a node or its ancestors;
+            // focus matches the single focused node), so the set carries
+            // every element whose id is on the target's ancestor chain —
+            // duplicates included — and the confirm decides. A missing
+            // target (or none) matches nothing, so the set is empty.
+            if (targetId is null) yield break;
+            var index = NodeIndex();
+            if (!index.TryGetValue(targetId, out var target)) yield break;
+            var chainIds = new HashSet<string>(StringComparer.Ordinal);
+            for (var n = target; n is not null; n = n.Parent) chainIds.Add(n.Id);
+            foreach (var n in allElements)
+                if (chainIds.Contains(n.Id)) yield return n;
+        }
+        IEnumerable<BrowserDocument.Node> ResolveCandidates(BrowserSelector selector, bool origin)
+        {
+            // Rule 1 (unchanged fast path): a direct id/class/tag key on
+            // the rightmost compound tests only that bucket. A missing
+            // bucket matches nothing — the key is necessary.
+            if (selector.RightmostIndexKey() is { } key)
             {
                 var bucket = key.Kind == '#' ? byId : key.Kind == '.' ? byClass : byTag;
                 if (bucket.TryGetValue(key.Name, out var candidates))
                     foreach (var candidate in candidates)
-                        if (origin
-                            ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
-                            : rule.Selector.Matches(document, scope, candidate, interaction))
-                            ids.Add(candidate.Id);
+                        yield return candidate;
+                yield break;
             }
-            else
+            var tests = selector.RightmostTests();
+            // Rule 2: a never-matching pseudo-class (:visited has no
+            // state, the rest are unimplemented) makes the rule match
+            // nothing at all.
+            foreach (var t in tests)
+                if (t.Kind == ':' && BrowserSelector.NeverMatchesPseudo(t.Name)) yield break;
+            // Rule 3: :root is the document element alone (RootSet).
+            foreach (var t in tests)
+                if (t.Kind == ':' && t.Name == "root")
+                {
+                    foreach (var n in RootSet()) yield return n;
+                    yield break;
+                }
+            // Rule 4: the dynamic pseudos follow the interaction
+            // state's elements (hover/active/focus-within: the target's
+            // ancestor chain; focus/focus-visible: the focused node).
+            foreach (var t in tests)
+                if (t.Kind == ':')
+                {
+                    if (t.Name == "hover") { foreach (var n in InteractionChain(interaction?.HoveredNodeId)) yield return n; yield break; }
+                    if (t.Name == "active") { foreach (var n in InteractionChain(interaction?.ActiveNodeId)) yield return n; yield break; }
+                    if (t.Name == "focus-within") { foreach (var n in InteractionChain(interaction?.FocusedNodeId)) yield return n; yield break; }
+                    if ((t.Name == "focus" || t.Name == "focus-visible") && interaction?.FocusedNodeId is { } focus)
+                    {
+                        foreach (var n in allElements)
+                            if (n.Id == focus) yield return n;
+                        yield break;
+                    }
+                }
+            // Rule 5: :link/:any-link match only link-capable elements
+            // with href (LinkSets).
+            bool anyLink = false, link = false;
+            foreach (var t in tests)
+                if (t.Kind == ':')
+                {
+                    if (t.Name == "any-link") anyLink = true;
+                    else if (t.Name == "link") link = true;
+                }
+            if (anyLink || link)
             {
-                // No index key (universal, attribute-only or
-                // pseudo-only rightmost compounds): test the one
-                // cached element list instead of re-walking the
-                // tree per rule.
-                if (!origin) fallbackRules++;
-                foreach (var candidate in allElements)
-                    if (origin
-                        ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
-                        : rule.Selector.Matches(document, scope, candidate, interaction))
-                        ids.Add(candidate.Id);
+                var sets = LinkSets();
+                foreach (var n in anyLink ? sets.anyLinks : sets.links) yield return n;
+                yield break;
             }
+            // Rule 6: an attribute test needs the attribute present.
+            foreach (var t in tests)
+                if (t.Kind == '[')
+                {
+                    foreach (var n in AttrBucket(t.Name)) yield return n;
+                    yield break;
+                }
+            // Rule 7: a keyed ancestor joined to the rightmost by
+            // descendant/child steps bounds candidates to the smallest
+            // bucket's subtrees (AncestorSubtreeKeys stops at the first
+            // sibling combinator, past which a candidate may live
+            // outside every subtree — then no bound, full walk). An
+            // empty bucket matches nothing, like rule 1.
+            var akeys = selector.AncestorSubtreeKeys();
+            if (akeys.Count > 0)
+            {
+                List<BrowserDocument.Node>? bestList = null;
+                int bestCount = int.MaxValue;
+                foreach (var (kind, name) in akeys)
+                {
+                    var bucket = kind == '#' ? byId : kind == '.' ? byClass : byTag;
+                    var count = bucket.TryGetValue(name, out var list) ? list.Count : 0;
+                    if (count >= bestCount) continue;
+                    bestCount = count;
+                    bestList = count == 0 ? null : list;
+                    if (count == 0) break;
+                }
+                if (bestList is not null)
+                    foreach (var anchor in bestList)
+                        foreach (var candidate in document.Descendants(anchor))
+                            yield return candidate;
+                yield break;
+            }
+            // Rule 7b: a sibling step into the rightmost from a keyed
+            // left compound (LeftSiblingKey). A true match's left
+            // neighbour carries the key test, hence sits in the key's
+            // bucket, so the bucket's next (adjacent +) or following
+            // (general ~) siblings are a superset of the matches —
+            // never smaller. An empty bucket matches nothing.
+            var sib = selector.LeftSiblingKey();
+            if (sib is { } s)
+            {
+                var bucket = s.Kind == '#' ? byId : s.Kind == '.' ? byClass : byTag;
+                if (bucket.TryGetValue(s.Name, out var anchors))
+                    foreach (var anchor in anchors)
+                    {
+                        // Children are fresh wrappers per call, so match
+                        // positions by id (every same-id position — never
+                        // just the first, ids may repeat).
+                        var parent = anchor.Parent;
+                        if (parent is null) continue;
+                        var children = parent.Children;
+                        for (int ci = 0; ci < children.Count; ci++)
+                        {
+                            if (!children[ci].Id.Equals(anchor.Id, StringComparison.Ordinal)) continue;
+                            // Sibling combinators count element siblings
+                            // only (text nodes never count): step past
+                            // any non-element nodes like the matcher.
+                            if (s.IsNext)
+                            {
+                                for (int cj = ci + 1; cj < children.Count; cj++)
+                                    if (children[cj].Kind == BrowserNodeKind.Element) { yield return children[cj]; break; }
+                            }
+                            else
+                            {
+                                for (int cj = ci + 1; cj < children.Count; cj++)
+                                    if (children[cj].Kind == BrowserNodeKind.Element) yield return children[cj];
+                            }
+                        }
+                    }
+                yield break;
+            }
+            // Rule 8 (last resort): the full cached element list. Only
+            // this path counts a fallback rule.
+            if (!origin) fallbackRules++;
+            foreach (var candidate in allElements)
+                yield return candidate;
+        }
+        HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var candidate in ResolveCandidates(rule.Selector, origin))
+                if (origin
+                    ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
+                    : rule.Selector.Matches(document, scope, candidate, interaction))
+                    ids.Add(candidate.Id);
             return ids;
         }
         HashSet<string> MatchedSet(int ridx, bool origin)
