@@ -1699,6 +1699,17 @@ public static class Cascade
                 AddFragmentTarget(oldIx?.FragmentId);
                 AddFragmentTarget(interaction?.FragmentId);
                 affectSrc.Append($" interaction chains={chainCount} checked={checkedCount} dynRules={idx.DynamicRules.Count} negDyn={idx.NegatedDynamic.Count} volatileHas={idx.HasVolatileHas} resolve=deferred");
+                affectSrc.Append(" roles={");
+                bool firstRole = true;
+                foreach (var g in roles.Values.GroupBy(r => r).OrderBy(g => g.Key))
+                {
+                    if (!firstRole) affectSrc.Append(',');
+                    firstRole = false;
+                    affectSrc.Append(g.Key);
+                    affectSrc.Append('x');
+                    affectSrc.Append(g.Count());
+                }
+                affectSrc.Append('}');
             }
             affectSrc.Append($" dirty={dirty.Count} attrs=[{string.Join(",", takenMarks!.AttrKinds)}] chkeys={changedKeys.Count} gR={scopeChanged!.Count} gA={scopeChangedAncestor!.Count} gH={scopeChangedHas!.Count}");
             affectNote = affectSrc.ToString();
