@@ -956,7 +956,13 @@ public sealed class BrowserSelector
     private static bool IsSelfOrAncestor(BrowserDocument document,BrowserDocument.Node node,string? targetId)
     {
         if(targetId is null)return false;
-        var target=document.Descendants(document.DocumentNode).FirstOrDefault(n=>n.Id==targetId);
+        // Id-indexed lookup: the previous full-document descendant
+        // scan here made every :hover/:active/:focus-within test
+        // O(document), i.e. the whole interaction fallback
+        // O(rules x elements^2) — 16+ min for one hover pass at
+        // mirror scale. Same verdicts, indexed.
+        var target=document.GetById(targetId);
+        if(target is null)return false;
         for(var n=target;n is not null;n=n.Parent)if(n.Id==node.Id)return true;
         return false;
     }
