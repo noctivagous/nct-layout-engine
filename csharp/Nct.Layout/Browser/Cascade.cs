@@ -1248,7 +1248,7 @@ public static class Cascade
         return index;
     }
 
-    private static bool StylesEqual(ComputedStyle a, ComputedStyle b)
+    private static bool StylesEqual(ComputedStyle a, ComputedStyle b, Dictionary<(ComputedStyle Prior, ComputedStyle New), bool>? provenEqual = null)
     {
         if (a.MarginTopFromUserAgent != b.MarginTopFromUserAgent
             || a.MarginBottomFromUserAgent != b.MarginBottomFromUserAgent) return false;
@@ -1258,6 +1258,18 @@ public static class Cascade
         // Same parent object: inherited values resolve through the
         // identical chain, so equal own+customs is equal, period.
         if (ReferenceEquals(a.Parent, b.Parent)) return true;
+        // B1 equality memo (the commit walk is preorder, so parents
+        // are always settled first): a proven-equal parent pair
+        // plus equal own+customs is exactly equal — induction on
+        // depth — skipping the per-property chain walk. Only
+        // equalities are memoised; a differing parent falls
+        // through to the exact walk below.
+        if (provenEqual is not null && a.Parent is not null && b.Parent is not null
+            && provenEqual.TryGetValue((a.Parent, b.Parent), out var parentEqual) && parentEqual)
+        {
+            provenEqual[(a, b)] = true;
+            return true;
+        }
         // Otherwise compare the inherited inputs property by
         // property (the slow path, taken only when everything
         // element-own already matches).
@@ -1266,6 +1278,7 @@ public static class Cascade
             if (a.Values.ContainsKey(property) || b.Values.ContainsKey(property)) continue;
             if (a.Get(property) != b.Get(property)) return false;
         }
+        if (provenEqual is not null) provenEqual[(a, b)] = true;
         return true;
     }
 
@@ -1932,6 +1945,11 @@ public static class Cascade
         // this call (one shared cache for the element and pseudo
         // resolutions below).
         var customsIntern = new CustomsInternCache();
+        // B1: the per-pass style-equality memo (proven-equal prior/
+        // new pairs). The resolve walk below is preorder, so a
+        // child's parent pair is always settled before the child
+        // is compared — the induction the memo rests on.
+        var styleEqualityMemo = new Dictionary<(ComputedStyle Prior, ComputedStyle New), bool>();
         var inlineDiagnostics = new List<string>();
         Action<string> inlineDiagnostic = inlineDiagnostics.Add;
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -3021,7 +3039,7 @@ public static class Cascade
             // valid. Elements new since the prior pass have no prior
             // entry; their subtrees are already dirty from the marks.
             if (dirtyIds is not null && tctx!.Styles.TryGetValue(element.Id, out var prior)
-                && !StylesEqual(prior, style))
+                && !StylesEqual(prior, style, styleEqualityMemo))
             {
                 // Inherited values changed under this element: pull
                 // the subtree in as Fringe (their own features are
