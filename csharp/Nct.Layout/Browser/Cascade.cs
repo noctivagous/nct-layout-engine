@@ -772,6 +772,15 @@ public static class Cascade
         /// every dirty element re-tests them in every role, like
         /// keyless rules.</summary>
         public readonly List<int> NegatedRightmost = new();
+        /// <summary>Frozen rules (*, :root and their pseudo-element
+        /// forms with no other tests, keys, args or feature flags):
+        /// verdicts for existing elements cannot move on any pass,
+        /// so their matched sets persist across structural passes
+        /// too (unlike merely stable keyless sets). New elements
+        /// test them by direct single-element match; every other
+        /// role retains its prior entries verbatim.</summary>
+        public readonly List<int> FrozenRules = new();
+        public readonly HashSet<int> FrozenSet = new();
         public readonly HashSet<int> KeylessSet = new();
         /// <summary>Keyless-rightmost rules whose verdicts survive
         /// attr-only passes (universal, :root, :empty,
@@ -828,6 +837,12 @@ public static class Cascade
         /// they test changed). Rebuilt on any structural pass.</summary>
         public Dictionary<int, HashSet<string>> KeylessMatched = new();
         public Dictionary<int, HashSet<string>> KeylessOriginMatched = new();
+        /// <summary>Frozen-rule matched sets (see RuleIndex): verdicts
+        /// cannot move for existing elements on any pass, so these
+        /// persist across structural passes too. Reset with everything
+        /// else (sheet or media change shifts rule indices).</summary>
+        public Dictionary<int, HashSet<string>> FrozenMatched = new();
+        public Dictionary<int, HashSet<string>> FrozenOriginMatched = new();
         private InvalidationMarks marks = new();
 
         public void OnMutated(BrowserDocument document, BrowserMutation m)
@@ -944,6 +959,8 @@ public static class Cascade
             PseudoMatches = new Dictionary<string, List<(CssRule, CssOrigin, int, string)>>(StringComparer.Ordinal);
             KeylessMatched = new Dictionary<int, HashSet<string>>();
             KeylessOriginMatched = new Dictionary<int, HashSet<string>>();
+            FrozenMatched = new Dictionary<int, HashSet<string>>();
+            FrozenOriginMatched = new Dictionary<int, HashSet<string>>();
         }
     }
 
@@ -1073,6 +1090,13 @@ public static class Cascade
                 if (!info.HasState && !info.HasHas && !info.HasAncestorScan) index.KeylessStable.Add(i);
             }
             if (info.RightmostNegated) index.NegatedRightmost.Add(i);
+            if (info.RightmostFrozenShape && info.RightmostKeys.Count == 0 && info.AncestorKeys.Count == 0 && info.HasArgKeys.Count == 0
+                && !info.HasSiblingCombinator && !info.HasStructural && !info.HasHas && !info.HasSiblingAnchoredHas
+                && !info.HasDynamic && !info.HasState && !info.HasAncestorScan && !info.HasHost && !info.HasKeylessAncestorCompound)
+            {
+                index.FrozenRules.Add(i);
+                index.FrozenSet.Add(i);
+            }
             if (info.HasAncestorScan) index.LangRules.Add(i);
             if (info.HasSiblingCombinator || info.HasStructural) index.SibPosRules.Add(i);
             if (info.HasHas) index.HasRules.Add(i);
@@ -1961,6 +1985,11 @@ public static class Cascade
                         retestScope.UnionWith(idx.KeylessRightmost);
                         retestScope.UnionWith(negStructScope!);
                     }
+                    // Frozen rules (*, :root and their bare
+                    // pseudo-element forms) keep prior entries
+                    // verbatim in every non-New role: their verdicts
+                    // cannot move for existing elements on any pass.
+                    retestScope.ExceptWith(idx!.FrozenSet);
                     if (rulesByElement.TryGetValue(element.Id, out var priorList))
                     {
                         list = new List<(CssRule, CssOrigin, int)>(priorList.Count);
@@ -1999,18 +2028,40 @@ public static class Cascade
                     if (!testedRules.Add(ridx * 2 + (origin ? 1 : 0))) return;
                     var (rule, o) = (allRules[ridx].rule, allRules[ridx].Origin);
                     if (rule.Selector.PseudoElement is null && origin) return;
-                    bool isKeyless = idx!.KeylessSet.Contains(ridx);
                     HashSet<string>? set = null;
-                    if (isKeyless && idx.KeylessStable.Contains(ridx))
+                    if (idx!.FrozenSet.Contains(ridx))
                     {
-                        var retained = origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched;
-                        if (structuralUnchanged) retained.TryGetValue(ridx, out set);
+                        // Verdicts cannot move for existing elements,
+                        // so the set persists across structural passes
+                        // too. Detached ids accumulate (no recompute
+                        // ever purges them): rebuild once drifted past
+                        // twice the live element count.
+                        var fmap = origin ? tctx!.FrozenOriginMatched : tctx!.FrozenMatched;
+                        if (!fmap.TryGetValue(ridx, out set))
+                        {
+                            set = MatchedSet(ridx, origin);
+                            fmap[ridx] = set;
+                        }
+                        else if (set.Count > 2 * allElements.Length)
+                        {
+                            set = MatchedSet(ridx, origin);
+                            fmap[ridx] = set;
+                        }
                     }
-                    if (set is null)
+                    else
                     {
-                        set = MatchedSet(ridx, origin);
-                        if (isKeyless && idx.KeylessStable.Contains(ridx) && !structuralUnchanged)
-                            (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched)[ridx] = set;
+                        bool isKeyless = idx.KeylessSet.Contains(ridx);
+                        if (isKeyless && idx.KeylessStable.Contains(ridx))
+                        {
+                            var retained = origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched;
+                            if (structuralUnchanged) retained.TryGetValue(ridx, out set);
+                        }
+                        if (set is null)
+                        {
+                            set = MatchedSet(ridx, origin);
+                            if (isKeyless && idx.KeylessStable.Contains(ridx) && !structuralUnchanged)
+                                (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched)[ridx] = set;
+                        }
                     }
                     if (!set.Contains(element.Id)) return;
                     if (origin)
@@ -2052,7 +2103,26 @@ public static class Cascade
                         }
                     }
                     if (langChanged) foreach (var ridx in idx!.LangRules) { TestRule(ridx, origin: false); }
-                    foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                    foreach (var ridx in idx!.KeylessRightmost) { if (!idx.FrozenSet.Contains(ridx)) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); } }
+                    // Frozen rules have no prior entries to retain and
+                    // no keys to look up: test the element directly
+                    // (one match, no document walk).
+                    foreach (var ridx in idx!.FrozenRules)
+                    {
+                        var fr = allRules[ridx];
+                        if (fr.rule.Selector.PseudoElement is null)
+                        {
+                            if (!fr.rule.Selector.Matches(document, scope, element, interaction)) continue;
+                            list ??= new List<(CssRule, CssOrigin, int)>();
+                            list.Add((fr.rule, fr.Origin, ridx));
+                        }
+                        else if (fr.rule.Selector.PseudoElement is "before" or "after"
+                            && fr.rule.Selector.MatchesOrigin(document, scope, element, interaction))
+                        {
+                            plist ??= new List<(CssRule, CssOrigin, int, string)>();
+                            plist.Add((fr.rule, fr.Origin, ridx, fr.rule.Selector.PseudoElement));
+                        }
+                    }
                 }
                 else
                 {
@@ -2060,7 +2130,7 @@ public static class Cascade
                     {
                         TestKeyed(scopeChanged!);
                         if (langChanged) foreach (var ridx in idx!.LangRules) { TestRule(ridx, origin: false); }
-                        foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                        foreach (var ridx in idx!.KeylessRightmost) { if (!idx.FrozenSet.Contains(ridx)) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); } }
                     }
                     if ((role & RoleFringe) != 0)
                     {
@@ -2077,7 +2147,7 @@ public static class Cascade
                     {
                         TestKeyed(scopeSibPos!);
                         TestKeyed(idx!.HasRules);
-                        foreach (var ridx in idx!.KeylessRightmost) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); }
+                        foreach (var ridx in idx!.KeylessRightmost) { if (!idx.FrozenSet.Contains(ridx)) { TestRule(ridx, origin: false); if (allRules[ridx].rule.Selector.PseudoElement is not null) TestRule(ridx, origin: true); } }
                     }
                 }
                 if (list is not null && list.Count == 0) list = null;
@@ -2619,11 +2689,19 @@ public static class Cascade
             else if (tctx is not null && !ShadowFullOnly)
             {
                 // Snapshot the full pass: index, rule lists and results
-                // become the next incremental pass's baseline. No
-                // per-rule matched sets are retained: every dirty
-                // element rebuilds its lists from scratch, so the
-                // tracker holds no match state beyond the lists the
-                // resolve loop itself reads.
+                // become the next incremental pass's baseline. Retained
+                // matched sets (keyless-stable, frozen) are keyed by
+                // rule index, so a sheet or media change — which
+                // rebuilds the rule list and shifts indices — resets
+                // them; other fallbacks keep them (same rules, same
+                // indices).
+                if (incrementalFallback is "sheets-changed" or "media-changed")
+                {
+                    tctx.KeylessMatched = new Dictionary<int, HashSet<string>>();
+                    tctx.KeylessOriginMatched = new Dictionary<int, HashSet<string>>();
+                    tctx.FrozenMatched = new Dictionary<int, HashSet<string>>();
+                    tctx.FrozenOriginMatched = new Dictionary<int, HashSet<string>>();
+                }
                 tctx.Index = BuildRuleIndex(allRules);
                 tctx.RulesByElement = rulesByElement;
                 tctx.PseudoMatches = pseudoMatches;

@@ -795,6 +795,14 @@ public sealed class BrowserSelector
         /// a keyless rule. (A :not alongside a direct positive test,
         /// div:not(.a), stays keyed: non-divs cannot match.)</summary>
         public bool RightmostNegated;
+        /// <summary>True when the rightmost compound is made only of
+        /// universal tests, arg-less :root, and pseudo-element
+        /// markers without selector arguments (*, :root, *::before):
+        /// such a compound constrains nothing element-specific, so
+        /// together with empty key/arg sets and no feature flags it
+        /// marks a rule whose verdicts for existing elements cannot
+        /// move on any pass (see the frozen-set note in Cascade).</summary>
+        public bool RightmostFrozenShape;
         public readonly List<(char Kind, string Name)> RightmostKeys = new();
         public readonly List<(char Kind, string Name)> AncestorKeys = new();
         public readonly List<(char Kind, string Name)> HasArgKeys = new();
@@ -840,6 +848,16 @@ public sealed class BrowserSelector
             if (!direct)
                 foreach (var t in last.Tests)
                     if (TestOrArgsContainNot(t)) { info.RightmostNegated = true; break; }
+            bool frozenShape = true;
+            foreach (var t in last.Tests)
+            {
+                if (t.Kind == '*') continue;
+                if (t.Kind == ':' && t.Name == "root" && t.Args is null) continue;
+                if (t.Kind == 'E' && t.Args is null) continue;
+                frozenShape = false;
+                break;
+            }
+            info.RightmostFrozenShape = frozenShape;
         }
         return info;
     }
