@@ -1130,13 +1130,13 @@ public static class Cascade
         return diffs;
     }
 
-    /// <summary>Matched-set memo keys are rule indices, not selector
-    /// text: the memo lives and dies inside one ComputeCore call,
-    /// so an index identifies the exact rule object with two-int
-    /// hashing instead of long-string hashing on every per-element
-    /// membership test. (Two different rules sharing source text
-    /// compute separately — same verdicts, marginally repeated work
-    /// in a rare case.)</summary>
+    /// <summary>Matched-set memo keys are canonical rule indices:
+    /// first allRules position per selector source text, resolved
+    /// through a per-pass table, so duplicate-source rules share
+    /// one matched set (one full-document walk per keyless source)
+    /// while every per-element membership test hashes two ints,
+    /// never selector text. The table and the memo both live and
+    /// die inside one ComputeCore call, so indices stay valid.</summary>
 
     /// <summary>Each computed style's extracted custom-property
     /// set, cached on the style object itself: children inherit
@@ -1276,6 +1276,23 @@ public static class Cascade
         // is the exact source text: whitespace and case differences
         // are a safe miss, never a wrong hit.
         var matchMemo = new Dictionary<(int Rule, bool Origin), HashSet<string>>();
+        // Canonical rule index: first allRules position per selector
+        // source text, built once per pass. The memo keys on it, so
+        // duplicate-source rules (resets repeated verbatim, common
+        // in framework sheets) share one matched set — most
+        // importantly, one full-document walk per keyless source —
+        // while every per-element membership test hashes two ints,
+        // never selector text.
+        var canonicalIdx = new int[allRules.Length];
+        {
+            var seenSource = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int ci = 0; ci < allRules.Length; ci++)
+            {
+                var src = allRules[ci].rule.Selector.Source;
+                if (!seenSource.TryGetValue(src, out var first)) { first = ci; seenSource.Add(src, ci); }
+                canonicalIdx[ci] = first;
+            }
+        }
         var distinctSelectors = new HashSet<string>(StringComparer.Ordinal);
         var memoHits = 0;
         HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
@@ -1310,7 +1327,7 @@ public static class Cascade
         {
             var rule = allRules[ridx].rule;
             distinctSelectors.Add(rule.Selector.Source);
-            var memoKey = (ridx, origin);
+            var memoKey = (canonicalIdx[ridx], origin);
             if (matchMemo.TryGetValue(memoKey, out var memoIds)) { memoHits++; return memoIds; }
             var computed = ComputeMatchedSet(rule, origin);
             matchMemo[memoKey] = computed;
