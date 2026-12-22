@@ -596,16 +596,109 @@ public sealed class CssStylesheet
 }
 
 /// <summary>The cascaded, inherited result for one element. Values are unresolved strings; typed resolution happens through CssValues at layout time.</summary>
-public sealed class ComputedStyle(IReadOnlyDictionary<string, string> values, bool marginTopFromUserAgent = false, bool marginBottomFromUserAgent = false)
+/// <summary>Tranche B1 compact storage: per-element state is the
+/// element-OWN computed entries only (winners, bakes, expansions).
+/// Inherited values are NOT copied: they resolve through the stored
+/// parent link at Get time. Custom properties ride a merged,
+/// flyweight-shared set (identical resolved sets are the same
+/// object), not per-element copies. Behaviour at Get is identical
+/// to the materialised form: own entries win, inherited entries
+/// delegate up the chain, everything else falls to spec initials.
+/// Diagnostic/enumerating consumers (shadow oracle, :host overlay
+/// seed, debug dump) use ToEffectiveDictionary, never the raw
+/// own entries.</summary>
+public sealed class ComputedStyle
 {
-    public IReadOnlyDictionary<string, string> Values => values;
+    private readonly IReadOnlyDictionary<string, string> ownValues;
+    /// <summary>Element-own computed entries (no inherited copies,
+    /// no custom properties — those ride Parent and Customs).</summary>
+    public IReadOnlyDictionary<string, string> Values => ownValues;
+    /// <summary>Own entries for the dark-descendant fold: the
+    /// materialisation scan walks the ancestor chain's own
+    /// entries nearest-first. Internal: consumers read Get.</summary>
+    internal IReadOnlyDictionary<string, string> OwnEntries => ownValues;
+    /// <summary>The stored parent style inherited values resolve
+    /// through. Re-pointed at commit when the parent's style object
+    /// is replaced (the commit sweep), so no pass ever reads a
+    /// stale parent.</summary>
+    public ComputedStyle? Parent { get; internal set; }
+    /// <summary>The element's merged resolved custom-property set
+    /// (own declarations over the inherited set). Shared by
+    /// reference with the parent when the element declares none;
+    /// otherwise interned, so identical resolved sets are one
+    /// object.</summary>
+    public IReadOnlyDictionary<string, string> Customs { get; }
+    /// <summary>The table text-align cut (Tranche B1 keeps the
+    /// resolve-time cut as stored state): a set flag means
+    /// text-align does not inherit even though it is inherited —
+    /// Get falls through to the initial value.</summary>
+    public bool CutTextAlign { get; }
+    private readonly bool marginTopFromUserAgent;
+    private readonly bool marginBottomFromUserAgent;
+
+    public ComputedStyle(IReadOnlyDictionary<string, string> ownValues, ComputedStyle? parent, IReadOnlyDictionary<string, string> customs, bool cutTextAlign, bool marginTopFromUserAgent = false, bool marginBottomFromUserAgent = false)
+    {
+        this.ownValues = ownValues;
+        Parent = parent;
+        Customs = customs;
+        CutTextAlign = cutTextAlign;
+        this.marginTopFromUserAgent = marginTopFromUserAgent;
+        this.marginBottomFromUserAgent = marginBottomFromUserAgent;
+    }
+
+    // Back-compat materialised construction (the :host overlay seed
+    // and the animation overlays publish fully-baked entries):
+    // everything is own, nothing inherits, customs are extracted
+    // into the shared set. Public because the overlays live in
+    // the Rendering assembly.
+    public ComputedStyle(IReadOnlyDictionary<string, string> materialised, bool marginTopFromUserAgent, bool marginBottomFromUserAgent)
+        : this(StripCustoms(materialised, out var customs), null, customs, false, marginTopFromUserAgent, marginBottomFromUserAgent)
+    {
+    }
+
+    private static IReadOnlyDictionary<string, string> StripCustoms(IReadOnlyDictionary<string, string> materialised, out IReadOnlyDictionary<string, string> customs)
+    {
+        Dictionary<string, string>? own = null;
+        Dictionary<string, string>? cust = null;
+        foreach (var (key, value) in materialised)
+            if (key.StartsWith("--", StringComparison.Ordinal)) (cust ??= new Dictionary<string, string>(StringComparer.Ordinal))[key] = value;
+            else (own ??= new Dictionary<string, string>(StringComparer.Ordinal))[key] = value;
+        customs = cust ?? (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(StringComparer.Ordinal);
+        return own ?? (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
     public string? Get(string property)
     {
         var key = CssStylesheet.NormalizeProperty(property);
-        if (values.TryGetValue(key, out var value)) return value;
+        if (key.StartsWith("--", StringComparison.Ordinal))
+            return Customs.TryGetValue(key, out var custom) ? custom : null;
+        if (ownValues.TryGetValue(key, out var value)) return value;
         // Section 284: the tail's spec initial values are the unset default.
         // Properties outside the tail keep the pre-existing absence contract.
+        if (key == "text-align" && CutTextAlign) { }
+        else if (Cascade.InheritedProperties.Contains(key)) { var inherited = Parent?.Get(key); if (inherited is not null) return inherited; }
         return CssPropertyTail.Initials.TryGetValue(key, out var initial) ? initial : null;
+    }
+
+    /// <summary>The full effective entries (own overlaid on the
+    /// inherited chain plus merged customs), as the pre-B1 Values
+    /// held them. Diagnostic paths only: the shadow oracle, the
+    /// :host overlay seed, the debug dump (which lives in the App
+    /// assembly, hence public).</summary>
+    public Dictionary<string, string> ToEffectiveDictionary()
+    {
+        Dictionary<string, string>? acc = null;
+        for (var s = Parent; s is not null; s = s.Parent)
+            foreach (var (key, value) in s.ownValues)
+            {
+                if (!Cascade.InheritedProperties.Contains(key)) continue;
+                acc ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                acc.TryAdd(key, value);
+            }
+        var result = acc ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in ownValues) result[key] = value;
+        foreach (var (key, value) in Customs) result[key] = value;
+        return result;
     }
 
     /// <summary>Whether the used margin-top value was supplied by a
@@ -1159,9 +1252,37 @@ public static class Cascade
     {
         if (a.MarginTopFromUserAgent != b.MarginTopFromUserAgent
             || a.MarginBottomFromUserAgent != b.MarginBottomFromUserAgent) return false;
+        if (a.CutTextAlign != b.CutTextAlign) return false;
+        if (!OwnValuesEqual(a, b)) return false;
+        if (!CustomsEqual(a, b)) return false;
+        // Same parent object: inherited values resolve through the
+        // identical chain, so equal own+customs is equal, period.
+        if (ReferenceEquals(a.Parent, b.Parent)) return true;
+        // Otherwise compare the inherited inputs property by
+        // property (the slow path, taken only when everything
+        // element-own already matches).
+        foreach (var property in InheritedProperties)
+        {
+            if (a.Values.ContainsKey(property) || b.Values.ContainsKey(property)) continue;
+            if (a.Get(property) != b.Get(property)) return false;
+        }
+        return true;
+    }
+
+    private static bool OwnValuesEqual(ComputedStyle a, ComputedStyle b)
+    {
         if (a.Values.Count != b.Values.Count) return false;
         foreach (var (key, value) in a.Values)
             if (!b.Values.TryGetValue(key, out var other) || other != value) return false;
+        return true;
+    }
+
+    private static bool CustomsEqual(ComputedStyle a, ComputedStyle b)
+    {
+        if (ReferenceEquals(a.Customs, b.Customs)) return true;
+        if (a.Customs.Count != b.Customs.Count) return false;
+        foreach (var (key, value) in a.Customs)
+            if (!b.Customs.TryGetValue(key, out var other) || other != value) return false;
         return true;
     }
 
@@ -1176,14 +1297,25 @@ public static class Cascade
         {
             if (g is null) { diffs.Add($"{id}: missing in incremental"); return; }
             if (StylesEqual(f, g)) return;
-            foreach (var (key, value) in f.Values)
-                if (!g.Values.TryGetValue(key, out var other) || other != value)
-                { diffs.Add($"{id} {key}: full='{value}' incr='{other ?? "<absent>"}'"); if (diffs.Count >= 10) return; }
-            foreach (var (key, value) in g.Values)
-                if (!f.Values.ContainsKey(key))
-                { diffs.Add($"{id} {key}: full=<absent> incr='{value}'"); if (diffs.Count >= 10) return; }
-            if (f.MarginTopFromUserAgent != g.MarginTopFromUserAgent || f.MarginBottomFromUserAgent != g.MarginBottomFromUserAgent)
-                diffs.Add($"{id}: margin-origin flags differ");
+            // B1: compare EFFECTIVE values over the union of both
+            // styles' visible keys (own + customs + inherited), not
+            // the raw own dicts.
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var s in new[] { f, g })
+            {
+                foreach (var key in s.Values.Keys) keys.Add(key);
+                foreach (var key in s.Customs.Keys) keys.Add(key);
+            }
+            foreach (var property in InheritedProperties) keys.Add(property);
+            foreach (var key in keys)
+            {
+                var fv = f.Get(key); var gv = g.Get(key);
+                if (fv != gv)
+                { diffs.Add($"{id} {key}: full='{fv ?? "<absent>"}' incr='{gv ?? "<absent>"}'"); if (diffs.Count >= 10) return; }
+            }
+            if (f.MarginTopFromUserAgent != g.MarginTopFromUserAgent || f.MarginBottomFromUserAgent != g.MarginBottomFromUserAgent
+                || f.CutTextAlign != g.CutTextAlign)
+                diffs.Add($"{id}: margin-origin flags or text-align cut differ");
         }
         foreach (var (id, f) in fullElements)
         {
@@ -1210,12 +1342,36 @@ public static class Cascade
     /// never selector text. The table and the memo both live and
     /// die inside one ComputeCore call, so indices stay valid.</summary>
 
-    /// <summary>Each computed style's extracted custom-property
-    /// set, cached on the style object itself: children inherit
-    /// the set, and extracting it once per style (instead of once
-    /// per child) is what makes the sharing in ResolveStyle
-    /// possible. Entries die with their style.</summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComputedStyle, Dictionary<string, string>> CustomsByStyle = new();
+    /// <summary>B1 shared empty customs set: the Customs of every
+    /// style with no custom properties in its whole ancestor
+    /// chain. Never mutated (the merge loop only runs when own
+    /// customs exist, exactly when the working view is a fresh
+    /// copy).</summary>
+    private static readonly Dictionary<string, string> EmptyCustoms = new(StringComparer.Ordinal);
+
+    /// <summary>B1 per-pass customs flyweight: identical merged
+    /// resolved sets are one object. Keyed by parent-set identity
+    /// (verified by reference on hit — an identity-hash collision
+    /// with a different parent simply misses) plus the sorted
+    /// own-declaration content. Lives and dies inside one
+    /// ComputeCore call (like the per-pass memo), so no
+    /// cross-pass or cross-document retention.</summary>
+    private sealed class CustomsInternCache
+    {
+        private readonly Dictionary<(int ParentId, string OwnKey), (object ParentRef, Dictionary<string, string> Merged)> map = new();
+        public int Count => map.Count;
+        public Dictionary<string, string> GetOrAdd(IReadOnlyDictionary<string, string> parent, Dictionary<string, string> ownRaw, Dictionary<string, string> merged)
+        {
+            var ownKey = string.Join("\0", ownRaw.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + kv.Value));
+            var key = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(parent), ownKey);
+            if (map.TryGetValue(key, out var hit) && ReferenceEquals(hit.ParentRef, parent)) return hit.Merged;
+            map[key] = (parent, merged);
+            return merged;
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string> InternCustoms(IReadOnlyDictionary<string, string> parent, Dictionary<string, string> merged, Dictionary<string, string> ownRaw, CustomsInternCache? cache)
+        => cache is null ? merged : cache.GetOrAdd(parent, ownRaw, merged);
 
     /// <summary>The values an element starts its winner resolution
     /// from: normalized initial values overlaid with the parent's
@@ -1756,6 +1912,10 @@ public static class Cascade
         }
         var result = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
         var pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
+        // B1: the per-pass customs flyweight lives and dies with
+        // this call (one shared cache for the element and pseudo
+        // resolutions below).
+        var customsIntern = new CustomsInternCache();
         var inlineDiagnostics = new List<string>();
         Action<string> inlineDiagnostic = inlineDiagnostics.Add;
         var fontSizePx = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -2076,8 +2236,12 @@ public static class Cascade
                         || string.Equals(hostNode.Name, "textarea", StringComparison.OrdinalIgnoreCase));
                 bool hostQuirksForm = document.CompatMode == HtmlCompatMode.Quirks
                     && string.Equals(hostNode.Name, "form", StringComparison.OrdinalIgnoreCase);
-                var (overlayResolved, overlayFontPx, _) = ResolveStyle(hostWinners, hostRunners, resolveParent, seedFontPx, seedAnchor, rootFontPx, media, initialValues, hostCutTextAlign, hostQuirksTextEntry, hostQuirksForm);
-                var merged = new Dictionary<string, string>(seedParentStyle.Values, StringComparer.Ordinal);
+                var (overlayResolved, overlayFontPx, _) = ResolveStyle(hostWinners, hostRunners, resolveParent, seedFontPx, seedAnchor, rootFontPx, media, initialValues, hostCutTextAlign, hostQuirksTextEntry, hostQuirksForm, customsIntern);
+                // B1: the seed is the parent's EFFECTIVE entries
+                // (own + inherited chain + merged customs), exactly
+                // what Values held pre-B1; the host winners overlay
+                // on top as before.
+                var merged = seedParentStyle.ToEffectiveDictionary();
                 foreach (var (property, winner) in hostWinners)
                     merged[property] = overlayResolved.Get(property) ?? winner.Value;
                 effSeedStyle = new ComputedStyle(merged, seedParentStyle.MarginTopFromUserAgent, seedParentStyle.MarginBottomFromUserAgent);
@@ -2829,7 +2993,7 @@ public static class Cascade
                     || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
             bool quirksForm = document.CompatMode == HtmlCompatMode.Quirks
                 && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
-            var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm);
+            var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm, customsIntern);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
@@ -2876,7 +3040,7 @@ public static class Cascade
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
-                    var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues);
+                    var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues, false, false, false, customsIntern);
                     pseudos[element.Id + "::" + pseudo] = pStyle;
                 }
             }
@@ -2927,6 +3091,30 @@ public static class Cascade
                 }
                 foreach (var dead in tctx.RulesByElement.Keys.Where(k => !live.Contains(k)).ToArray()) tctx.RulesByElement.Remove(dead);
                 foreach (var dead in tctx.PseudoMatches.Keys.Where(k => !live.Contains(k)).ToArray()) tctx.PseudoMatches.Remove(dead);
+                // B1: re-point retained styles at replaced parents.
+                // A clean element keeps its stored object, whose
+                // Parent still names the parent's REPLACED object:
+                // reads would go stale and the replaced chain would
+                // stay alive (pinning the old pass's styles). For
+                // every result entry whose element-parent holds a
+                // different object in this result, adopt the new one.
+                // Pseudos are consistent by construction (a reused
+                // pseudo always names the same object the result
+                // holds for its origin); the sweep covers them
+                // identically for airtightness.
+                foreach (var element in allElements)
+                {
+                    if (element.Parent is not { Kind: BrowserNodeKind.Element } elementParent) continue;
+                    if (!result.TryGetValue(element.Id, out var style)
+                        || !result.TryGetValue(elementParent.Id, out var parentStyle)) continue;
+                    if (!ReferenceEquals(style.Parent, parentStyle)) style.Parent = parentStyle;
+                }
+                foreach (var (pseudoKey, pseudo) in pseudos)
+                {
+                    var sep = pseudoKey.LastIndexOf("::", StringComparison.Ordinal);
+                    if (sep <= 0 || !result.TryGetValue(pseudoKey[..sep], out var originStyle)) continue;
+                    if (!ReferenceEquals(pseudo.Parent, originStyle)) pseudo.Parent = originStyle;
+                }
                 tctx.Styles = result;
                 tctx.Pseudos = pseudos;
                 tctx.FontPx = fontSizePx;
@@ -3067,51 +3255,51 @@ public static class Cascade
         Dictionary<string, List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>> runners,
         ComputedStyle? parentStyle, double parentFontPx, FontSizeAnchor parentAnchor, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
-        bool quirksTextEntry = false, bool quirksForm = false)
+        bool quirksTextEntry = false, bool quirksForm = false, CustomsInternCache? customsIntern = null)
     {
+            // B1: no inherited copies. The values dictionary holds
+            // element-OWN entries only (initials, winners, bakes);
+            // inherited values resolve through the stored parent
+            // link at Get time. The table text-align cut rides the
+            // new style as the CutTextAlign flag instead of an
+            // omission here.
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (initialValues is not null) foreach (var (property, value) in initialValues) values[CssStylesheet.NormalizeProperty(property)] = value;
-            if (parentStyle is not null)
-                foreach (var property in InheritedProperties)
-                {
-                    // The table text-align cut (the caller decides):
-                    // the inherited value never enters the values a
-                    // table box starts from, so the table's subtree
-                    // inherits the table's own cascaded text-align or
-                    // the initial value, exactly as a browser's
-                    // computed styles read.
-                    if (cutTextAlignInheritance && property == "text-align") continue;
-                    if (parentStyle.Get(property) is { } inherited) values[property] = inherited;
-                }
+            // B1: resolve-time reads of inheritable properties go
+            // through the effective value (own entry, else the
+            // parent chain) — exactly what the pre-B1 inherited
+            // copies carried, since the parent is fully resolved
+            // and immutable by the time a child resolves.
+            string? OwnOrInherited(string property) => values.TryGetValue(property, out var v) ? v : parentStyle?.Get(property);
             // Custom properties (--name) inherit by default and are resolved
             // against the element's own environment (inherited values
             // overlaid with its own declarations). A custom property whose
             // value cannot be substituted — an undefined reference without
             // a fallback, or a reference cycle — is invalid at
             // computed-value time and behaves as unset: it inherits.
-            // Performance (responsiveness work): a theme-heavy page
-            // defines hundreds of custom properties at the root and
-            // every element inherits all of them; copying the set per
-            // element dominated the cascade. The parent's extracted
-            // set is cached on the parent style object, and an
+            // B1 customs flyweight (responsiveness work, compact
+            // form): a theme-heavy page defines hundreds of custom
+            // properties at the root and every element inherits all
+            // of them. The parent's MERGED set rides the parent
+            // style object itself (ComputedStyle.Customs), and an
             // element with no custom declarations of its own SHARES
-            // that set (it is only read in that branch) instead of
-            // copying it.
+            // that set by reference — zero per-element customs
+            // state. An element declaring customs merges once, then
+            // takes the interned twin when an identical merged set
+            // already exists this pass (siblings declaring the same
+            // theme block share one object).
             var ownCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (property, winner) in winners)
                 if (property.StartsWith("--", StringComparison.Ordinal)) ownCustoms[property] = winner.Value;
-            Dictionary<string, string>? parentCustoms = null;
-            if (parentStyle is not null)
-                parentCustoms = CustomsByStyle.GetValue(parentStyle, static style =>
-                {
-                    var extracted = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var (key, value) in style.Values)
-                        if (key.StartsWith("--", StringComparison.Ordinal)) extracted[key] = value;
-                    return extracted;
-                });
-            var customs = ownCustoms.Count == 0
-                ? parentCustoms ?? new Dictionary<string, string>(StringComparer.Ordinal)
-                : new Dictionary<string, string>(parentCustoms ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
+            IReadOnlyDictionary<string, string> parentCustoms = parentStyle?.Customs ?? EmptyCustoms;
+            // Working view for substitution: the shared parent set
+            // itself when there is nothing to merge (the
+            // own-resolution loop below then runs zero times, so the
+            // shared reference is never mutated); a fresh merge
+            // copy otherwise.
+            IReadOnlyDictionary<string, string> customs = ownCustoms.Count == 0
+                ? parentCustoms
+                : new Dictionary<string, string>(parentCustoms, StringComparer.Ordinal);
             var resolvedCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
             string? ResolveCustom(string name, HashSet<string> visiting)
             {
@@ -3137,11 +3325,22 @@ public static class Cascade
                 if (resolved is not null) resolvedCustoms[name] = resolved;
                 return resolved;
             }
+            // Mutating merge: runs only when ownCustoms is non-empty,
+            // exactly when the working view above is the fresh
+            // Dictionary (never the shared parent set).
+            var customsMut = ownCustoms.Count == 0 ? null : (Dictionary<string, string>)customs;
             foreach (var name in ownCustoms.Keys)
             {
                 var resolved = ResolveCustom(name, new HashSet<string>(StringComparer.Ordinal));
-                if (resolved is not null) customs[name] = resolved; else customs.Remove(name);
+                if (resolved is not null) customsMut![name] = resolved; else customsMut!.Remove(name);
             }
+            // The retained set: the shared parent set when nothing
+            // was declared (zero per-element customs state), else the
+            // interned twin — identical merged sets resolve to one
+            // object per pass.
+            IReadOnlyDictionary<string, string> customsSet = ownCustoms.Count == 0
+                ? parentCustoms
+                : InternCustoms(parentCustoms, (Dictionary<string, string>)customs, ownCustoms, customsIntern);
             // Ordinary properties: substitute var() references against the
             // resolved custom properties. A value that cannot be
             // substituted is invalid at computed-value time: the property
@@ -3193,7 +3392,10 @@ public static class Cascade
                 if (property == "font-size") ownFontSizeRaw = value;
                 values[property] = value;
             }
-            foreach (var (key, value) in customs) values[key] = value;
+            // B1: customs are NOT copied into values. They ride the
+            // retained Customs set (shared or interned, chosen
+            // above); substitution downstream reads the working
+            // view. Get serves them from the set.
             // Pending shorthands: a winning background/border/font whose
             // value contains var() expands now, at its own cascade
             // position. For each longhand the shorthand could set, its
@@ -3556,10 +3758,10 @@ public static class Cascade
             // is the whole mechanism. The logical entries stay in
             // the computed style under their own names.
             {
-                var writingMode = values.TryGetValue("writing-mode", out var wm) ? wm.Trim().ToLowerInvariant() : "horizontal-tb";
+                var writingMode = OwnOrInherited("writing-mode")?.Trim().ToLowerInvariant() ?? "horizontal-tb";
                 if (writingMode is "horizontal-tb")
                 {
-                    bool rtl = values.TryGetValue("direction", out var dir) && dir.Trim().Equals("rtl", StringComparison.OrdinalIgnoreCase);
+                    bool rtl = OwnOrInherited("direction")?.Trim().Equals("rtl", StringComparison.OrdinalIgnoreCase) == true;
                     string inlineStart = rtl ? "right" : "left", inlineEnd = rtl ? "left" : "right";
                     var logicalMap = new List<(string Logical, string Physical)>();
                     foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
@@ -3673,7 +3875,7 @@ public static class Cascade
             // 2026-12-02).
             double fontPx;
             FontSizeAnchor anchor;
-            bool familyFixed = PrimaryFamilyIsFixed(values.TryGetValue("font-family", out var familyRaw) ? familyRaw : null);
+            bool familyFixed = PrimaryFamilyIsFixed(OwnOrInherited("font-family"));
             if (ownFontSizeRaw is null && parentStyle is not null)
             {
                 // Pure inheritance: the parent's used size, swapped
@@ -3772,7 +3974,7 @@ public static class Cascade
                     && !IsWideKeyword(shorthandWinner.Value, out _)
                     && SubstituteVars(shorthandWinner.Value, name => customs.TryGetValue(name, out var cv) ? cv : null) is not null)
                     Consider(shorthandWinner, shorthandWinner.Tier is 0 or 5);
-                var writingMode = values.TryGetValue("writing-mode", out var wmRaw) ? wmRaw.Trim().ToLowerInvariant() : "horizontal-tb";
+                var writingMode = OwnOrInherited("writing-mode")?.Trim().ToLowerInvariant() ?? "horizontal-tb";
                 if (writingMode is "horizontal-tb")
                 {
                     (int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)? logicalWinner = null;
@@ -3807,7 +4009,32 @@ public static class Cascade
             // 2, cluster I1). Custom properties are skipped: their
             // light-dark() resolves when substituted into a real
             // property, which this same pass then sees.
-            ResolveLightDark(values);
+            // B1 dark-descendant materialisation. Pre-B1 every
+            // element carried inherited copies, so a dark element
+            // re-resolved inherited light-dark() values with its own
+            // scheme; the parent LINK would hand it the parent's
+            // (possibly light-resolved) text instead. When this
+            // element's effective scheme is dark, copy the nearest
+            // provided value of every inherited property still
+            // carrying light-dark() text and let the rewrite below
+            // resolve it — exactly the per-level fold (each dark
+            // level resolves; light levels pass text through), since
+            // surviving text proves no level above resolved. A light
+            // element needs nothing: light never rewrites, so the
+            // link hands it the identical text-or-concrete value.
+            var ownSchemeRaw = values.TryGetValue("color-scheme", out var ownScheme) ? ownScheme : parentStyle?.Get("color-scheme");
+            if (parentStyle is not null && ColorSchemeDark(ownSchemeRaw))
+            {
+                var provided = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var prop in values.Keys) provided.Add(prop);
+                for (var s = parentStyle; s is not null; s = s.Parent)
+                    foreach (var (key, value) in s.OwnEntries)
+                    {
+                        if (!Cascade.InheritedProperties.Contains(key) || !provided.Add(key)) continue;
+                        if (value.Contains("light-dark(", StringComparison.OrdinalIgnoreCase)) values[key] = value;
+                    }
+            }
+            ResolveLightDark(values, parentStyle);
             bool marginTopFromUa = MarginFromUserAgent("margin-top", "margin-block-start");
             bool marginBottomFromUa = MarginFromUserAgent("margin-bottom", "margin-block-end");
             // The quirks-mode form margin (section 270): in a
@@ -3837,47 +4064,55 @@ public static class Cascade
                 if (winners.TryGetValue("margin", out var shorthandWinner) && Supplies(shorthandWinner)
                     && (!shorthandWinner.Value.Contains("var(", StringComparison.OrdinalIgnoreCase)
                         || SubstituteVars(shorthandWinner.Value, name => customs.TryGetValue(name, out var cv) ? cv : null) is not null)) return true;
-                var writingMode = values.TryGetValue("writing-mode", out var wmRaw2) ? wmRaw2.Trim().ToLowerInvariant() : "horizontal-tb";
+                var writingMode = OwnOrInherited("writing-mode")?.Trim().ToLowerInvariant() ?? "horizontal-tb";
                 if (writingMode is "horizontal-tb")
                     for (var name = "margin-block-end"; name.Contains('-'); name = name[..name.LastIndexOf('-')])
                         if (winners.TryGetValue(name, out var chainWinner)) return Supplies(chainWinner);
                 return false;
             }
-            return (new(values, marginTopFromUa, marginBottomFromUa), fontPx, anchor);
+            return (new ComputedStyle(values, parentStyle, customsSet, cutTextAlignInheritance, marginTopFromUa, marginBottomFromUa), fontPx, anchor);
     }
 
     /// <summary>Substitutes var(--name) and var(--name, fallback) references.
     /// Fallbacks may nest further var() references. Returns null when a
     /// reference has no value and no fallback, or the syntax is malformed —
     /// the CSS "invalid at computed-value time" outcome.</summary>
+    /// <summary>Whether a color-scheme value selects the dark arm
+    /// (CSS Color 5): a lone "dark" token. Shared by the
+    /// light-dark() rewrite and the dark-descendant
+    /// materialisation, which must agree on the scheme.</summary>
+    private static bool ColorSchemeDark(string? schemeRaw)
+    {
+        if (schemeRaw is null) return false;
+        bool hasLight = false, hasDark = false;
+        foreach (var token in schemeRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (token.Equals("light", StringComparison.OrdinalIgnoreCase)) hasLight = true;
+            else if (token.Equals("dark", StringComparison.OrdinalIgnoreCase)) hasDark = true;
+        }
+        return hasDark && !hasLight;
+    }
+
     /// <summary>Rewrites light-dark() occurrences in every resolved
     /// value of one element's style when its used scheme is dark.
-    /// Under a light (or default) scheme the raw light-dark() string
+    /// The scheme is the EFFECTIVE one (own entry, else the parent
+    /// chain): B1 no longer copies it into every element. Under a
+    /// light (or default) scheme the raw light-dark() string
     /// IS the established computed form -- CssColor.Parse resolves
     /// it to the light arm at parse time -- so only the dark case
     /// needs the eager rewrite; rewriting the light case too would
     /// change computed values the cascade's consumers and pins
     /// already rely on.</summary>
-    private static void ResolveLightDark(Dictionary<string, string> values)
+    private static void ResolveLightDark(Dictionary<string, string> values, ComputedStyle? parentStyle)
     {
-        bool dark = false;
-        if (values.TryGetValue("color-scheme", out var schemeRaw))
-        {
-            bool hasLight = false, hasDark = false;
-            foreach (var token in schemeRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (token.Equals("light", StringComparison.OrdinalIgnoreCase)) hasLight = true;
-                else if (token.Equals("dark", StringComparison.OrdinalIgnoreCase)) hasDark = true;
-            }
-            dark = hasDark && !hasLight;
-        }
-        if (!dark) return;
+        var schemeRaw = values.TryGetValue("color-scheme", out var own) ? own : parentStyle?.Get("color-scheme");
+        if (!ColorSchemeDark(schemeRaw)) return;
         foreach (var property in values.Keys.ToArray())
         {
             if (property.StartsWith("--", StringComparison.Ordinal)) continue;
             var value = values[property];
             if (value.Contains("light-dark(", StringComparison.OrdinalIgnoreCase))
-                values[property] = CssColor.ResolveLightDark(value, dark);
+                values[property] = CssColor.ResolveLightDark(value, dark: true);
         }
     }
 
