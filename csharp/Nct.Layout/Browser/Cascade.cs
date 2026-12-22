@@ -1373,6 +1373,22 @@ public static class Cascade
     private static IReadOnlyDictionary<string, string> InternCustoms(IReadOnlyDictionary<string, string> parent, Dictionary<string, string> merged, Dictionary<string, string> ownRaw, CustomsInternCache? cache)
         => cache is null ? merged : cache.GetOrAdd(parent, ownRaw, merged);
 
+    // B1 baked-value interning: computed px strings ("16px") repeat
+    // across hundreds of thousands of elements as DISTINCT objects
+    // (each bake ToStrings its own), while winner strings already
+    // ride shared declaration references. A small capped content
+    // cache shares the bakes; the cap (then pass-through) keeps
+    // unbounded value variety from growing it without bound.
+    private static readonly Dictionary<string, string> BakedValueIntern = new(StringComparer.Ordinal);
+    private const int MaxBakedIntern = 1024;
+    private static string InternBakedValue(string value)
+    {
+        if (BakedValueIntern.TryGetValue(value, out var shared)) return shared;
+        if (BakedValueIntern.Count >= MaxBakedIntern) return value;
+        BakedValueIntern[value] = value;
+        return value;
+    }
+
     /// <summary>The values an element starts its winner resolution
     /// from: normalized initial values overlaid with the parent's
     /// inherited properties. ResolveStyle builds this eagerly as
@@ -3927,7 +3943,7 @@ public static class Cascade
             // value -- without the bake it would thread the
             // parent's 16px through the 13px element.
             if (values.ContainsKey("font-size") || fontPx != parentFontPx)
-                values["font-size"] = fontPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                values["font-size"] = InternBakedValue(fontPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px");
             if (values.TryGetValue("line-height", out var lhRaw) && lhRaw != "normal"
                 && !double.TryParse(lhRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
@@ -3939,7 +3955,7 @@ public static class Cascade
                     // only a length-typed calc is baked to pixels here.
                     var lhCalc = CssCalc.Parse(lhRaw);
                     if (!lhCalc.IsNumber && lhCalc.ResolveLength(new(fontPx, rootFontPx, fontPx, media.ViewportWidth, media.ViewportHeight)) is { } lhPx)
-                        values["line-height"] = lhPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px";
+                        values["line-height"] = InternBakedValue(lhPx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "px");
                 }
                 catch (FormatException) { }
             }
