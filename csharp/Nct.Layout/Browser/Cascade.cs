@@ -829,6 +829,15 @@ public static class Cascade
         /// cascade as its documented rule — no dirty-element
         /// bound covers the anchors.</summary>
         public bool HasVolatileHas;
+        /// <summary>Whether any rule carries a dynamic pseudo in
+        /// an ancestor compound: the regime widens flipped
+        /// elements to their subtrees (candidates under a flipped
+        /// ancestor flip with it).</summary>
+        public bool HasAncestorDynamic;
+        /// <summary>Whether any rule carries a dynamic pseudo or
+        /// :checked left of a sibling step: the regime widens
+        /// flipped elements to following siblings' subtrees.</summary>
+        public bool HasSiblingDynamic;
         public static string Key(char kind, string name) => kind + "\u0001" + name;
         public void Add(Dictionary<string, List<int>> map, char kind, string name, int rule)
         {
@@ -1122,7 +1131,9 @@ public static class Cascade
             }
             if (info.RightmostNegated) index.NegatedRightmost.Add(i);
             if (info.HasInteractionHasArgs) index.HasVolatileHas = true;
-            else if (info.HasDynamic || info.HasState)
+            if (info.HasAncestorDynamic) index.HasAncestorDynamic = true;
+            if (info.HasSiblingDynamic) index.HasSiblingDynamic = true;
+            if (!info.HasInteractionHasArgs && (info.HasDynamic || info.HasState))
             {
                 index.DynamicRules.Add(i);
                 if (info.RightmostNegated) index.NegatedDynamic.Add(i);
@@ -1634,33 +1645,37 @@ public static class Cascade
             // versions, no volatile :has args). Dynamic/state
             // verdicts are pure functions of (element,
             // interaction): only elements whose tests can flip need
-            // re-proof — the old/new hover/active/focus chains
-            // (self-tests plus ancestor tests below them, hence
-            // their subtrees), the checked symmetric difference,
-            // and the fragment targets. Unioned with any DOM-mark
-            // dirt from the same pass.
+            // re-proof. The flipped set is the symmetric
+            // difference of the old/new interaction elements
+            // (hover/active/focus chains, checked ids, fragment
+            // targets) — elements in both snapshots keep every
+            // verdict. Widening is exact and flag-gated: subtrees
+            // of flipped elements (ancestor-dynamic rules),
+            // following siblings' subtrees (sibling-anchored
+            // dynamic). Unioned with any DOM-mark dirt from the
+            // same pass.
             interactionRegime = !Equals(interaction, tctx!.Interaction);
             if (interactionRegime)
             {
                 resolveIds = new HashSet<string>(StringComparer.Ordinal);
                 var oldIx = tctx.Interaction;
-                int chainCount = 0, checkedCount = 0;
-                void AddChain(string? targetId)
+                int flippedCount = 0, checkedCount = 0, widenedCount = 0;
+                var oldIds = new HashSet<string>(StringComparer.Ordinal);
+                var newIds = new HashSet<string>(StringComparer.Ordinal);
+                void CollectChain(string? targetId, HashSet<string> into)
                 {
                     if (targetId is null) return;
                     var target = document.GetById(targetId);
                     if (target is null || !document.IsConnected(target)) return;
-                    chainCount++;
                     for (var a = target; a is not null; a = a.Parent)
-                        if (a.Kind == BrowserNodeKind.Element) MarkDirty(a, RoleInteraction);
-                    AddSubtree(target, RoleInteraction);
+                        if (a.Kind == BrowserNodeKind.Element) into.Add(a.Id);
                 }
-                AddChain(oldIx?.HoveredNodeId);
-                AddChain(interaction?.HoveredNodeId);
-                AddChain(oldIx?.ActiveNodeId);
-                AddChain(interaction?.ActiveNodeId);
-                AddChain(oldIx?.FocusedNodeId);
-                AddChain(interaction?.FocusedNodeId);
+                CollectChain(oldIx?.HoveredNodeId, oldIds);
+                CollectChain(interaction?.HoveredNodeId, newIds);
+                CollectChain(oldIx?.ActiveNodeId, oldIds);
+                CollectChain(interaction?.ActiveNodeId, newIds);
+                CollectChain(oldIx?.FocusedNodeId, oldIds);
+                CollectChain(interaction?.FocusedNodeId, newIds);
                 var oldChecked = oldIx?.CheckedNodeIds;
                 var newChecked = interaction?.CheckedNodeIds;
                 if (!ReferenceEquals(oldChecked, newChecked))
@@ -1668,37 +1683,53 @@ public static class Cascade
                     var oldSet = oldChecked is not null ? new HashSet<string>(oldChecked, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
                     if (newChecked is not null)
                         foreach (var id in newChecked)
-                            if (!oldSet.Remove(id))
-                            {
-                                var node = document.GetById(id);
-                                if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
-                                {
-                                    MarkDirty(node, RoleInteraction);
-                                    AddSubtree(node, RoleInteraction);
-                                    checkedCount++;
-                                }
-                            }
-                    foreach (var id in oldSet)
-                    {
-                        var node = document.GetById(id);
-                        if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
-                        {
-                            MarkDirty(node, RoleInteraction);
-                            AddSubtree(node, RoleInteraction);
-                            checkedCount++;
-                        }
-                    }
+                            if (!oldSet.Remove(id)) newIds.Add(id);
+                    foreach (var id in oldSet) oldIds.Add(id);
+                    checkedCount = newIds.Count + oldIds.Count;
                 }
-                void AddFragmentTarget(string? fragmentId)
+                void CollectFragmentTarget(string? fragmentId, HashSet<string> into)
                 {
                     if (string.IsNullOrEmpty(fragmentId)) return;
                     var node = document.GetById(fragmentId);
-                    if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node))
-                        MarkDirty(node, RoleInteraction);
+                    if (node is not null && node.Kind == BrowserNodeKind.Element && document.IsConnected(node)) into.Add(node.Id);
                 }
-                AddFragmentTarget(oldIx?.FragmentId);
-                AddFragmentTarget(interaction?.FragmentId);
-                affectSrc.Append($" interaction chains={chainCount} checked={checkedCount} dynRules={idx.DynamicRules.Count} negDyn={idx.NegatedDynamic.Count} volatileHas={idx.HasVolatileHas} resolve=deferred");
+                CollectFragmentTarget(oldIx?.FragmentId, oldIds);
+                CollectFragmentTarget(interaction?.FragmentId, newIds);
+                // Symmetric difference = the flipped set. Elements
+                // in both snapshots keep every verdict (their
+                // dynamic inputs are unchanged).
+                var flipped = new HashSet<string>(newIds, StringComparer.Ordinal);
+                flipped.SymmetricExceptWith(oldIds);
+                bool widenAnc = idx.HasAncestorDynamic;
+                bool widenSib = idx.HasSiblingDynamic;
+                void Widen(BrowserDocument.Node e)
+                {
+                    if (widenAnc) { AddSubtree(e, RoleInteraction); widenedCount++; }
+                    if (widenSib)
+                    {
+                        var parent = e.Parent;
+                        if (parent is not null)
+                        {
+                            bool pastSelf = false;
+                            foreach (var s in parent.Children)
+                            {
+                                if (!pastSelf) { if (s.Id == e.Id) pastSelf = true; continue; }
+                                if (s.Kind == BrowserNodeKind.Element) MarkDirty(s, RoleInteraction);
+                                AddSubtree(s, RoleInteraction);
+                                widenedCount++;
+                            }
+                        }
+                    }
+                }
+                foreach (var id in flipped)
+                {
+                    var node = document.GetById(id);
+                    if (node is null || node.Kind != BrowserNodeKind.Element || !document.IsConnected(node)) continue;
+                    flippedCount++;
+                    MarkDirty(node, RoleInteraction);
+                    Widen(node);
+                }
+                affectSrc.Append($" interaction flipped={flippedCount} checked={checkedCount} widened={widenedCount} dynRules={idx.DynamicRules.Count} negDyn={idx.NegatedDynamic.Count} volatileHas={idx.HasVolatileHas} ancDyn={idx.HasAncestorDynamic} sibDyn={idx.HasSiblingDynamic} resolve=deferred");
                 affectSrc.Append(" roles={");
                 bool firstRole = true;
                 foreach (var g in roles.Values.GroupBy(r => r).OrderBy(g => g.Key))
