@@ -793,6 +793,20 @@ public static class Cascade
     /// LastTimings. Off = four dead branches per element.</summary>
     public static readonly bool ProfileEnabled =
         Environment.GetEnvironmentVariable("NCT_CASCADE_PROFILE") == "1";
+    /// <summary>Tranche-P oracle switch: when NCT_CASCADE_NOSKIP=1 the
+    /// no-change short-circuit below is disabled, so a dual-run
+    /// --dump-styles oracle (skip on vs skip off) proves the skip
+    /// returns exactly the styles a full recompute would. Off unless
+    /// passed; the skip ships active.</summary>
+    public static readonly bool NoNoChangeSkip =
+        Environment.GetEnvironmentVariable("NCT_CASCADE_NOSKIP") == "1";
+    /// <summary>Tranche-P oracle switch: when NCT_CASCADE_NODIRECT=1 the
+    /// direct-proof path below is disabled and TestRule falls back to
+    /// full-document scans, so a dual-run --dump-styles oracle (direct
+    /// on vs off) proves the direct proofs return exactly the styles
+    /// the scans would. Off unless passed; the direct path ships active.</summary>
+    public static readonly bool NoDirectProof =
+        Environment.GetEnvironmentVariable("NCT_CASCADE_NODIRECT") == "1";
 
     /// <summary>C2a fix switch (cascade-round2): when
     /// NCT_C2_INERT_PSEUDO=1 the pseudo loop skips resolve+store for
@@ -901,7 +915,15 @@ public static class Cascade
         return set;
     }
 
-    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, long HintsMs, long ParentMs, long PublishMs, long PseudoMs, long PseudoElements, long PseudoRuleEvals, long PseudoAny, long PseudoContentAbsent, long PseudoContentNormal, long PseudoContentNone, long PseudoContentOther, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, long HintsMs, long ParentMs, long PublishMs, long PseudoMs, long PseudoElements, long PseudoRuleEvals, long PseudoAny, long PseudoContentAbsent, long PseudoContentNormal, long PseudoContentNone, long PseudoContentOther, long IndexMs, long HostMs, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+
+    /// <summary>Tranche-P visibility (locgov-python goal): a
+    /// one-line summary of the last scoped (shadow-subtree)
+    /// computation — scope identity, coverage and cost splits.
+    /// Set only when ProfileEnabled; the caller logs it after
+    /// each ComputeShadowSubtree. A diagnostics surface only,
+    /// like LastTimings.</summary>
+    public static string? LastScopeDetail { get; private set; }
 
     /// <summary>C2: top-5 rules by full-match compute ticks from the
     /// most recent profiled computation (rule index + ms), for
@@ -988,7 +1010,8 @@ public static class Cascade
         /// forms with no other tests, keys, args or feature flags):
         /// verdicts for existing elements cannot move on any pass,
         /// so their matched sets persist across structural passes
-        /// too (unlike merely stable keyless sets). New elements
+        /// too, verbatim (stable keyless sets persist patched per
+        /// dirty element instead). New elements
         /// test them by direct single-element match; every other
         /// role retains its prior entries verbatim.</summary>
         public readonly List<int> FrozenRules = new();
@@ -996,8 +1019,9 @@ public static class Cascade
         public readonly HashSet<int> KeylessSet = new();
         /// <summary>Keyless-rightmost rules whose verdicts survive
         /// attr-only passes (universal, :root, :empty,
-        /// positional-only, dynamic): retained across them, rebuilt
-        /// on structural passes and snapshots.</summary>
+        /// positional-only, dynamic): retained across them, patched
+        /// per dirty element on structural passes (Tranche P direct
+        /// proof) and snapshots.</summary>
         public readonly HashSet<int> KeylessStable = new();
         /// <summary>Rules with :lang/:dir-ancestor or bare
         /// :lang/:dir compounds: a lang/dir change re-tests them on
@@ -1070,13 +1094,21 @@ public static class Cascade
         public RuleIndex Index = new();
         public Dictionary<string, ComputedStyle> Styles = new(StringComparer.Ordinal);
         public Dictionary<string, ComputedStyle> Pseudos = new(StringComparer.Ordinal);
+        /// <summary>Rule-list size and inline drop list of the retained
+        /// pass, so a no-change skip can report honest timings and
+        /// re-emit the same drop diagnostics without recomputing.</summary>
+        public int RuleCount;
+        public List<string> InlineDrops = new();
         public Dictionary<string, double> FontPx = new(StringComparer.Ordinal);
         public Dictionary<string, FontSizeAnchor> Anchors = new(StringComparer.Ordinal);
         public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement = new(StringComparer.Ordinal);
         public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>> PseudoMatches = new(StringComparer.Ordinal);
         /// <summary>Keyless-rightmost matched sets retained across
         /// attr/text-only passes (no structure moved, so nothing
-        /// they test changed). Rebuilt on any structural pass.</summary>
+        /// they test changed). Structural passes patch them per
+        /// dirty element (Tranche P direct proof) instead of
+        /// rescanning, with a drift purge past twice the live
+        /// elements; first sight still seeds with a full scan.</summary>
         public Dictionary<int, HashSet<string>> KeylessMatched = new();
         public Dictionary<int, HashSet<string>> KeylessOriginMatched = new();
         /// <summary>Frozen-rule matched sets (see RuleIndex): verdicts
@@ -1238,6 +1270,10 @@ public static class Cascade
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BrowserDocument, TrackedCascade> Tracked = new();
+    /// <summary>Shared empty membership: the direct-proof path hands
+    /// TestRule a set for its Contains check; a miss needs no
+    /// allocation. Never mutated (only read).</summary>
+    private static readonly HashSet<string> NoIds = new(StringComparer.Ordinal);
 
     /// <summary>Re-entry guard for the shadow oracle: the inner full
     /// pass must not itself go incremental (or recurse).</summary>
@@ -1629,6 +1665,33 @@ public static class Cascade
         {
             incrementalFallback = null;
             tctx = Tracked.GetValue(document, static doc => { var s = new TrackedCascade(); doc.Mutated += m => s.OnMutated(doc, m); return s; });
+            // Tranche P: exact no-change short-circuit. Every input the
+            // pass reads (mutation versions, sheet list, media,
+            // interaction, initial values) is identical to the retained
+            // pass's, so the result is identical too: return copies of
+            // the retained styles (copies because callers merge shadow
+            // styles into the returned dictionaries) without rebuilding
+            // the rule list or re-matching any element. Fresh trackers
+            // (Version -1) can never match a live document version, so
+            // the first pass of a document always runs.
+            if (!ShadowFullOnly
+                && !NoNoChangeSkip
+                && tctx.Version == document.Version
+                && tctx.SilentVersion == document.SilentVersion
+                && SheetsEqual(tctx.SheetRefs, stylesheets)
+                && tctx.Media.Equals(media)
+                && Equals(tctx.Interaction, interaction)
+                && ReferenceEquals(tctx.InitialValues, initialValues))
+            {
+                LastIncremental = (true, null, 0, 0, "no-change");
+                LastTimings = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, tctx.RuleCount, 0, tctx.Styles.Count, 0, 0);
+                LastRuleTop = "no-change-skip";
+                LastInlineDiagnostics = tctx.InlineDrops;
+                if (ProfileEnabled)
+                    LastScopeDetail = $"scope host=- elements={tctx.Styles.Count} rules={tctx.RuleCount} fallback=no-change el=0/{tctx.Styles.Count} ms=0 match=0ms elementLoop=0ms offer=0ms resolve=0ms hints=0ms parent=0ms publish=0ms pseudo=0ms index=0ms host=0ms matchSplit=[enum=0ms full=0ms]";
+                return (new Dictionary<string, ComputedStyle>(tctx.Styles, StringComparer.Ordinal),
+                    new Dictionary<string, ComputedStyle>(tctx.Pseudos, StringComparer.Ordinal));
+            }
             if (ShadowFullOnly) incrementalFallback = "shadow-full";
             else incrementalFallback = tctx.TryBegin(document, stylesheets, media, interaction, initialValues, out takenMarks);
             wantShadow = ShadowInvalidationEnabled;
@@ -1655,6 +1718,8 @@ public static class Cascade
         // in nor leak out.
         var scope = scopeRoot ?? document.DocumentNode;
         var allElements = document.Descendants(scope).Where(n => n.Kind == BrowserNodeKind.Element).ToArray();
+        var indexStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
+        long indexTicks = 0, hostTicks = 0;
         var byId = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
         var byClass = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.Ordinal);
         var byTag = new Dictionary<string, List<BrowserDocument.Node>>(StringComparer.OrdinalIgnoreCase);
@@ -1671,6 +1736,7 @@ public static class Cascade
                     IndexAdd(byClass, token, element);
             if (element.Name is { Length: > 0 } tagName) IndexAdd(byTag, tagName, element);
         }
+        if (ProfileEnabled) indexTicks += computeWatch.ElapsedTicks - indexStart;
         var fallbackRules = 0;
         // Matched-set memo, scoped to this computation: within one
         // ComputeCore the document, media and interaction are fixed,
@@ -2616,6 +2682,7 @@ public static class Cascade
         ComputedStyle? effSeedStyle = seedParentStyle;
         double effSeedFontPx = seedFontPx;
         BrowserDocument.Node? overlayHost = null;
+        var hostStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
         if (scopeRoot is not null && seedParentStyle is not null && document.HostOf(scopeRoot) is { } hostNode
             && LastDocumentCascade is { } outer && ReferenceEquals(outer.Document, document) && outer.Version == document.Version
             && outer.RulesByElement.TryGetValue(hostNode.Id, out var hostDocRules))
@@ -2670,6 +2737,7 @@ public static class Cascade
             }
         }
         long offerTicks = 0, resolveStyleTicks = 0, rematchTicks = 0;
+        if (ProfileEnabled) hostTicks += computeWatch.ElapsedTicks - hostStart;
         // C2 in-walk phase timers (cascade-round2): per-element
         // constant decomposition. Accumulated only when ProfileEnabled;
         // the per-element branches are free when off.
@@ -2840,22 +2908,66 @@ public static class Cascade
                     else
                     {
                         bool isKeyless = idx.KeylessSet.Contains(ridx);
-                        if (isKeyless && idx.KeylessStable.Contains(ridx))
-                        {
-                            var retained = origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched;
-                            // A4: dynamic-subset sets are
-                            // interaction-versioned — a retained read
-                            // under a new snapshot would reuse stale
-                            // verdicts, so the regime always re-proves
-                            // them (same-document passes keep the
-                            // retention).
-                            if (structuralUnchanged && !(interactionRegime && idx!.DynamicRules.Contains(ridx))) retained.TryGetValue(ridx, out set);
-                        }
+                        bool isStable = isKeyless && idx.KeylessStable.Contains(ridx);
+                        Dictionary<int, HashSet<string>>? retainedMap = isStable ? (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched) : null;
+                        // A4: dynamic-subset sets are
+                        // interaction-versioned — a retained read
+                        // under a new snapshot would reuse stale
+                        // verdicts, so the regime always re-proves
+                        // them (same-document passes keep the
+                        // retention).
+                        bool regimeBlocked = interactionRegime && idx!.DynamicRules.Contains(ridx);
+                        if (isStable && structuralUnchanged && !regimeBlocked) retainedMap!.TryGetValue(ridx, out set);
                         if (set is null)
                         {
-                            set = MatchedSet(ridx, origin);
-                            if (isKeyless && idx.KeylessStable.Contains(ridx) && !structuralUnchanged)
-                                (origin ? tctx!.KeylessOriginMatched : tctx!.KeylessMatched)[ridx] = set;
+                            if (NoDirectProof)
+                            {
+                                set = MatchedSet(ridx, origin);
+                                if (isStable && !structuralUnchanged)
+                                    retainedMap![ridx] = set;
+                            }
+                            else
+                            {
+                            HashSet<string> patchSet = NoIds;
+                            bool seeded = retainedMap is not null && retainedMap.TryGetValue(ridx, out patchSet);
+                            if (isStable && !regimeBlocked && (!seeded || patchSet.Count > 2 * allElements.Length))
+                            {
+                                // Seed once (first sight) or purge a set
+                                // drifted past twice the live elements
+                                // (detached ids accumulate) with a full
+                                // scan; later passes patch per dirty
+                                // element instead of rescanning.
+                                set = MatchedSet(ridx, origin);
+                                retainedMap![ridx] = set;
+                            }
+                            else
+                            {
+                                // Tranche P: a full-document scan to decide
+                                // one dirty element's membership runs the
+                                // same predicate over every element. Proving
+                                // the element directly is never more work
+                                // (dirty <= elements) and skips the walk on
+                                // exactly the passes that hurt (structural
+                                // increments re-scanning hundreds of rules
+                                // for dozens of dirty elements). Clean
+                                // elements keep their retained lists
+                                // verbatim; the invalidation already marks
+                                // everything a mutation can reach dirty.
+                                var ruleEntry = allRules[ridx];
+                                long directStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
+                                bool hit = origin
+                                    ? ruleEntry.rule.Selector.MatchesOrigin(document, scope, element, interaction)
+                                    : ruleEntry.rule.Selector.Matches(document, scope, element, interaction);
+                                if (ProfileEnabled) ruleMatchTicks[ridx] += computeWatch.ElapsedTicks - directStart;
+                                distinctSelectors.Add(ruleEntry.rule.Selector.Source);
+                                if (seeded && !regimeBlocked)
+                                {
+                                    if (hit) patchSet.Add(element.Id); else patchSet.Remove(element.Id);
+                                    set = patchSet;
+                                }
+                                else set = hit ? new HashSet<string>(StringComparer.Ordinal) { element.Id } : NoIds;
+                            }
+                            }
                         }
                     }
                     if (!set.Contains(element.Id)) return;
@@ -3591,6 +3703,8 @@ public static class Cascade
                 }
                 tctx.Styles = result;
                 tctx.Pseudos = pseudos;
+                tctx.RuleCount = allRules.Length;
+                tctx.InlineDrops = inlineDiagnostics;
                 tctx.FontPx = fontSizePx;
                 tctx.Anchors = fontSizeAnchor;
                 tctx.Version = document.Version;
@@ -3623,6 +3737,8 @@ public static class Cascade
                 tctx.PseudoMatches = pseudoMatches;
                 tctx.Styles = result;
                 tctx.Pseudos = pseudos;
+                tctx.RuleCount = allRules.Length;
+                tctx.InlineDrops = inlineDiagnostics;
                 tctx.FontPx = fontSizePx;
                 tctx.Anchors = fontSizeAnchor;
                 tctx.SheetRefs = new List<CssStylesheet>(stylesheets);
@@ -3655,7 +3771,32 @@ public static class Cascade
             Ms(offerTicks), Ms(resolveStyleTicks),
             Ms(hintsTicks), Ms(parentTicks), Ms(publishTicks), Ms(pseudoTicks), pseudoElements, pseudoRuleEvals, pseudoAny,
             pseudoContentAbsent, pseudoContentNormal, pseudoContentNone, pseudoContentOther,
+            Ms(indexTicks), Ms(hostTicks),
             allRules.Length, fallbackRules, allElements.Length, distinctSelectors.Count, memoHits);
+        if (ProfileEnabled)
+        {
+            var scopeHost = scopeRoot is null ? null : document.HostOf(scopeRoot);
+            var scopeLabel = scopeRoot is null ? "-" : $"{scopeHost?.Name ?? "?"}#{scopeHost?.Id ?? "?"}";
+            var docFallback = scopeRoot is null ? (wasIncremental ? "incremental" : incrementalFallback ?? "full") : null;
+            string docTop = "";
+            if (scopeRoot is null)
+            {
+                static string Trunc2(string s) => s.Length <= 48 ? s : s.Substring(0, 48);
+                var top3 = Enumerable.Range(0, allRules.Length)
+                    .Where(i => ruleMatchTicks[i] > 0)
+                    .OrderByDescending(i => ruleMatchTicks[i]).Take(3)
+                    .Select(i => $"{i}:{Ms(ruleMatchTicks[i])}ms/{Trunc2(allRules[i].rule.Selector.Source)}");
+                docTop = $" evals={ruleMatchEvals} docTop=[{string.Join(" | ", top3)}]";
+            }
+            LastScopeDetail = $"scope host={scopeLabel} elements={allElements.Length} rules={allRules.Length} " +
+                (docFallback is null ? "" : $"fallback={docFallback} ") +
+                $"el={dirtyIds?.Count ?? allElements.Length}/{allElements.Length} " +
+                $"ms={computeWatch.ElapsedMilliseconds} match={matchMsFinal}ms elementLoop={computeWatch.ElapsedMilliseconds - matchMs}ms " +
+                $"offer={Ms(offerTicks)}ms resolve={Ms(resolveStyleTicks)}ms hints={Ms(hintsTicks)}ms parent={Ms(parentTicks)}ms " +
+                $"publish={Ms(publishTicks)}ms pseudo={Ms(pseudoTicks)}ms index={Ms(indexTicks)}ms host={Ms(hostTicks)}ms " +
+                $"matchSplit=[enum={Ms(resolveEnumTicks)}ms full={Ms(fullMatchTicks)}ms] " +
+                $"kxStable={idx?.KeylessStable.Count ?? -1}/{idx?.KeylessRightmost.Count ?? -1} negTotal={idx?.NegatedRightmost.Count ?? -1}{docTop}";
+        }
         if (ProfileEnabled)
         {
             static string Trunc(string s) => s.Length <= 60 ? s : s.Substring(0, 60);
