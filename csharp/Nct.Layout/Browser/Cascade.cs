@@ -804,6 +804,103 @@ public static class Cascade
     public static readonly bool C2InertPseudoSkipEnabled =
         Environment.GetEnvironmentVariable("NCT_C2_INERT_PSEUDO") == "1";
 
+    /// <summary>C2d resolve fast-path switch (cascade-round2):
+    /// when NCT_C2_RESOLVE_FAST=1 the resolve loop uses allocation
+    /// fast paths (wide-keyword pre-check without Trim/Lower,
+    /// shared static shorthand order, pooled per-element scratch).
+    /// Off = no behaviour change; computed values are identical —
+    /// the dual-run oracle proves it.</summary>
+    public static readonly bool C2ResolveFastEnabled =
+        Environment.GetEnvironmentVariable("NCT_C2_RESOLVE_FAST") == "1";
+
+    /// <summary>C2d: the pending-shorthand cascade order, shared by
+    /// the var() expansion pass and the wide-keyword pass (same
+    /// order, same set — verified identical literals). Static:
+    /// the old per-element array allocated 50 references per
+    /// resolved element.</summary>
+    private static readonly string[] PendingShorthandOrder = new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end", "inset", "overflow", "overscroll-behavior", "gap", "grid-gap", "scroll-margin", "scroll-padding", "scroll-margin-block", "scroll-margin-inline", "scroll-padding-block", "scroll-padding-inline", "overflow-clip-margin", "place-content", "place-items", "place-self", "text-wrap", "font-synthesis", "text-emphasis", "container", "caret", "animation-delay", "animation-range", "contain-intrinsic-size", "interest-delay" };
+
+    /// <summary>C2d: the logical-to-physical pairs, built once per
+    /// direction (the resolve loop used to rebuild them per
+    /// element). Single source of truth for the gate set below:
+    /// the pairs never retain per-element state.</summary>
+    private static List<(string Logical, string Physical)> BuildLogicalPairs(bool rtl)
+    {
+        string inlineStart = rtl ? "right" : "left", inlineEnd = rtl ? "left" : "right";
+        var logicalMap = new List<(string Logical, string Physical)>();
+        foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
+        {
+            logicalMap.Add(($"margin-{axis.Item1}", $"margin-{axis.Item2}"));
+            logicalMap.Add(($"padding-{axis.Item1}", $"padding-{axis.Item2}"));
+            logicalMap.Add(($"border-{axis.Item1}-width", $"border-{axis.Item2}-width"));
+            logicalMap.Add(($"border-{axis.Item1}-style", $"border-{axis.Item2}-style"));
+            logicalMap.Add(($"border-{axis.Item1}-color", $"border-{axis.Item2}-color"));
+        }
+        logicalMap.Add(("inset-inline-start", inlineStart));
+        logicalMap.Add(("inset-inline-end", inlineEnd));
+        logicalMap.Add(("inset-block-start", "top"));
+        logicalMap.Add(("inset-block-end", "bottom"));
+        logicalMap.Add(("inline-size", "width"));
+        logicalMap.Add(("block-size", "height"));
+        logicalMap.Add(("min-inline-size", "min-width"));
+        logicalMap.Add(("max-inline-size", "max-width"));
+        logicalMap.Add(("min-block-size", "min-height"));
+        logicalMap.Add(("max-block-size", "max-height"));
+        logicalMap.Add(("border-start-start-radius", rtl ? "border-top-right-radius" : "border-top-left-radius"));
+        logicalMap.Add(("border-start-end-radius", rtl ? "border-top-left-radius" : "border-top-right-radius"));
+        logicalMap.Add(("border-end-start-radius", rtl ? "border-bottom-right-radius" : "border-bottom-left-radius"));
+        logicalMap.Add(("border-end-end-radius", rtl ? "border-bottom-left-radius" : "border-bottom-right-radius"));
+        // The border axis properties (border-inline-width and kin,
+        // written directly rather than through the border-inline
+        // shorthand) map to BOTH physical sides of their axis.
+        foreach (var component in new[] { "width", "style", "color" })
+        {
+            logicalMap.Add(($"border-inline-{component}", $"border-left-{component}"));
+            logicalMap.Add(($"border-inline-{component}", $"border-right-{component}"));
+            logicalMap.Add(($"border-block-{component}", $"border-top-{component}"));
+            logicalMap.Add(($"border-block-{component}", $"border-bottom-{component}"));
+        }
+        // Section 284: the tail's logical longhands ride the same
+        // horizontal-tb mapping. The scroll-margin and scroll-padding
+        // axes fan out to both physical sides; background-position/
+        // repeat-inline are direction-blind here (an rtl
+        // approximation, recorded with the map).
+        foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
+        {
+            logicalMap.Add(($"scroll-margin-{axis.Item1}", $"scroll-margin-{axis.Item2}"));
+            logicalMap.Add(($"scroll-padding-{axis.Item1}", $"scroll-padding-{axis.Item2}"));
+        }
+        logicalMap.Add(("overflow-block", "overflow-y"));
+        logicalMap.Add(("overflow-inline", "overflow-x"));
+        logicalMap.Add(("overscroll-behavior-block", "overscroll-behavior-y"));
+        logicalMap.Add(("overscroll-behavior-inline", "overscroll-behavior-x"));
+        logicalMap.Add(("overscroll-behavior-block-start", "overscroll-behavior-y"));
+        logicalMap.Add(("overscroll-behavior-block-end", "overscroll-behavior-y"));
+        logicalMap.Add(("overscroll-behavior-inline-start", "overscroll-behavior-x"));
+        logicalMap.Add(("overscroll-behavior-inline-end", "overscroll-behavior-x"));
+        logicalMap.Add(("background-position-inline", "background-position-x"));
+        logicalMap.Add(("background-position-block", "background-position-y"));
+        logicalMap.Add(("background-repeat-inline", "background-repeat-x"));
+        logicalMap.Add(("background-repeat-block", "background-repeat-y"));
+        return logicalMap;
+    }
+    private static readonly List<(string Logical, string Physical)> LogicalMapLtr = BuildLogicalPairs(false);
+    private static readonly List<(string Logical, string Physical)> LogicalMapRtl = BuildLogicalPairs(true);
+
+    /// <summary>C2d: every logical longhand the mapping block can
+    /// act on, derived from the same pair tables (no drift). The
+    /// block writes values[physical] only for present logical keys,
+    /// so a values set with none of these makes the whole block —
+    /// map lookup, writing-mode reads and all — a no-op.</summary>
+    private static readonly HashSet<string> LogicalLonghands = BuildLogicalLonghands();
+    private static HashSet<string> BuildLogicalLonghands()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (logical, _) in LogicalMapLtr) set.Add(logical);
+        foreach (var (logical, _) in LogicalMapRtl) set.Add(logical);
+        return set;
+    }
+
     public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, long HintsMs, long ParentMs, long PublishMs, long PseudoMs, long PseudoElements, long PseudoRuleEvals, long PseudoAny, long PseudoContentAbsent, long PseudoContentNormal, long PseudoContentNone, long PseudoContentOther, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
 
     /// <summary>C2: top-5 rules by full-match compute ticks from the
@@ -1391,6 +1488,20 @@ public static class Cascade
     /// own-declaration content. Lives and dies inside one
     /// ComputeCore call (like the per-pass memo), so no
     /// cross-pass or cross-document retention.</summary>
+    /// <summary>C2d: per-element resolve scratch. The dictionaries
+    /// and sets below are working state only — never retained in
+    /// a computed style (values/customs sets are separate objects)
+    /// — so one instance serves a whole resolve loop when each use
+    /// clears first. Per-ComputeCore (loop-local), never shared
+    /// across invocations.</summary>
+    private sealed class ResolveScratch
+    {
+        public readonly Dictionary<string, string> OwnCustoms = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> ResolvedCustoms = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Visiting = new(StringComparer.Ordinal);
+        public readonly List<string> WideProps = new();
+    }
+
     private sealed class CustomsInternCache
     {
         private readonly Dictionary<(int ParentId, string OwnKey), (object ParentRef, Dictionary<string, string> Merged)> map = new();
@@ -2216,6 +2327,11 @@ public static class Cascade
         // this call (one shared cache for the element and pseudo
         // resolutions below).
         var customsIntern = new CustomsInternCache();
+        // C2d: one resolve scratch serves the element and pseudo
+        // resolutions below (sequential use, cleared per resolve).
+        // Null unless the fast path is enabled: off = per-resolve
+        // allocation, exactly as today.
+        var resolveScratch = C2ResolveFastEnabled ? new ResolveScratch() : null;
         // B1: the per-pass style-equality memo (proven-equal prior/
         // new pairs). The resolve walk below is preorder, so a
         // child's parent pair is always settled before the child
@@ -3318,7 +3434,7 @@ public static class Cascade
                     || string.Equals(element.Name, "textarea", StringComparison.OrdinalIgnoreCase));
             bool quirksForm = document.CompatMode == HtmlCompatMode.Quirks
                 && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
-            var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm, customsIntern);
+            var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm, customsIntern, resolveScratch);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
             var publishPhaseStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             result.Add(element.Id, style);
@@ -3389,7 +3505,7 @@ public static class Cascade
                     // (winners are known); only resolve+store skip.
                     if (C2InertPseudoSkipEnabled && !pw.ContainsKey("content")) continue;
                     if (ProfileEnabled) pseudoAny++;
-                    var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues, false, false, false, customsIntern);
+                    var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues, false, false, false, customsIntern, resolveScratch);
                     if (ProfileEnabled)
                     {
                         var content = pStyle.Get("content");
@@ -3624,7 +3740,7 @@ public static class Cascade
         Dictionary<string, List<(int Tier, int LayerKey, SelectorSpecificity Specificity, int Order, int Sequence, string Value)>> runners,
         ComputedStyle? parentStyle, double parentFontPx, FontSizeAnchor parentAnchor, double rootFontPx, CssMediaContext media,
         IReadOnlyDictionary<string, string>? initialValues, bool cutTextAlignInheritance = false,
-        bool quirksTextEntry = false, bool quirksForm = false, CustomsInternCache? customsIntern = null)
+        bool quirksTextEntry = false, bool quirksForm = false, CustomsInternCache? customsIntern = null, ResolveScratch? scratch = null)
     {
             // B1: no inherited copies. The values dictionary holds
             // element-OWN entries only (initials, winners, bakes);
@@ -3657,7 +3773,11 @@ public static class Cascade
             // takes the interned twin when an identical merged set
             // already exists this pass (siblings declaring the same
             // theme block share one object).
-            var ownCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            // C2d: scratch pooling (working state only — the
+            // retained customs set is a separate merged object).
+            var ownCustoms = scratch?.OwnCustoms;
+            if (ownCustoms is null) ownCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            else ownCustoms.Clear();
             foreach (var (property, winner) in winners)
                 if (property.StartsWith("--", StringComparison.Ordinal)) ownCustoms[property] = winner.Value;
             IReadOnlyDictionary<string, string> parentCustoms = parentStyle?.Customs ?? EmptyCustoms;
@@ -3669,7 +3789,9 @@ public static class Cascade
             IReadOnlyDictionary<string, string> customs = ownCustoms.Count == 0
                 ? parentCustoms
                 : new Dictionary<string, string>(parentCustoms, StringComparer.Ordinal);
-            var resolvedCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            var resolvedCustoms = scratch?.ResolvedCustoms;
+            if (resolvedCustoms is null) resolvedCustoms = new Dictionary<string, string>(StringComparer.Ordinal);
+            else resolvedCustoms.Clear();
             string? ResolveCustom(string name, HashSet<string> visiting)
             {
                 if (resolvedCustoms.TryGetValue(name, out var done)) return done;
@@ -3700,7 +3822,10 @@ public static class Cascade
             var customsMut = ownCustoms.Count == 0 ? null : (Dictionary<string, string>)customs;
             foreach (var name in ownCustoms.Keys)
             {
-                var resolved = ResolveCustom(name, new HashSet<string>(StringComparer.Ordinal));
+                HashSet<string> visiting;
+                if (scratch is null) visiting = new HashSet<string>(StringComparer.Ordinal);
+                else { visiting = scratch.Visiting; visiting.Clear(); }
+                var resolved = ResolveCustom(name, visiting);
                 if (resolved is not null) customsMut![name] = resolved; else customsMut!.Remove(name);
             }
             // The retained set: the shared parent set when nothing
@@ -3775,7 +3900,7 @@ public static class Cascade
             // initial value the winner loop started from. A component
             // the substituted value does not carry leaves the longhand
             // as it stands, matching the literal-shorthand expansion.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end", "inset", "overflow", "overscroll-behavior", "gap", "grid-gap", "scroll-margin", "scroll-padding", "scroll-margin-block", "scroll-margin-inline", "scroll-padding-block", "scroll-padding-inline", "overflow-clip-margin", "place-content", "place-items", "place-self", "text-wrap", "font-synthesis", "text-emphasis", "container", "caret", "animation-delay", "animation-range", "contain-intrinsic-size", "interest-delay" })
+            foreach (var shorthand in PendingShorthandOrder)
             {
                 if (!winners.TryGetValue(shorthand, out var sw)) continue;
 
@@ -3905,6 +4030,31 @@ public static class Cascade
             // path (recorded approximation).
             static bool IsWideKeyword(string value, out string keyword)
             {
+                // C2d: values are almost never wide keywords, and
+                // almost always need no normalization. The length
+                // gate rejects non-keywords without allocating; the
+                // clean scan proves Trim/Lower would be identity, so
+                // an exact match decides with no allocation. Anything
+                // else takes the exact original path below. No caller
+                // reads keyword on a false return.
+                if (!C2ResolveFastEnabled)
+                {
+                    keyword = value.Trim().ToLowerInvariant();
+                    return keyword is "inherit" or "initial" or "unset" or "revert" or "revert-layer";
+                }
+                keyword = "";
+                if (value.Length >= 5 && value.Length <= 12)
+                {
+                    bool clean = true;
+                    foreach (var ch in value)
+                        if (char.IsWhiteSpace(ch) || char.ToLowerInvariant(ch) != ch) { clean = false; break; }
+                    if (clean)
+                    {
+                        if (value is "inherit" or "initial" or "unset" or "revert" or "revert-layer") { keyword = value; return true; }
+                        return false;
+                    }
+                }
+                else return false;
                 keyword = value.Trim().ToLowerInvariant();
                 return keyword is "inherit" or "initial" or "unset" or "revert" or "revert-layer";
             }
@@ -4041,7 +4191,7 @@ public static class Cascade
             }
             // A shorthand whose whole value is a wide keyword
             // applies the keyword to each of its longhands.
-            foreach (var shorthand in new[] { "background", "border", "border-top", "border-right", "border-bottom", "border-left", "border-radius", "font", "margin", "padding", "flex", "flex-flow", "columns", "grid-template", "grid-area", "grid-row", "grid-column", "text-decoration", "list-style", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block", "border-inline", "border-block", "border-inline-start", "border-inline-end", "border-block-start", "border-block-end", "inset", "overflow", "overscroll-behavior", "gap", "grid-gap", "scroll-margin", "scroll-padding", "scroll-margin-block", "scroll-margin-inline", "scroll-padding-block", "scroll-padding-inline", "overflow-clip-margin", "place-content", "place-items", "place-self", "text-wrap", "font-synthesis", "text-emphasis", "container", "caret", "animation-delay", "animation-range", "contain-intrinsic-size", "interest-delay" })
+            foreach (var shorthand in PendingShorthandOrder)
             {
                 if (!values.TryGetValue(shorthand, out var shorthandValue) || !IsWideKeyword(shorthandValue, out var shorthandKeyword)) continue;
 
@@ -4100,7 +4250,12 @@ public static class Cascade
                     if (shorthand == "font" && longhand == "font-size" && longhandFontRaw is not null) ownFontSizeRaw = longhandFontRaw;
                 }
             }
-            foreach (var property in values.Keys.ToArray())
+            // C2d: the loop below mutates values, so it needs a
+            // key snapshot; pool the buffer instead of ToArray.
+            List<string> wideScan;
+            if (scratch is null) wideScan = new List<string>(values.Keys);
+            else { wideScan = scratch.WideProps; wideScan.Clear(); wideScan.AddRange(values.Keys); }
+            foreach (var property in wideScan)
             {
                 if (property.StartsWith("--", StringComparison.Ordinal)) continue;
                 if (IsWideKeyword(values[property], out var keyword))
@@ -4127,67 +4282,20 @@ public static class Cascade
             // is the whole mechanism. The logical entries stay in
             // the computed style under their own names.
             {
-                var writingMode = OwnOrInherited("writing-mode")?.Trim().ToLowerInvariant() ?? "horizontal-tb";
-                if (writingMode is "horizontal-tb")
+                // C2d: skip the logical mapping when values carry no
+                // logical longhand. The mapping loop below acts only
+                // on present logical keys, so this is exact. Off =
+                // the block runs exactly as before.
+                bool anyLogical = !C2ResolveFastEnabled;
+                if (C2ResolveFastEnabled)
+                    foreach (var key in values.Keys)
+                        if (LogicalLonghands.Contains(key)) { anyLogical = true; break; }
+                var writingMode = anyLogical ? OwnOrInherited("writing-mode")?.Trim().ToLowerInvariant() ?? "horizontal-tb" : null;
+                if (anyLogical && writingMode is "horizontal-tb")
                 {
                     bool rtl = OwnOrInherited("direction")?.Trim().Equals("rtl", StringComparison.OrdinalIgnoreCase) == true;
-                    string inlineStart = rtl ? "right" : "left", inlineEnd = rtl ? "left" : "right";
-                    var logicalMap = new List<(string Logical, string Physical)>();
-                    foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
-                    {
-                        logicalMap.Add(($"margin-{axis.Item1}", $"margin-{axis.Item2}"));
-                        logicalMap.Add(($"padding-{axis.Item1}", $"padding-{axis.Item2}"));
-                        logicalMap.Add(($"border-{axis.Item1}-width", $"border-{axis.Item2}-width"));
-                        logicalMap.Add(($"border-{axis.Item1}-style", $"border-{axis.Item2}-style"));
-                        logicalMap.Add(($"border-{axis.Item1}-color", $"border-{axis.Item2}-color"));
-                    }
-                    logicalMap.Add(("inset-inline-start", inlineStart));
-                    logicalMap.Add(("inset-inline-end", inlineEnd));
-                    logicalMap.Add(("inset-block-start", "top"));
-                    logicalMap.Add(("inset-block-end", "bottom"));
-                    logicalMap.Add(("inline-size", "width"));
-                    logicalMap.Add(("block-size", "height"));
-                    logicalMap.Add(("min-inline-size", "min-width"));
-                    logicalMap.Add(("max-inline-size", "max-width"));
-                    logicalMap.Add(("min-block-size", "min-height"));
-                    logicalMap.Add(("max-block-size", "max-height"));
-                    logicalMap.Add(("border-start-start-radius", rtl ? "border-top-right-radius" : "border-top-left-radius"));
-                    logicalMap.Add(("border-start-end-radius", rtl ? "border-top-left-radius" : "border-top-right-radius"));
-                    logicalMap.Add(("border-end-start-radius", rtl ? "border-bottom-right-radius" : "border-bottom-left-radius"));
-                    logicalMap.Add(("border-end-end-radius", rtl ? "border-bottom-left-radius" : "border-bottom-right-radius"));
-                    // The border axis properties (border-inline-width
-                    // and kin, written directly rather than through
-                    // the border-inline shorthand) map to BOTH
-                    // physical sides of their axis.
-                    foreach (var component in new[] { "width", "style", "color" })
-                    {
-                        logicalMap.Add(($"border-inline-{component}", $"border-left-{component}"));
-                        logicalMap.Add(($"border-inline-{component}", $"border-right-{component}"));
-                        logicalMap.Add(($"border-block-{component}", $"border-top-{component}"));
-                        logicalMap.Add(($"border-block-{component}", $"border-bottom-{component}"));
-                    }
-                    // Section 284: the tail's logical longhands ride the
-                    // same horizontal-tb mapping. The scroll-margin and
-                    // scroll-padding axes fan out to both physical sides;
-                    // background-position/repeat-inline are direction-blind
-                    // here (an rtl approximation, recorded with the map).
-                    foreach (var axis in new[] { ("inline-start", inlineStart), ("inline-end", inlineEnd), ("block-start", "top"), ("block-end", "bottom") })
-                    {
-                        logicalMap.Add(($"scroll-margin-{axis.Item1}", $"scroll-margin-{axis.Item2}"));
-                        logicalMap.Add(($"scroll-padding-{axis.Item1}", $"scroll-padding-{axis.Item2}"));
-                    }
-                    logicalMap.Add(("overflow-block", "overflow-y"));
-                    logicalMap.Add(("overflow-inline", "overflow-x"));
-                    logicalMap.Add(("overscroll-behavior-block", "overscroll-behavior-y"));
-                    logicalMap.Add(("overscroll-behavior-inline", "overscroll-behavior-x"));
-                    logicalMap.Add(("overscroll-behavior-block-start", "overscroll-behavior-y"));
-                    logicalMap.Add(("overscroll-behavior-block-end", "overscroll-behavior-y"));
-                    logicalMap.Add(("overscroll-behavior-inline-start", "overscroll-behavior-x"));
-                    logicalMap.Add(("overscroll-behavior-inline-end", "overscroll-behavior-x"));
-                    logicalMap.Add(("background-position-inline", "background-position-x"));
-                    logicalMap.Add(("background-position-block", "background-position-y"));
-                    logicalMap.Add(("background-repeat-inline", "background-repeat-x"));
-                    logicalMap.Add(("background-repeat-block", "background-repeat-y"));
+                    var logicalMap = rtl ? LogicalMapRtl : LogicalMapLtr;
+                    // (Map pairs now come from the shared static tables above.)
                     foreach (var (logical, physical) in logicalMap)
                     {
                         if (!values.TryGetValue(logical, out var logicalValue)) continue;
