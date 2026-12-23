@@ -787,7 +787,29 @@ public static class Cascade
     /// and how many rules took the unindexed full-walk path. A
     /// diagnostics surface only (hosts log it for heavy pages);
     /// concurrent computations overwrite it.</summary>
-    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+    /// <summary>C2 profile switch (cascade-round2): when
+    /// NCT_CASCADE_PROFILE=1 the resolve loop accumulates per-phase
+    /// ticks (hints/inline, parent lookup, publish, pseudo) into
+    /// LastTimings. Off = four dead branches per element.</summary>
+    public static readonly bool ProfileEnabled =
+        Environment.GetEnvironmentVariable("NCT_CASCADE_PROFILE") == "1";
+
+    /// <summary>C2a fix switch (cascade-round2): when
+    /// NCT_C2_INERT_PSEUDO=1 the pseudo loop skips resolve+store for
+    /// pseudos whose winners carry no box-producing content (no
+    /// content winner). Off = no behaviour change. Safe because box
+    /// generation checks content first (miss = no box), pseudo keys
+    /// never enter animation state, and every reader is
+    /// TryGetValue-tolerant; the dual-run oracle proves it.</summary>
+    public static readonly bool C2InertPseudoSkipEnabled =
+        Environment.GetEnvironmentVariable("NCT_C2_INERT_PSEUDO") == "1";
+
+    public static (long MatchMs, long ElementMs, long OfferMs, long ResolveMs, long HintsMs, long ParentMs, long PublishMs, long PseudoMs, long PseudoElements, long PseudoRuleEvals, long PseudoAny, long PseudoContentAbsent, long PseudoContentNormal, long PseudoContentNone, long PseudoContentOther, int Rules, int FallbackRules, int Elements, int DistinctSelectors, int MemoHits) LastTimings { get; private set; }
+
+    /// <summary>C2: top-5 rules by full-match compute ticks from the
+    /// most recent profiled computation (rule index + ms), for
+    /// concentrating the match cut. Empty unless profiling.</summary>
+    public static string LastRuleTop { get; private set; } = "";
 
     /// <summary>Declarations dropped from inline style attributes during the most
     /// recent ComputeCore: malformed declarations are dropped per CSS error
@@ -1449,6 +1471,19 @@ public static class Cascade
         var computeWatch = System.Diagnostics.Stopwatch.StartNew();
         ArgumentNullException.ThrowIfNull(document); ArgumentNullException.ThrowIfNull(stylesheets); ArgumentNullException.ThrowIfNull(media);
         var allRules = stylesheets.SelectMany(sheet => sheet.Rules.Where(rule => (rule.Media is null || media.Matches(rule.Media)) && (rule.Supports is null || rule.Supports.Satisfied)).Select(rule => (rule, sheet.Origin))).ToArray();
+        // C2b: per-rule content-declaration bit (same filtered rule
+        // set the match phase indexes, so Order doubles as the bit
+        // index). A pseudo side with no content-declaring rule cannot
+        // produce a content winner, so the whole side skips. Null
+        // unless the C2 cut is enabled: off = no behaviour change.
+        var contentRule = C2InertPseudoSkipEnabled
+            ? allRules.Select(entry => entry.rule.Declarations.Any(declaration => CssStylesheet.NormalizeProperty(declaration.Property) == "content")).ToArray()
+            : null;
+        // C2c placeholder: the per-pass MatchCore memo was tried
+        // and reverted (0.18% hit rate, +55% match time; its 4-side
+        // oracle delta did not reproduce without it, so the memo
+        // was guilty). The enum/full split timers stay as the
+        // measurement instrument.
         // The document's cascade-layer order: first mention wins,
         // sheets in cascade order (CSS Cascade 5: a layer's position
         // is fixed where its name first appears — an @layer
@@ -1773,23 +1808,56 @@ public static class Cascade
             foreach (var candidate in allElements)
                 yield return candidate;
         }
+        long resolveEnumTicks = 0;
+        long fullMatchTicks = 0;
         HashSet<string> ComputeMatchedSet(CssRule rule, bool origin)
         {
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var candidate in ResolveCandidates(rule.Selector, origin))
-                if (origin
-                    ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
-                    : rule.Selector.Matches(document, scope, candidate, interaction))
-                    ids.Add(candidate.Id);
+            // C2c probe (profile-gated): split the per-rule match
+            // compute into candidate enumeration (index/bucket work
+            // inside MoveNext) vs full selector match. Off = the
+            // original single foreach, zero overhead.
+            if (!ProfileEnabled)
+            {
+                foreach (var candidate in ResolveCandidates(rule.Selector, origin))
+                    if (origin
+                        ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
+                        : rule.Selector.Matches(document, scope, candidate, interaction))
+                        ids.Add(candidate.Id);
+                return ids;
+            }
+            using var enumerator = ResolveCandidates(rule.Selector, origin).GetEnumerator();
+            while (true)
+            {
+                var enumStart = computeWatch.ElapsedTicks;
+                bool has;
+                try { has = enumerator.MoveNext(); }
+                finally { resolveEnumTicks += computeWatch.ElapsedTicks - enumStart; }
+                if (!has) break;
+                var candidate = enumerator.Current;
+                var matchStart = computeWatch.ElapsedTicks;
+                try
+                {
+                    if (origin
+                        ? rule.Selector.MatchesOrigin(document, scope, candidate, interaction)
+                        : rule.Selector.Matches(document, scope, candidate, interaction))
+                        ids.Add(candidate.Id);
+                }
+                finally { fullMatchTicks += computeWatch.ElapsedTicks - matchStart; }
+            }
             return ids;
         }
+        long[] ruleMatchTicks = ProfileEnabled ? new long[allRules.Length] : Array.Empty<long>();
+        long ruleMatchEvals = 0;
         HashSet<string> MatchedSet(int ridx, bool origin)
         {
             var rule = allRules[ridx].rule;
             distinctSelectors.Add(rule.Selector.Source);
             var memoKey = (canonicalIdx[ridx], origin);
             if (matchMemo.TryGetValue(memoKey, out var memoIds)) { memoHits++; return memoIds; }
+            var ruleMatchStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             var computed = ComputeMatchedSet(rule, origin);
+            if (ProfileEnabled) { ruleMatchTicks[ridx] += computeWatch.ElapsedTicks - ruleMatchStart; ruleMatchEvals++; }
             matchMemo[memoKey] = computed;
             return computed;
         }
@@ -2486,6 +2554,22 @@ public static class Cascade
             }
         }
         long offerTicks = 0, resolveStyleTicks = 0, rematchTicks = 0;
+        // C2 in-walk phase timers (cascade-round2): per-element
+        // constant decomposition. Accumulated only when ProfileEnabled;
+        // the per-element branches are free when off.
+        long hintsTicks = 0, parentTicks = 0, publishTicks = 0, pseudoTicks = 0;
+        // C2: how many elements actually enter the pseudo block (vs
+        // paying only the TryGetValue miss), for concentrating the cut.
+        long pseudoElements = 0;
+        // C2: pseudo inner-loop volume (rule-list length per entered
+        // element) and how many reach a pseudo ResolveStyle.
+        long pseudoRuleEvals = 0, pseudoAny = 0;
+        // C2 inert-pseudo probe: resolved pseudo content values.
+        long pseudoContentAbsent = 0, pseudoContentNormal = 0, pseudoContentNone = 0, pseudoContentOther = 0;
+        // C2: per-rule full-match cost (MatchedSet compute branch),
+        // flag-gated; sized to this computation's rule list. Declared
+        // before MatchedSet (which runs later but reads lexically
+        // earlier — C# definite assignment is lexical).
         // Rebuilds one dirty element's rule lists by role:
         // retain-plus-retest. Entries outside the role's retest
         // scope cannot flip (argued at each role) and are kept
@@ -2857,6 +2941,7 @@ public static class Cascade
             // and specificity the author rule wins on order, while the tier
             // gap keeps every hint above every UA normal rule.
             var tag = element.Name?.ToLowerInvariant();
+            var hintsStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             void Hint(string property, string value) => Offer(new CssDeclaration(property, value), 1, new(0, 0, 0), -1, null);
             static string? Dimension(string? raw)
             {
@@ -3192,6 +3277,8 @@ public static class Cascade
                 var declarations = CssStylesheet.ParseDeclarations(inline, inlineDiagnostic);
                 for (int i = 0; i < declarations.Length; i++) Offer(declarations[i], declarations[i].Important ? 4 : 2, new(0, 0, 0), i, null);
             }
+            if (ProfileEnabled) hintsTicks += computeWatch.ElapsedTicks - hintsStart;
+            var parentPhaseStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             var parent = element.Parent;
             ComputedStyle? parentStyle = parent is not null && result.TryGetValue(parent.Id, out var psMain) ? psMain : null;
             double parentFontPx = parent is not null && fontSizePx.TryGetValue(parent.Id, out var pfsMain) ? pfsMain : 16;
@@ -3201,6 +3288,7 @@ public static class Cascade
             // rule matched (so the subtree inherits through it).
             if (parentStyle is null && parent is not null && scopeRoot is not null && parent.Id == scopeRoot.Id && effSeedStyle is not null)
             { parentStyle = effSeedStyle; parentFontPx = effSeedFontPx; parentAnchor = seedAnchor; }
+            if (ProfileEnabled) parentTicks += computeWatch.ElapsedTicks - parentPhaseStart;
             offerTicks += computeWatch.ElapsedTicks - offerStart;
             var resolveStart = computeWatch.ElapsedTicks;
             // The table text-align cut (simple-first geometry stage,
@@ -3232,9 +3320,12 @@ public static class Cascade
                 && string.Equals(element.Name, "form", StringComparison.OrdinalIgnoreCase);
             var (style, fontPx, anchor) = ResolveStyle(winners, runners, parentStyle, parentFontPx, parentAnchor, rootFontPx, media, initialValues, cutTextAlign, quirksTextEntry, quirksForm, customsIntern);
             resolveStyleTicks += computeWatch.ElapsedTicks - resolveStart;
+            var publishPhaseStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             result.Add(element.Id, style);
             fontSizePx[element.Id] = fontPx;
             fontSizeAnchor[element.Id] = anchor;
+            if (ProfileEnabled) publishTicks += computeWatch.ElapsedTicks - publishPhaseStart;
+            var pseudoPhaseStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
             // Inherited propagation: a dirty element whose resolved
             // values changed pulls its descendants in — preorder
             // reaches them after this mark lands. Unchanged values
@@ -3267,8 +3358,23 @@ public static class Cascade
             { rootFontPx = fontPx; rootSeen = true; }
             if (pseudoMatches.TryGetValue(element.Id, out var elementPseudoRules))
             {
+                if (ProfileEnabled) { pseudoElements++; pseudoRuleEvals += elementPseudoRules.Count; }
                 foreach (var pseudo in new[] { "before", "after" })
                 {
+                    // C2b: no content-declaring rule on this side
+                    // means the offer below cannot produce a
+                    // content winner, so offer+resolve+store all
+                    // skip. Same matched-rule domain the offer
+                    // would walk; the C2a winner check below stays
+                    // as the backstop for declarations the offer
+                    // filters (invalid values).
+                    if (contentRule is not null)
+                    {
+                        bool sideMayProduceContent = false;
+                        foreach (var entry in elementPseudoRules)
+                            if (entry.Pseudo == pseudo && (entry.Order >= contentRule.Length || contentRule[entry.Order])) { sideMayProduceContent = true; break; }
+                        if (!sideMayProduceContent) continue;
+                    }
                     var (pw, pRunners, pOffer, _) = NewOfferSet();
                     bool any = false;
                     foreach (var (rule, origin, order, rulePseudo) in elementPseudoRules)
@@ -3277,10 +3383,25 @@ public static class Cascade
                         foreach (var declaration in rule.Declarations) { pOffer(declaration, TierOf(origin, declaration.Important), rule.Selector.Specificity, order, rule.Layer); any = true; }
                     }
                     if (!any) continue;
+                    // C2a: no content winner means no box can result
+                    // (box generation checks content first), so
+                    // resolve+store is pure waste. Offer already ran
+                    // (winners are known); only resolve+store skip.
+                    if (C2InertPseudoSkipEnabled && !pw.ContainsKey("content")) continue;
+                    if (ProfileEnabled) pseudoAny++;
                     var (pStyle, _, _) = ResolveStyle(pw, pRunners, style, fontPx, anchor, rootFontPx, media, initialValues, false, false, false, customsIntern);
+                    if (ProfileEnabled)
+                    {
+                        var content = pStyle.Get("content");
+                        if (content is null) pseudoContentAbsent++;
+                        else if (content is "normal") pseudoContentNormal++;
+                        else if (content is "none") pseudoContentNone++;
+                        else pseudoContentOther++;
+                    }
                     pseudos[element.Id + "::" + pseudo] = pStyle;
                 }
             }
+            if (ProfileEnabled) pseudoTicks += computeWatch.ElapsedTicks - pseudoPhaseStart;
         }
         // The :host-merged host style publishes as the host's
         // entry, so the caller merges it over the document style.
@@ -3413,10 +3534,21 @@ public static class Cascade
         long matchMsFinal = wasIncremental
             ? (long)(rematchTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency)
             : matchMs;
+        static long Ms(long ticks) => (long)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         LastTimings = (matchMsFinal, computeWatch.ElapsedMilliseconds - matchMs,
-            (long)(offerTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
-            (long)(resolveStyleTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency),
+            Ms(offerTicks), Ms(resolveStyleTicks),
+            Ms(hintsTicks), Ms(parentTicks), Ms(publishTicks), Ms(pseudoTicks), pseudoElements, pseudoRuleEvals, pseudoAny,
+            pseudoContentAbsent, pseudoContentNormal, pseudoContentNone, pseudoContentOther,
             allRules.Length, fallbackRules, allElements.Length, distinctSelectors.Count, memoHits);
+        if (ProfileEnabled)
+        {
+            static string Trunc(string s) => s.Length <= 60 ? s : s.Substring(0, 60);
+            var top = Enumerable.Range(0, allRules.Length)
+                .Where(i => ruleMatchTicks[i] > 0)
+                .OrderByDescending(i => ruleMatchTicks[i]).Take(5)
+                .Select(i => $"{i}:{Ms(ruleMatchTicks[i])}ms/{Trunc(allRules[i].rule.Selector.Source)}");
+            LastRuleTop = $"evals={ruleMatchEvals} top=[{string.Join(" | ", top)}] matchSplit=[enum={Ms(resolveEnumTicks)}ms full={Ms(fullMatchTicks)}ms]";
+        }
         return (result, pseudos);
     }
 
