@@ -226,14 +226,95 @@ public static class BoxGeneration
         // hides its subtree.
         bool SubtreeHidden(BrowserDocument.Node node) => DisplayOf(node) != "none"
             && styles.TryGetValue(node.Id, out var own) && own.Get("content-visibility") == "hidden";
-        // Shadow DOM (slice 109): an element with a shadow root
-        // renders the shadow root's children instead of its light
-        // children. No slot assignment: a <slot> element renders
-        // its own fallback children like any other element, and
-        // light children without a slot produce no boxes.
-        IReadOnlyList<BrowserDocument.Node> EffectiveChildren(BrowserDocument.Node node) =>
-            document.ShadowRootOf(node) is { } shadow ? shadow.Children
-            : SubtreeHidden(node) ? [] : node.Children;
+        // Shadow DOM (slice 109 + flat tree): an element with a
+        // shadow root renders the shadow root's children instead
+        // of its light children, except <slot> placeholders
+        // render their assigned light children (matching slot=
+        // name, or every unassigned slottable for the default
+        // slot), falling back to the slot's own children when
+        // nothing is assigned. The same expansion applies to
+        // slots nested anywhere in the shadow tree; only
+        // slotchange/assignedNodes APIs are not implemented.
+        static bool IsSlotElement(BrowserDocument.Node child) =>
+            child.Kind == BrowserNodeKind.Element
+            && string.Equals(child.Name, "slot", StringComparison.OrdinalIgnoreCase);
+        IReadOnlyList<BrowserDocument.Node> EffectiveChildren(BrowserDocument.Node node)
+        {
+            if (document.ShadowRootOf(node) is not { } shadow)
+                return SubtreeHidden(node) ? [] : node.Children;
+            var hasSlot = false;
+            foreach (var child in shadow.Children)
+                if (IsSlotElement(child)) { hasSlot = true; break; }
+            if (!hasSlot) return shadow.Children;
+            var flat = new List<BrowserDocument.Node>(shadow.Children.Count + node.Children.Count);
+            foreach (var child in shadow.Children)
+            {
+                if (!IsSlotElement(child)) { flat.Add(child); continue; }
+                var assigned = AssignedNodes(node, child.GetAttribute("name") ?? "");
+                if (assigned.Count != 0) flat.AddRange(assigned);
+                else
+                    foreach (var fallback in child.Children) flat.Add(fallback);
+            }
+            return flat;
+        }
+        static IReadOnlyList<BrowserDocument.Node> AssignedNodes(BrowserDocument.Node host, string name)
+        {
+            var assigned = new List<BrowserDocument.Node>(host.Children.Count);
+            foreach (var light in host.Children)
+            {
+                if (light.Kind == BrowserNodeKind.Comment) continue;
+                if (light.Kind == BrowserNodeKind.Text)
+                {
+                    if (name.Length != 0) continue;
+                }
+                else if (light.Kind != BrowserNodeKind.Element) continue;
+                else if ((light.GetAttribute("slot") ?? "") != name) continue;
+                assigned.Add(light);
+            }
+            return assigned;
+        }
+        // A <slot> nested anywhere inside a shadow tree (not only
+        // as a direct shadow-root child) renders its host's
+        // assigned nodes in place. The walk up stops at the first
+        // shadow boundary: a slot in another host's light tree --
+        // or in no shadow tree at all -- keeps the legacy
+        // rendering (its fallback children), because it is not a
+        // slot of that outer tree; its own host assigns it as an
+        // element if at all.
+        IReadOnlyList<BrowserDocument.Node>? SlottedNodes(BrowserDocument.Node slotChild)
+        {
+            if (!IsSlotElement(slotChild)) return null;
+            var cursor = slotChild.Parent;
+            while (cursor is not null)
+            {
+                if (document.HostOf(cursor) is { } host)
+                    return AssignedNodes(host, slotChild.GetAttribute("name") ?? "");
+                if (document.ShadowRootOf(cursor) is not null) return null;
+                cursor = cursor.Parent;
+            }
+            return null;
+        }
+        IReadOnlyList<BrowserDocument.Node> ExpandSlots(IReadOnlyList<BrowserDocument.Node> children)
+        {
+            List<BrowserDocument.Node>? expanded = null;
+            int copied = 0;
+            for (int i = 0; i < children.Count; i++)
+            {
+                var child = children[i];
+                var replacement = IsSlotElement(child) && DisplayOf(child) != "none"
+                    ? SlottedNodes(child) : null;
+                if (replacement is not { Count: > 0 })
+                {
+                    if (expanded is not null) expanded.Add(child);
+                    continue;
+                }
+                expanded ??= new List<BrowserDocument.Node>(children.Count + replacement.Count);
+                for (; copied < i; copied++) expanded.Add(children[copied]);
+                copied = i + 1;
+                expanded.AddRange(replacement);
+            }
+            return expanded ?? children;
+        }
         BoxKind KindFor(string display, string tag)
         {
             switch (display)
@@ -877,7 +958,7 @@ public static class BoxGeneration
                 kind = BoxKind.Block;
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors, ControlMetricsBorderBox: controlMetricsBorderBox));
             all.Add(box);
-            var children = EffectiveChildren(source);
+            var children = ExpandSlots(EffectiveChildren(source));
             bool hasBlockSibling = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none"
                 && (IsBlockLevel(EffectiveKind(c)) || (DisplayOf(c) == "contents" && ChildIsBlockLevel(c))));
             // Whether the sibling in one direction from a child is
@@ -1005,6 +1086,7 @@ public static class BoxGeneration
         // to fold into, section 277).
         List<object> BuildStream(IReadOnlyList<BrowserDocument.Node> children, BoxKind containerKind, IReadOnlyList<string> ancestors, string ownerId, string? dir, double fontSize)
         {
+            children = ExpandSlots(children);
             var stream = new List<object>();
             var segment = new List<TreeDocument<BoxData>.Node>();
             void FlushSegment()
@@ -1083,7 +1165,7 @@ public static class BoxGeneration
             var dirAttr = source.GetAttribute("dir");
             var dir = dirAttr is not null && (dirAttr.Equals("rtl", StringComparison.OrdinalIgnoreCase) || dirAttr.Equals("ltr", StringComparison.OrdinalIgnoreCase)) ? dirAttr.ToLowerInvariant() : inheritedDir;
             double childFontSize = ResolveFontSize(source, inheritedFontSize);
-            var children = EffectiveChildren(source);
+            var children = ExpandSlots(EffectiveChildren(source));
             bool hasBlock = children.Any(c => c.Kind == BrowserNodeKind.Element && DisplayOf(c) != "none"
                 && (IsBlockLevel(EffectiveKind(c)) || (DisplayOf(c) == "contents" && ChildIsBlockLevel(c))));
             BuildPseudo(source, parentBox, "before");

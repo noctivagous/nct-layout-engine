@@ -468,10 +468,19 @@ public sealed class BrowserDocument
     /// is unknown or its branch has been released. Journal entries
     /// are id-keyed; this is how a consumer resolves them.</summary>
     public Node? GetById(string id)=>wrappers.TryGetValue(id,out var node)?node:null;
-    public bool IsConnected(Node node){var n=Get(node);while(n.Parent is not null)n=n.Parent;return n.Id==DocumentNode.Id;}
+    public bool IsConnected(Node node){var n=Get(node);while(true){while(n.Parent is not null)n=n.Parent;if(n.Id==DocumentNode.Id)return true;if(!hostByShadow.TryGetValue(n.Id,out var hostId)||!tree.TryGet(hostId,out var host)||host is null)return false;n=host;}}
     /// <summary>Walk descendants in document order, excluding the scope itself.</summary>
     public IReadOnlyList<Node> Descendants(Node scope)
     {var root=Get(scope);var result=new List<Node>();void Walk(TreeDocument<Data>.Node n){foreach(var c in n.Children){result.Add(Wrap(c.Id));Walk(c);}}Walk(root);return result;}
+    /// <summary>Walk descendants in document order across light and
+    /// shadow trees: for every element descendant, its attached
+    /// shadow root's descendants follow it (recursively -- nested
+    /// shadow content is reached through its own host the same
+    /// way). Shadow roots are never tree children of their hosts,
+    /// so the plain Descendants walk never reaches them; image and
+    /// other whole-document collectors need this form.</summary>
+    public IReadOnlyList<Node> DescendantsIncludingShadows(Node scope)
+    {var result=new List<Node>();void Walk(Node n){foreach(var c in n.Children){result.Add(c);Walk(c);if(ShadowRootOf(c) is { } shadow)foreach(var s in shadow.Children){result.Add(s);Walk(s);}}}Walk(scope);return result;}
     public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
     /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
     public void ReleaseDetached(Node node)
