@@ -228,14 +228,11 @@ public static class DocumentLayout
     /// position + z-index; the sort is stable, so equal keys keep
     /// emission (tree) order. A static flex or grid item with an
     /// integer z-index steps by that z-index (z-index applies to
-    /// flex/grid items regardless of position). Named remainder: a positioned
-    /// descendant of a z-index:auto positioned ancestor competes at
-    /// that ancestor's layer here, where CSS lets it escape to the
-    /// ancestor's own context; and contexts created by opacity,
-    /// transforms or filters do not trap in this key (the paint
-    /// layer's effect groups still apply per fragment). A document
-    /// with no positioned z-index anywhere keeps its exact emission
-    /// order.</summary>
+    /// flex/grid items regardless of position). Named remainder:
+    /// contexts created by opacity, transforms or filters do not
+    /// trap in this key (the paint layer's effect groups still
+    /// apply per fragment). A document with no positioned z-index
+    /// anywhere keeps its exact emission order.</summary>
     private static List<Fragment> ApplyStackingOrder(GeneratedBoxes boxes, IReadOnlyDictionary<string, ComputedStyle> styles, List<Fragment> fragments)
     {
         var keys = new Dictionary<string, (int Layer, int Z)[]>(StringComparer.Ordinal);
@@ -358,19 +355,23 @@ public static class DocumentLayout
     }
 
     /// <summary>A positioned z-index:auto ancestor forms no stacking
-    /// context, so a participating descendant (integer z-index) is
-    /// ordered directly in the ancestor context -- the transparent
-    /// steps between the context root and the participant must not
-    /// bury the participant's z under their (2,0). NASA's hero is
-    /// exactly this: the z-400 flex item sits inside an absolute
-    /// z-auto wrapper, and the slide's z-200 scrim (a direct child
-    /// of the z-999 slide) must sort UNDER the headline, not over
-    /// it (render-fixes batch 2, cluster K2 residual). Within one
+    /// context, and neither does a static one, so a participating
+    /// descendant (integer z-index) is ordered directly in the
+    /// ancestor context -- the transparent AND in-flow steps between
+    /// the context root and the participant must not bury the
+    /// participant's z under their (2,0) or (1,0). NASA's hero is
+    /// the positioned case: the z-400 flex item sits inside an
+    /// absolute z-auto wrapper, and the slide's z-200 scrim must
+    /// sort under the headline. OSM's zoom stack is the static
+    /// case: the z-1000 corners sit inside a static control
+    /// container, and the z-200 tile pane (a direct child of the
+    /// same context) must sort under them, not over. Within one
     /// context segment (the steps after a participant, or after the
-    /// root), transparent steps preceding a participant are dropped
-    /// for this fragment's key; a segment with no participant keeps
-    /// its steps unchanged, so in-flow content of a z-auto wrapper
-    /// still paints with the wrapper.</summary>
+    /// root), non-participant steps preceding a participant are
+    /// dropped for this fragment's key; a segment with no
+    /// participant keeps its steps unchanged, so in-flow content
+    /// of a z-auto wrapper still paints with the wrapper and tree
+    /// order still decides among plain in-flow fragments.</summary>
     private static void HoistParticipants(List<(int Layer, int Z)> steps, List<StepKind> kinds)
     {
         if (steps.Count != kinds.Count || steps.Count < 3) return;
@@ -378,9 +379,7 @@ public static class DocumentLayout
         var buffered = new List<(int Layer, int Z)>();
         for (int i = 1; i < steps.Count; i++)
         {
-            if (kinds[i] == StepKind.Transparent) { buffered.Add(steps[i]); continue; }
-            if (kinds[i] == StepKind.Participant) buffered.Clear();
-            else kept.AddRange(buffered);
+            if (kinds[i] != StepKind.Participant) { buffered.Add(steps[i]); continue; }
             buffered.Clear();
             kept.Add(steps[i]);
         }
@@ -4601,6 +4600,17 @@ public static class DocumentLayout
                 // rather than the tallest item's height.
                 if (!column && resolved.LineCount == 1 && Length(style, "height", Ctx(fontSize, FaceOf(style, FontFace.Default), containerCbHeight, viewportWidth, viewportHeight)) is { } definiteH)
                     lineCross = style?.Get("box-sizing") == "border-box" ? Math.Max(0, definiteH - Edges(style, "padding", widthContext).Top - Edges(style, "padding", widthContext).Bottom - Edges(style, "border-width", widthContext).Top - Edges(style, "border-width", widthContext).Bottom) : definiteH;
+                // A definite used cross size from outside the height
+                // property floors the single line's cross size the
+                // same way: a row stretched by its own flex parent
+                // (OSM's #content, flex-grown in the body column)
+                // has a resolved content height the property read
+                // above cannot see. Without this, the stretched
+                // item (the #map pane) measured 0 against a 0 line
+                // -- the row mirror of the column contentWidth rule
+                // below.
+                if (!column && resolved.LineCount == 1 && definiteContentHeight is { } forcedCross)
+                    lineCross = Math.Max(lineCross, forcedCross);
                 // A min-height floors the single line's cross size the
                 // same way: the container's used height cannot be
                 // smaller, so stretch and alignment work against the
