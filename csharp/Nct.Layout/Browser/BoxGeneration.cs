@@ -827,13 +827,18 @@ public static class BoxGeneration
                 }
                 replacedWidth ??= 300; replacedHeight ??= 150;
             }
-            if (string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase))
+            bool isVideo = string.Equals(source.Name, "video", StringComparison.OrdinalIgnoreCase);
+            if (isVideo || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase))
             {
                 // A replaced element: default inline-level unless display says
                 // otherwise; intrinsic size from the host provider, falling back
                 // to the width/height attributes (the HTML dimension hints).
+                // Video never takes the host intrinsic: the collected poster
+                // shares the node id and must not size the box -- only the
+                // element's own attributes (or the default object size
+                // downstream) do.
                 if (display == "inline") kind = BoxKind.InlineBlock;
-                if (images?.GetIntrinsicSize(source.Id) is { } intrinsic) { replacedWidth = intrinsic.Width; replacedHeight = intrinsic.Height; replacedRatioOnly = images!.IsRatioOnly(source.Id); }
+                if (!isVideo && images?.GetIntrinsicSize(source.Id) is { } intrinsic) { replacedWidth = intrinsic.Width; replacedHeight = intrinsic.Height; replacedRatioOnly = images!.IsRatioOnly(source.Id); }
                 else
                 {
                     if (source.GetAttribute("width") is { } aw && double.TryParse(aw, out var awv) && awv > 0) replacedWidth = awv;
@@ -873,7 +878,7 @@ public static class BoxGeneration
             // run-entry path in flex layout is established
             // (section 188).
             if (parentKind is BoxKind.Flex or BoxKind.Grid && kind == BoxKind.InlineBlock
-                && (replacedLeaf || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
+                && (replacedLeaf || isVideo || string.Equals(source.Name, "img", StringComparison.OrdinalIgnoreCase)))
                 kind = BoxKind.Block;
             var box = tree.Add(NewId(), new(source.Id, kind, ColumnSpan: columnSpan, RowSpan: rowSpan, ReplacedWidth: replacedWidth, ReplacedHeight: replacedHeight, Direction: dir, ForcedBreak: string.Equals(source.Name, "br", StringComparison.OrdinalIgnoreCase), Control: control, ControlBaseline: controlBaseline, StraddledLegend: straddledLegend, SvgViewportWidth: svgViewportWidth, SvgViewport: isSvg ? SvgViewportOf(source) : null, ReplacedRatioOnly: replacedRatioOnly, SplitAncestors: splitAncestors, ControlMetricsBorderBox: controlMetricsBorderBox));
             all.Add(box);
