@@ -480,7 +480,7 @@ public sealed class BrowserDocument
     /// so the plain Descendants walk never reaches them; image and
     /// other whole-document collectors need this form.</summary>
     public IReadOnlyList<Node> DescendantsIncludingShadows(Node scope)
-    {var result=new List<Node>();void Walk(Node n){foreach(var c in n.Children){result.Add(c);Walk(c);if(ShadowRootOf(c) is { } shadow)foreach(var s in shadow.Children){result.Add(s);Walk(s);}}}Walk(scope);return result;}
+    {var result=new List<Node>();void Walk(Node n){foreach(var c in n.Children){result.Add(c);Walk(c);}if(ShadowRootOf(n) is { } shadow)foreach(var s in shadow.Children){result.Add(s);Walk(s);}}Walk(scope);return result;}
     public Node? GetElementById(string id)=>Descendants(DocumentNode).FirstOrDefault(n=>n.Kind==BrowserNodeKind.Element&&n.GetAttribute("id")==id);
     /// <summary>Final release of a detached branch. Existing wrappers become invalid.</summary>
     public void ReleaseDetached(Node node)

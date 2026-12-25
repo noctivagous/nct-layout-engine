@@ -937,17 +937,6 @@ public static class Cascade
     /// computations overwrite it.</summary>
     public static IReadOnlyList<string> LastInlineDiagnostics { get; private set; } = [];
 
-    /// <summary>The most recent document-scope ComputeCore's
-    /// per-element rule lists, layer rank and rule count, read
-    /// back by the shadow-:host overlay of a later scoped
-    /// computation on the same document version. The overlay
-    /// re-offers the host's document declarations with their
-    /// original keys, so specificity, importance and inline
-    /// styles decide exactly as in the document cascade.
-    /// Stale (another document, a newer version, or a scoped
-    /// computation) reads as absent and the overlay stays off.</summary>
-    internal static (BrowserDocument Document, long Version, IReadOnlyDictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement, Dictionary<string, int> LayerRank, int RuleCount)? LastDocumentCascade { get; private set; }
-
     // ---- Tranche A1: tracked invalidation -----------------------------------
     // A per-document cascade tracker. Between passes the host's DOM mutations
     // arrive here through the document's own Mutated event (id-keyed marks —
@@ -1102,6 +1091,28 @@ public static class Cascade
         public Dictionary<string, double> FontPx = new(StringComparer.Ordinal);
         public Dictionary<string, FontSizeAnchor> Anchors = new(StringComparer.Ordinal);
         public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement = new(StringComparer.Ordinal);
+        /// <summary>The most recent document-scope pass's per-element
+        /// rule lists, layer rank and rule count, read back by the
+        /// shadow-:host overlay of a later scoped computation on
+        /// the same document version. Per-document (this tracker
+        /// is keyed by document): concurrent documents (frames, a
+        /// replaced stub) never overwrite each other's snapshot,
+        /// or a shadow pass reads another document's rows, the
+        /// overlay silently stays off, and the published entries
+        /// lose the host's :host declarations and customs. Stale
+        /// (a newer version, or a scoped computation) reads as
+        /// absent and the overlay stays off.</summary>
+        public (long Version, IReadOnlyDictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement, Dictionary<string, int> LayerRank, int RuleCount)? DocCascade;
+        /// <summary>Per shadow-scope snapshots of the same shape,
+        /// keyed by scope-root id: a nested host's outer
+        /// declarations come from the scope containing it, never
+        /// from the document snapshot (document rules cannot
+        /// match inside shadow trees). Without this the overlay
+        /// re-offers nothing for a nested host and its seed
+        /// values are blindly overwritten by the :host winners,
+        /// so outer rules (archive.org's .hidden over the
+        /// subnav :host grid) silently lose.</summary>
+        public Dictionary<string, (long Version, IReadOnlyDictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order)>> RulesByElement, Dictionary<string, int> LayerRank)> ShadowScopeMatches = new(StringComparer.Ordinal);
         public Dictionary<string, List<(CssRule Rule, CssOrigin Origin, int Order, string Pseudo)>> PseudoMatches = new(StringComparer.Ordinal);
         /// <summary>Keyless-rightmost matched sets retained across
         /// attr/text-only passes (no structure moved, so nothing
@@ -1239,6 +1250,8 @@ public static class Cascade
             Pseudos = new Dictionary<string, ComputedStyle>(StringComparer.Ordinal);
             FontPx = new Dictionary<string, double>(StringComparer.Ordinal);
             Anchors = new Dictionary<string, FontSizeAnchor>(StringComparer.Ordinal);
+            DocCascade = null;
+            ShadowScopeMatches = new(StringComparer.Ordinal);
             RulesByElement = new Dictionary<string, List<(CssRule, CssOrigin, int)>>(StringComparer.Ordinal);
             PseudoMatches = new Dictionary<string, List<(CssRule, CssOrigin, int, string)>>(StringComparer.Ordinal);
             KeylessMatched = new Dictionary<int, HashSet<string>>();
@@ -1270,6 +1283,38 @@ public static class Cascade
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BrowserDocument, TrackedCascade> Tracked = new();
+    /// <summary>The per-document cascade tracker, creating it on
+    /// first touch (wiring the mutation feed). The overlay's
+    /// enclosing-scope snapshots share it.</summary>
+    private static TrackedCascade TrackerFor(BrowserDocument document) =>
+        Tracked.GetValue(document, static doc => { var s = new TrackedCascade(); doc.Mutated += m => s.OnMutated(doc, m); return s; });
+    /// <summary>The shadow root whose tree directly contains the
+    /// node, or null when the node lives in the document scope.
+    /// A shadow root is an Element named #shadow-root, never a
+    /// child of its host, so the climb always finds the
+    /// innermost enclosing one first.</summary>
+    public static BrowserDocument.Node? EnclosingScopeRoot(BrowserDocument document, BrowserDocument.Node node)
+    {
+        for (var n = node.Parent; n is not null; n = n.Parent)
+        {
+            if (n.Kind == BrowserNodeKind.Document) return null;
+            if (document.HostOf(n) is not null) return n;
+        }
+        return null;
+    }
+    /// <summary>Scope depth for parents-first ordering: the number
+    /// of enclosing shadow roots. The document scope is 0.</summary>
+    public static int ScopeDepth(BrowserDocument document, BrowserDocument.Node scopeRoot)
+    {
+        int depth = 0;
+        var host = document.HostOf(scopeRoot);
+        while (host is not null && EnclosingScopeRoot(document, host) is { } outer)
+        {
+            depth++;
+            host = document.HostOf(outer);
+        }
+        return depth;
+    }
     /// <summary>Shared empty membership: the direct-proof path hands
     /// TestRule a set for its Contains check; a miss needs no
     /// allocation. Never mutated (only read).</summary>
@@ -2667,16 +2712,22 @@ public static class Cascade
         // or :host-context test are evaluated against the host
         // element explicitly — the host sits outside the scoped
         // walk, and inside it the :host compound matches only
-        // through the ancestor hop. The host's document rule
-        // declarations (re-offered from the stashed document
-        // match, with their original keys), its inline style,
-        // and the matching shadow :host declarations cascade in
-        // ONE offer set keyed by the document layer rank, so
-        // specificity, importance and inline styles decide
-        // exactly as in the document cascade. Shadow :host
-        // declarations sort after every document rule (the
-        // recorded tie assumption); a shadow layer ranks after
-        // the document layers. The recomputed host style seeds
+        // through the ancestor hop. The host's outer rule
+        // declarations (re-offered from the enclosing scope's
+        // stashed match — the document snapshot for a
+        // light-DOM host, the containing shadow scope's for a
+        // nested host — with their original keys), its inline
+        // style, and the matching shadow :host declarations
+        // cascade in ONE offer set keyed by the enclosing
+        // scope's layer rank, so specificity, importance and
+        // inline styles decide exactly as in the enclosing
+        // cascade. Shadow :host
+        // declarations sort BEFORE every document rule: at
+        // equal specificity the outer tree wins the tie, as in
+        // browsers (decisive: archive.org's outer .hidden beats
+        // the subnav :host grid at 0,1,0 vs 0,1,0, hiding the
+        // panels). A shadow layer still ranks after the
+        // document layers. The recomputed host style seeds
         // the subtree (inheritance flows through it) and
         // publishes as the host's entry.
         ComputedStyle? effSeedStyle = seedParentStyle;
@@ -2684,9 +2735,40 @@ public static class Cascade
         BrowserDocument.Node? overlayHost = null;
         var hostStart = ProfileEnabled ? computeWatch.ElapsedTicks : 0;
         if (scopeRoot is not null && seedParentStyle is not null && document.HostOf(scopeRoot) is { } hostNode
-            && LastDocumentCascade is { } outer && ReferenceEquals(outer.Document, document) && outer.Version == document.Version
-            && outer.RulesByElement.TryGetValue(hostNode.Id, out var hostDocRules))
+            && Tracked.TryGetValue(document, out var docTracked) && docTracked.DocCascade is { } outer && outer.Version == document.Version)
         {
+            // The host's outer declarations come from the scope
+            // containing it: the document snapshot for a
+            // light-DOM host, the enclosing shadow scope's
+            // snapshot for a nested host (document rules never
+            // match inside shadow trees, so the document
+            // snapshot holds nothing for them). Either re-offers
+            // with its native order, so at equal specificity
+            // the outer tree wins the tie over :host, as in
+            // browsers. A host matching nothing outer still
+            // gets the overlay: its inline style and the
+            // matching shadow :host declarations cascade on
+            // their own (previously such a host lost all of them).
+            List<(CssRule Rule, CssOrigin Origin, int Order)> hostOuterRules;
+            Dictionary<string, int> overlayRank;
+            if (EnclosingScopeRoot(document, hostNode) is { } enclosingRoot
+                && docTracked.ShadowScopeMatches.TryGetValue(enclosingRoot.Id, out var scopeSnap)
+                && scopeSnap.Version == document.Version
+                && scopeSnap.RulesByElement.TryGetValue(hostNode.Id, out var scopeRules))
+            {
+                hostOuterRules = scopeRules;
+                overlayRank = scopeSnap.LayerRank;
+            }
+            else if (outer.RulesByElement.TryGetValue(hostNode.Id, out var docRules))
+            {
+                hostOuterRules = docRules;
+                overlayRank = outer.LayerRank;
+            }
+            else
+            {
+                hostOuterRules = new List<(CssRule Rule, CssOrigin Origin, int Order)>();
+                overlayRank = outer.LayerRank;
+            }
             var matchedShadow = new List<(CssRule Rule, CssOrigin Origin, int Index)>();
             foreach (var (entry, entryIndex) in allRules.Select((entry, index) => (entry, index)))
             {
@@ -2696,9 +2778,9 @@ public static class Cascade
             }
             if (matchedShadow.Count > 0)
             {
-                var (hostWinners, hostRunners, hostOffer, _) = NewOfferSet(outer.LayerRank);
-                foreach (var (docRule, docOrigin, docOrder) in hostDocRules)
-                    foreach (var declaration in docRule.Declarations) hostOffer(declaration, TierOf(docOrigin, declaration.Important), docRule.Selector.Specificity, docOrder, docRule.Layer);
+                var (hostWinners, hostRunners, hostOffer, _) = NewOfferSet(overlayRank);
+                foreach (var (outerRule, outerOrigin, outerOrder) in hostOuterRules)
+                    foreach (var declaration in outerRule.Declarations) hostOffer(declaration, TierOf(outerOrigin, declaration.Important), outerRule.Selector.Specificity, outerOrder, outerRule.Layer);
                 if (hostNode.GetAttribute("style") is { } hostInline)
                 {
                     // Re-parse is silent: the document cascade already
@@ -2706,7 +2788,12 @@ public static class Cascade
                     var inlineDeclarations = CssStylesheet.ParseDeclarations(hostInline, _ => { });
                     for (int i = 0; i < inlineDeclarations.Length; i++) hostOffer(inlineDeclarations[i], inlineDeclarations[i].Important ? 4 : 2, new(0, 0, 0), i, null);
                 }
-                int shadowOrder = outer.RuleCount;
+                // Below every document order (document orders start
+                // at 0): at equal specificity the outer tree wins
+                // the tie over :host, as in browsers. Ascending in
+                // shadow index, so later shadow rules still win
+                // ties among themselves.
+                int shadowOrder = -allRules.Length;
                 foreach (var (shadowRule, shadowOrigin, shadowIndex) in matchedShadow)
                     foreach (var declaration in shadowRule.Declarations) hostOffer(declaration, TierOf(shadowOrigin, declaration.Important), shadowRule.Selector.Specificity, shadowOrder + shadowIndex, shadowRule.Layer);
                 overlayHost = hostNode;
@@ -3757,8 +3844,16 @@ public static class Cascade
             if (tctx is not null && !ShadowFullOnly) tctx.Reset();
             throw;
         }
-        if (scopeRoot is null)
-            LastDocumentCascade = (document, document.Version, rulesByElement, layerRank, allRules.Length);
+        if (scopeRoot is null && tctx is not null)
+            tctx.DocCascade = (document.Version, rulesByElement, layerRank, allRules.Length);
+        else if (scopeRoot is not null)
+        {
+            // A nested overlay reads the enclosing scope's match
+            // lists from here (the document snapshot holds no
+            // shadow matches). Stashed per pass under the scope
+            // root's id; a version mismatch reads as absent.
+            TrackerFor(document).ShadowScopeMatches[scopeRoot.Id] = (document.Version, rulesByElement, layerRank);
+        }
         else LastIncremental = (false, "scoped-computation", 0, 0, null);
         LastInlineDiagnostics = inlineDiagnostics;
         // The incremental match cost is the per-element list
