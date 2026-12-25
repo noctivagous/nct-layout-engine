@@ -388,6 +388,19 @@ public static class DocumentLayout
         steps.AddRange(kept);
     }
 
+    /// <summary>Stack-key comparison with participant tail-break:
+    /// when one chain is a strict prefix of the other (every
+    /// compared step ties), depth alone never decides. If the
+    /// longer side's first extra step is a signed participant
+    /// (negative/positive z-index), that participant's layer
+    /// decides against the shorter side's in-flow continuation:
+    /// a negative-z tail sorts first, a positive-z tail last.
+    /// Otherwise the boxes share a phase and document order
+    /// decides (the sort is stable, so return 0). NASA's hero
+    /// controls were buried by the slide's absolute image
+    /// because the old depth-longer rule sorted the longer
+    /// image chain above the later wrapper; both are plain
+    /// z-auto, so tree order must win.</summary>
     private static int CompareStackKeys((int Layer, int Z)[] a, (int Layer, int Z)[] b)
     {
         int n = Math.Min(a.Length, b.Length);
@@ -396,7 +409,12 @@ public static class DocumentLayout
             if (a[i].Layer != b[i].Layer) return a[i].Layer.CompareTo(b[i].Layer);
             if (a[i].Z != b[i].Z) return a[i].Z.CompareTo(b[i].Z);
         }
-        return a.Length.CompareTo(b.Length);
+        if (a.Length == b.Length) return 0;
+        bool longerIsA = a.Length > b.Length;
+        var extra = longerIsA ? a[n] : b[n];
+        int tailOrder = extra.Layer == 0 ? -1 : extra.Layer == 3 ? 1 : 0;
+        if (tailOrder == 0) return 0;
+        return longerIsA ? tailOrder : -tailOrder;
     }
 
     /// <summary>The profiling measurer (Report 7, WS4): counts and
