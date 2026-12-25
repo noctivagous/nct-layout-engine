@@ -388,19 +388,16 @@ public static class DocumentLayout
         steps.AddRange(kept);
     }
 
-    /// <summary>Stack-key comparison with participant tail-break:
-    /// when one chain is a strict prefix of the other (every
-    /// compared step ties), depth alone never decides. If the
-    /// longer side's first extra step is a signed participant
-    /// (negative/positive z-index), that participant's layer
-    /// decides against the shorter side's in-flow continuation:
-    /// a negative-z tail sorts first, a positive-z tail last.
-    /// Otherwise the boxes share a phase and document order
-    /// decides (the sort is stable, so return 0). NASA's hero
-    /// controls were buried by the slide's absolute image
-    /// because the old depth-longer rule sorted the longer
-    /// image chain above the later wrapper; both are plain
-    /// z-auto, so tree order must win.</summary>
+    /// <summary>Stack-key comparison with phase extension: when
+    /// one chain is a strict prefix of the other (every compared
+    /// step ties), the shorter side continues with its own last
+    /// step -- a box's phase extends to its descendants unless
+    /// they establish otherwise -- instead of depth deciding.
+    /// A positioned box therefore still paints above a nested
+    /// in-flow tail (NASA's hero controls over the slide's
+    /// static nav row), a negative-z tail still sorts under the
+    /// in-flow it prefixes, and an exact tie still falls
+    /// through to document order (the sort is stable).</summary>
     private static int CompareStackKeys((int Layer, int Z)[] a, (int Layer, int Z)[] b)
     {
         int n = Math.Min(a.Length, b.Length);
@@ -410,11 +407,15 @@ public static class DocumentLayout
             if (a[i].Z != b[i].Z) return a[i].Z.CompareTo(b[i].Z);
         }
         if (a.Length == b.Length) return 0;
-        bool longerIsA = a.Length > b.Length;
-        var extra = longerIsA ? a[n] : b[n];
-        int tailOrder = extra.Layer == 0 ? -1 : extra.Layer == 3 ? 1 : 0;
-        if (tailOrder == 0) return 0;
-        return longerIsA ? tailOrder : -tailOrder;
+        int m = Math.Max(a.Length, b.Length);
+        for (int i = n; i < m; i++)
+        {
+            var sa = i < a.Length ? a[i] : a[a.Length - 1];
+            var sb = i < b.Length ? b[i] : b[b.Length - 1];
+            if (sa.Layer != sb.Layer) return sa.Layer.CompareTo(sb.Layer);
+            if (sa.Z != sb.Z) return sa.Z.CompareTo(sb.Z);
+        }
+        return 0;
     }
 
     /// <summary>The profiling measurer (Report 7, WS4): counts and
